@@ -63,6 +63,8 @@ Desktop.ini
 .env
 .env.local
 .env.*.local
+config.yaml
+config.yml
 *.pem
 *.key
 credentials.json
