@@ -1,0 +1,83 @@
+# --- Python ---
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.dylib
+*.dll
+*.exe
+.Python
+*.egg
+*.egg-info/
+.eggs/
+dist/
+build/
+pip-wheel-metadata/
+*.manifest
+*.spec
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+*.log
+
+# --- Node / Frontend ---
+web/node_modules/
+web/.next/
+web/out/
+web/.turbo/
+web/.swc/
+web/npm-debug.log*
+web/yarn-debug.log*
+web/yarn-error.log*
+web/pnpm-debug.log*
+*.tsbuildinfo
+
+# --- IDE / Editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+*.iml
+
+# --- OS ---
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# --- Secrets & local env ---
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+
+# --- Runtime data (local DB, cache, logs) ---
+data/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+
+# --- Docker / local artifacts ---
+*.tar
+*.gz
+*.zip
+
+# --- Cursor (local workspace state) ---
+.cursor/

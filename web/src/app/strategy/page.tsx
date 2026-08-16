@@ -1,0 +1,116 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import Link from "next/link";
+import { StrategyConfigEditor } from "@/components/StrategyConfigEditor";
+
+type DocItem = { label: string; value: string };
+type DocSection = {
+  title: string;
+  formula?: string;
+  body?: string;
+  items?: DocItem[];
+};
+type DocTab = { id: string; title: string; sections: DocSection[] };
+type StrategyDocs = {
+  aggressive_mode: boolean;
+  tabs: DocTab[];
+  dimension_labels: Record<string, string>;
+};
+
+const STATIC_TABS = [{ id: "config", title: "策略配置" }];
+
+export default function StrategyPage() {
+  const [docs, setDocs] = useState<StrategyDocs | null>(null);
+  const [tab, setTab] = useState("config");
+
+  useEffect(() => {
+    apiFetch<StrategyDocs>("/api/strategy/docs").then(setDocs);
+  }, []);
+
+  const docTabs = docs?.tabs ?? [];
+  const allTabs = [...STATIC_TABS, ...docTabs];
+  const activeDoc = docTabs.find((t) => t.id === tab);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">策略说明</h1>
+        <p className="mt-1 text-sm text-bn-muted">
+          查看当前策略逻辑，或在「策略配置」中直接修改参数（写入 config.yaml 并热加载）。
+          {docs?.aggressive_mode && (
+            <span className="ml-2 text-bn-yellow">· 妖币激进模式已生效</span>
+          )}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2 border-b border-bn-border pb-1">
+        {allTabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`rounded-t px-4 py-2 text-sm transition ${
+              tab === t.id
+                ? "bg-bn-panel text-bn-yellow"
+                : "text-bn-muted hover:text-bn-text"
+            }`}
+          >
+            {t.title}
+          </button>
+        ))}
+      </div>
+
+      {tab === "config" && <StrategyConfigEditor />}
+
+      {tab !== "config" && !activeDoc && (
+        <div className="card py-16 text-center text-bn-muted">加载中…</div>
+      )}
+
+      {activeDoc && (
+        <div className="space-y-4">
+          {activeDoc.sections.map((sec) => (
+            <SectionCard key={sec.title} section={sec} />
+          ))}
+        </div>
+      )}
+
+      {tab !== "config" && (
+        <div className="card border-dashed p-4 text-sm text-bn-muted">
+          告警卡片上的六维分数可在
+          <Link href="/alerts" className="mx-1 text-bn-yellow hover:underline">
+            实时告警
+          </Link>
+          页展开查看；修改参数请使用「策略配置」标签页。
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SectionCard({ section }: { section: DocSection }) {
+  return (
+    <div className="card p-5">
+      <h2 className="font-medium">{section.title}</h2>
+      {section.formula && (
+        <pre className="mt-3 overflow-x-auto rounded border border-bn-border bg-bn-bg px-4 py-3 font-mono text-sm text-bn-yellow">
+          {section.formula}
+        </pre>
+      )}
+      {section.body && <p className="mt-3 text-sm leading-relaxed text-bn-muted">{section.body}</p>}
+      {section.items && section.items.length > 0 && (
+        <dl className="mt-4 divide-y divide-bn-border">
+          {section.items.map((item) => (
+            <div key={item.label} className="grid gap-1 py-3 sm:grid-cols-[140px_1fr] sm:gap-4">
+              <dt className="text-sm font-medium text-bn-text">{item.label}</dt>
+              <dd className="text-sm text-bn-muted">{item.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+export { type StrategyDocs };

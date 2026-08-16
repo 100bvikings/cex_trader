@@ -1,0 +1,890 @@
+"""SQLite 持久化。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterator
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS account_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    balance_usdt REAL NOT NULL,
+    event TEXT NOT NULL,
+    trade_id INTEGER,
+    run_id TEXT,
+    delta_usdt REAL
+);
+
+CREATE TABLE IF NOT EXISTS positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL DEFAULT 'spot',
+    entry_price REAL NOT NULL,
+    entry_cost_usdt REAL NOT NULL,
+    quantity REAL NOT NULL,
+    peak_price REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    entry_time TEXT NOT NULL,
+    exit_time TEXT,
+    run_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS trade_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    price REAL NOT NULL,
+    quantity REAL NOT NULL,
+    cost_usdt REAL NOT NULL,
+    alert_type TEXT,
+    alert_level TEXT,
+    score REAL,
+    score_breakdown TEXT,
+    signal_time TEXT NOT NULL,
+    position_id INTEGER,
+    pnl_usdt REAL,
+    pnl_pct REAL,
+    run_id TEXT,
+    created_at TEXT NOT NULL,
+    order_no TEXT
+);
+
+CREATE TABLE IF NOT EXISTS alert_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL,
+    alert_type TEXT NOT NULL,
+    alert_level TEXT NOT NULL,
+    score REAL,
+    price REAL,
+    signal_time TEXT NOT NULL,
+    message TEXT,
+    score_breakdown TEXT,
+    run_id TEXT,
+    trade_order_no TEXT,
+    alert_no TEXT
+);
+
+CREATE TABLE IF NOT EXISTS backtest_runs (
+    id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    initial_balance REAL NOT NULL,
+    final_balance REAL NOT NULL,
+    total_trades INTEGER NOT NULL,
+    win_rate REAL,
+    report_path TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runtime_state (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_snapshots (
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL,
+    price REAL NOT NULL,
+    change_1m_pct REAL DEFAULT 0,
+    change_5m_pct REAL DEFAULT 0,
+    change_1h_pct REAL DEFAULT 0,
+    change_24h_pct REAL DEFAULT 0,
+    quote_volume_24h REAL DEFAULT 0,
+    market_cap_usdt REAL,
+    ath_price REAL,
+    atl_price REAL,
+    stats_updated_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (symbol, market)
+);
+
+CREATE TABLE IF NOT EXISTS daily_pnl_reports (
+    report_date TEXT PRIMARY KEY,
+    total_pnl_usdt REAL NOT NULL DEFAULT 0,
+    closed_count INTEGER NOT NULL DEFAULT 0,
+    win_count INTEGER NOT NULL DEFAULT 0,
+    loss_count INTEGER NOT NULL DEFAULT 0,
+    avg_pnl_pct REAL,
+    avg_hold_hours REAL,
+    generated_at TEXT NOT NULL,
+    run_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS daily_pnl_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_date TEXT NOT NULL,
+    position_id INTEGER,
+    symbol TEXT NOT NULL,
+    buy_trade_id INTEGER,
+    sell_trade_id INTEGER,
+    buy_price REAL,
+    sell_price REAL,
+    buy_amount_usdt REAL,
+    sell_amount_usdt REAL,
+    buy_time TEXT,
+    sell_time TEXT,
+    buy_alert_type TEXT,
+    sell_alert_type TEXT,
+    buy_alert_level TEXT,
+    sell_alert_level TEXT,
+    buy_alert_no TEXT,
+    sell_alert_no TEXT,
+    buy_order_no TEXT,
+    sell_order_no TEXT,
+    pnl_usdt REAL,
+    pnl_pct REAL,
+    hold_hours REAL,
+    fee_usdt REAL,
+    peak_price REAL,
+    FOREIGN KEY (report_date) REFERENCES daily_pnl_reports(report_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_pnl_items_date ON daily_pnl_items(report_date);
+"""
+
+
+class Database:
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(SCHEMA)
+            self._migrate(conn)
+            conn.commit()
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        trade_cols = {row[1] for row in conn.execute("PRAGMA table_info(trade_records)")}
+        if "order_no" not in trade_cols:
+            conn.execute("ALTER TABLE trade_records ADD COLUMN order_no TEXT")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_trade_records_order_no ON trade_records(order_no)"
+            )
+        if "fee_usdt" not in trade_cols:
+            conn.execute("ALTER TABLE trade_records ADD COLUMN fee_usdt REAL DEFAULT 0")
+        alert_cols = {row[1] for row in conn.execute("PRAGMA table_info(alert_log)")}
+        if "trade_order_no" not in alert_cols:
+            conn.execute("ALTER TABLE alert_log ADD COLUMN trade_order_no TEXT")
+        if "alert_no" not in alert_cols:
+            conn.execute("ALTER TABLE alert_log ADD COLUMN alert_no TEXT")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_log_alert_no ON alert_log(alert_no)"
+            )
+        snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(market_snapshots)")}
+        if "market_cap_usdt" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN market_cap_usdt REAL")
+        if "ath_price" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN ath_price REAL")
+        if "atl_price" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN atl_price REAL")
+        if "stats_updated_at" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN stats_updated_at TEXT")
+        if "change_1h_pct" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN change_1h_pct REAL DEFAULT 0")
+        if "change_24h_pct" not in snap_cols:
+            conn.execute("ALTER TABLE market_snapshots ADD COLUMN change_24h_pct REAL DEFAULT 0")
+        snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(account_snapshots)")}
+        if "delta_usdt" not in snap_cols:
+            conn.execute("ALTER TABLE account_snapshots ADD COLUMN delta_usdt REAL")
+        self._backfill_order_numbers(conn)
+        self._backfill_alert_numbers(conn)
+
+    def _backfill_alert_numbers(self, conn: sqlite3.Connection) -> None:
+        from trading.order_no import make_alert_no
+
+        rows = conn.execute("SELECT id, symbol, signal_time, alert_no FROM alert_log").fetchall()
+        for row in rows:
+            try:
+                ts = datetime.fromisoformat(row["signal_time"])
+            except ValueError:
+                continue
+            alert_no = make_alert_no(row["symbol"], ts)
+            if row["alert_no"] != alert_no:
+                conn.execute("UPDATE alert_log SET alert_no=? WHERE id=?", (alert_no, row["id"]))
+
+    def _backfill_order_numbers(self, conn: sqlite3.Connection) -> None:
+        from trading.order_no import make_order_no
+
+        rows = conn.execute(
+            "SELECT id, side, symbol, signal_time, order_no FROM trade_records"
+        ).fetchall()
+        for row in rows:
+            try:
+                ts = datetime.fromisoformat(row["signal_time"])
+            except ValueError:
+                continue
+            order_no = make_order_no(row["side"], row["symbol"], ts)
+            if row["order_no"] != order_no:
+                conn.execute("UPDATE trade_records SET order_no=? WHERE id=?", (order_no, row["id"]))
+        conn.execute(
+            """UPDATE alert_log
+               SET trade_order_no = (
+                 SELECT t.order_no FROM trade_records t
+                 WHERE t.symbol = alert_log.symbol
+                   AND t.side = 'buy'
+                   AND t.signal_time = alert_log.signal_time
+                 LIMIT 1
+               )
+               WHERE EXISTS (
+                 SELECT 1 FROM trade_records t
+                 WHERE t.symbol = alert_log.symbol
+                   AND t.side = 'buy'
+                   AND t.signal_time = alert_log.signal_time
+               )"""
+        )
+
+    @contextmanager
+    def session(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def insert_account_snapshot(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        timestamp: datetime,
+        balance_usdt: float,
+        event: str,
+        trade_id: int | None = None,
+        run_id: str | None = None,
+        delta_usdt: float | None = None,
+    ) -> None:
+        conn.execute(
+            """INSERT INTO account_snapshots
+               (timestamp, balance_usdt, event, trade_id, run_id, delta_usdt)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (timestamp.isoformat(), balance_usdt, event, trade_id, run_id, delta_usdt),
+        )
+
+    def sum_cash_adjustments(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        run_id: str = "live",
+        since: str | None = None,
+    ) -> float:
+        sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
+                 FROM account_snapshots
+                 WHERE run_id=? AND event IN ('deposit', 'withdraw')"""
+        params: list[Any] = [run_id]
+        if since:
+            sql += " AND timestamp >= ?"
+            params.append(since)
+        row = conn.execute(sql, params).fetchone()
+        return float(row["total"] or 0)
+
+    def insert_trade(
+        self,
+        conn: sqlite3.Connection,
+        record: dict[str, Any],
+    ) -> int:
+        cur = conn.execute(
+            """INSERT INTO trade_records
+               (mode, symbol, market, side, price, quantity, cost_usdt,
+                alert_type, alert_level, score, score_breakdown, signal_time,
+                position_id, pnl_usdt, pnl_pct, run_id, created_at, order_no, fee_usdt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                record["mode"],
+                record["symbol"],
+                record["market"],
+                record["side"],
+                record["price"],
+                record["quantity"],
+                record["cost_usdt"],
+                record.get("alert_type"),
+                record.get("alert_level"),
+                record.get("score"),
+                json.dumps(record.get("score_breakdown", {})),
+                record["signal_time"],
+                record.get("position_id"),
+                record.get("pnl_usdt"),
+                record.get("pnl_pct"),
+                record.get("run_id"),
+                datetime.utcnow().isoformat(),
+                record.get("order_no"),
+                record.get("fee_usdt", 0),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def insert_position(self, conn: sqlite3.Connection, pos: dict[str, Any]) -> int:
+        cur = conn.execute(
+            """INSERT INTO positions
+               (symbol, market, entry_price, entry_cost_usdt, quantity, peak_price,
+                status, entry_time, run_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                pos["symbol"],
+                pos.get("market", "spot"),
+                pos["entry_price"],
+                pos["entry_cost_usdt"],
+                pos["quantity"],
+                pos["peak_price"],
+                pos.get("status", "open"),
+                pos["entry_time"],
+                pos.get("run_id"),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def close_position(
+        self,
+        conn: sqlite3.Connection,
+        position_id: int,
+        exit_time: datetime,
+    ) -> None:
+        conn.execute(
+            "UPDATE positions SET status='closed', exit_time=? WHERE id=?",
+            (exit_time.isoformat(), position_id),
+        )
+
+    def update_position_size(
+        self,
+        conn: sqlite3.Connection,
+        position_id: int,
+        *,
+        quantity: float,
+        entry_cost_usdt: float,
+    ) -> None:
+        conn.execute(
+            """UPDATE positions SET quantity=?, entry_cost_usdt=?
+               WHERE id=? AND status='open'""",
+            (quantity, entry_cost_usdt, position_id),
+        )
+
+    def get_position_by_id(
+        self, conn: sqlite3.Connection, position_id: int
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT * FROM positions WHERE id=? LIMIT 1",
+            (position_id,),
+        ).fetchone()
+
+    def insert_alert(self, conn: sqlite3.Connection, alert: dict[str, Any]) -> int:
+        from trading.order_no import make_alert_no
+
+        signal_time_raw = alert["signal_time"]
+        if isinstance(signal_time_raw, datetime):
+            signal_ts = signal_time_raw
+            signal_time = signal_time_raw.isoformat()
+        else:
+            signal_time = str(signal_time_raw)
+            signal_ts = datetime.fromisoformat(signal_time.replace("Z", "+00:00"))
+        alert_no = alert.get("alert_no") or make_alert_no(alert["symbol"], signal_ts)
+
+        cur = conn.execute(
+            """INSERT INTO alert_log
+               (symbol, market, alert_type, alert_level, score, price,
+                signal_time, message, score_breakdown, run_id, trade_order_no, alert_no)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                alert["symbol"],
+                alert["market"],
+                alert["alert_type"],
+                alert["alert_level"],
+                alert.get("score"),
+                alert.get("price"),
+                signal_time,
+                alert.get("message"),
+                json.dumps(alert.get("score_breakdown", {})),
+                alert.get("run_id"),
+                alert.get("trade_order_no"),
+                alert_no,
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def link_alert_trade(self, conn: sqlite3.Connection, alert_id: int, order_no: str) -> None:
+        conn.execute(
+            "UPDATE alert_log SET trade_order_no=? WHERE id=?",
+            (order_no, alert_id),
+        )
+
+    def get_open_positions(self, conn: sqlite3.Connection, run_id: str | None = None) -> list[sqlite3.Row]:
+        if run_id:
+            cur = conn.execute(
+                "SELECT * FROM positions WHERE status='open' AND run_id=?",
+                (run_id,),
+            )
+        else:
+            cur = conn.execute("SELECT * FROM positions WHERE status='open'")
+        return cur.fetchall()
+
+    def get_balance_from_snapshots(self, conn: sqlite3.Connection, run_id: str) -> float | None:
+        cur = conn.execute(
+            """SELECT balance_usdt FROM account_snapshots
+               WHERE run_id=? ORDER BY id DESC LIMIT 1""",
+            (run_id,),
+        )
+        row = cur.fetchone()
+        return float(row["balance_usdt"]) if row else None
+
+    def get_runtime_state(self, conn: sqlite3.Connection, key: str) -> Any | None:
+        cur = conn.execute("SELECT value_json FROM runtime_state WHERE key=?", (key,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        return json.loads(row["value_json"])
+
+    def set_runtime_state(self, conn: sqlite3.Connection, key: str, value: Any) -> None:
+        conn.execute(
+            """INSERT INTO runtime_state (key, value_json, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at""",
+            (key, json.dumps(value), datetime.utcnow().isoformat()),
+        )
+
+    def upsert_market_snapshot(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str,
+        market: str,
+        price: float,
+        change_1m_pct: float,
+        change_5m_pct: float,
+        change_1h_pct: float,
+        change_24h_pct: float,
+        quote_volume_24h: float,
+        updated_at: datetime,
+    ) -> None:
+        conn.execute(
+            """INSERT INTO market_snapshots
+               (symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct, change_24h_pct,
+                quote_volume_24h, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(symbol, market) DO UPDATE SET
+                 price=excluded.price,
+                 change_1m_pct=excluded.change_1m_pct,
+                 change_5m_pct=excluded.change_5m_pct,
+                 change_1h_pct=excluded.change_1h_pct,
+                 change_24h_pct=excluded.change_24h_pct,
+                 quote_volume_24h=excluded.quote_volume_24h,
+                 updated_at=excluded.updated_at""",
+            (
+                symbol,
+                market,
+                price,
+                change_1m_pct,
+                change_5m_pct,
+                change_1h_pct,
+                change_24h_pct,
+                quote_volume_24h,
+                updated_at.isoformat(),
+            ),
+        )
+
+    def bulk_upsert_market_snapshots(
+        self,
+        conn: sqlite3.Connection,
+        rows: list[dict[str, Any]],
+    ) -> int:
+        if not rows:
+            return 0
+        conn.executemany(
+            """INSERT INTO market_snapshots
+               (symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct, change_24h_pct,
+                quote_volume_24h, updated_at, market_cap_usdt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(symbol, market) DO UPDATE SET
+                 price=excluded.price,
+                 change_1m_pct=excluded.change_1m_pct,
+                 change_5m_pct=excluded.change_5m_pct,
+                 change_1h_pct=excluded.change_1h_pct,
+                 change_24h_pct=excluded.change_24h_pct,
+                 quote_volume_24h=excluded.quote_volume_24h,
+                 updated_at=excluded.updated_at,
+                 market_cap_usdt=COALESCE(excluded.market_cap_usdt, market_snapshots.market_cap_usdt)""",
+            [
+                (
+                    r["symbol"],
+                    r["market"],
+                    r["price"],
+                    r["change_1m_pct"],
+                    r["change_5m_pct"],
+                    r["change_1h_pct"],
+                    r.get("change_24h_pct", 0.0),
+                    r["quote_volume_24h"],
+                    r["updated_at"].isoformat()
+                    if hasattr(r["updated_at"], "isoformat")
+                    else r["updated_at"],
+                    r.get("market_cap_usdt"),
+                )
+                for r in rows
+            ],
+        )
+        return len(rows)
+
+    def list_market_snapshots_for_stats(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        market: str = "spot",
+        limit: int = 150,
+    ) -> list[str]:
+        """按 24h 成交额取 Top N，用于 ATH/市值 enrich（避免全量几千次 REST）。"""
+        cur = conn.execute(
+            """SELECT symbol FROM market_snapshots
+               WHERE market=?
+               ORDER BY quote_volume_24h DESC
+               LIMIT ?""",
+            (market, limit),
+        )
+        return [str(r["symbol"]) for r in cur.fetchall()]
+
+    def get_market_snapshots(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        limit: int = 50,
+        order_by: str = "change_5m_pct",
+    ) -> list[sqlite3.Row]:
+        allowed = {"change_5m_pct", "change_1h_pct", "change_24h_pct", "change_1m_pct", "updated_at"}
+        col = order_by if order_by in allowed else "change_5m_pct"
+        cur = conn.execute(
+            f"""SELECT * FROM market_snapshots ORDER BY {col} DESC LIMIT ?""",
+            (limit,),
+        )
+        return cur.fetchall()
+
+    def list_market_snapshots(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        market: str = "spot",
+        order_by: str = "change_5m_pct",
+    ) -> list[sqlite3.Row]:
+        allowed = {
+            "change_5m_pct",
+            "change_1h_pct",
+            "change_24h_pct",
+            "change_1m_pct",
+            "symbol",
+            "quote_volume_24h",
+            "price",
+            "market_cap_usdt",
+            "ath_price",
+            "atl_price",
+            "updated_at",
+        }
+        col = order_by if order_by in allowed else "change_5m_pct"
+        direction = "DESC" if col in (
+            "change_5m_pct",
+            "change_1h_pct",
+            "change_24h_pct",
+            "change_1m_pct",
+            "quote_volume_24h",
+            "market_cap_usdt",
+            "price",
+            "ath_price",
+        ) else "ASC"
+        cur = conn.execute(
+            f"""SELECT * FROM market_snapshots
+                WHERE market=?
+                ORDER BY {col} {direction}, symbol ASC""",
+            (market,),
+        )
+        return cur.fetchall()
+
+    def list_market_snapshot_symbols(
+        self, conn: sqlite3.Connection, *, market: str = "spot"
+    ) -> list[str]:
+        cur = conn.execute(
+            "SELECT symbol FROM market_snapshots WHERE market=? ORDER BY symbol",
+            (market,),
+        )
+        return [str(r["symbol"]) for r in cur.fetchall()]
+
+    def update_market_stats(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str,
+        market: str,
+        market_cap_usdt: float | None,
+        ath_price: float | None,
+        atl_price: float | None,
+        stats_updated_at: datetime,
+    ) -> None:
+        conn.execute(
+            """UPDATE market_snapshots
+               SET market_cap_usdt=?, ath_price=?, atl_price=?, stats_updated_at=?
+               WHERE symbol=? AND market=?""",
+            (
+                market_cap_usdt,
+                ath_price,
+                atl_price,
+                stats_updated_at.isoformat(),
+                symbol,
+                market,
+            ),
+        )
+
+    def update_position_peak(self, conn: sqlite3.Connection, position_id: int, peak_price: float) -> None:
+        conn.execute(
+            "UPDATE positions SET peak_price=? WHERE id=? AND status='open'",
+            (peak_price, position_id),
+        )
+
+    def count_alerts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        level: str | None = None,
+        symbol: str | None = None,
+    ) -> int:
+        q = "SELECT COUNT(*) AS n FROM alert_log WHERE 1=1"
+        params: list[Any] = []
+        if level:
+            q += " AND alert_level=?"
+            params.append(level)
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol)
+        row = conn.execute(q, params).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_recent_alerts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        level: str | None = None,
+        symbol: str | None = None,
+    ) -> list[sqlite3.Row]:
+        q = "SELECT * FROM alert_log WHERE 1=1"
+        params: list[Any] = []
+        if level:
+            q += " AND alert_level=?"
+            params.append(level)
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol)
+        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        return conn.execute(q, params).fetchall()
+
+    def count_trades(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str | None = None,
+        mode: str = "paper",
+    ) -> int:
+        q = "SELECT COUNT(*) AS n FROM trade_records WHERE mode=?"
+        params: list[Any] = [mode]
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol)
+        row = conn.execute(q, params).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_trades(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str | None = None,
+        mode: str = "paper",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        q = "SELECT * FROM trade_records WHERE mode=?"
+        params: list[Any] = [mode]
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol)
+        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        return conn.execute(q, params).fetchall()
+
+    def get_balance_curve(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        run_id: str | None = None,
+        limit: int = 500,
+    ) -> list[sqlite3.Row]:
+        if run_id:
+            cur = conn.execute(
+                """SELECT timestamp, balance_usdt, event FROM account_snapshots
+                   WHERE run_id=? ORDER BY id DESC LIMIT ?""",
+                (run_id, limit),
+            )
+        else:
+            cur = conn.execute(
+                """SELECT timestamp, balance_usdt, event FROM account_snapshots
+                   ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            )
+        rows = cur.fetchall()
+        return list(reversed(rows))
+
+    def has_daily_report(self, conn: sqlite3.Connection, report_date: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM daily_pnl_reports WHERE report_date=? LIMIT 1",
+            (report_date,),
+        ).fetchone()
+        return row is not None
+
+    def save_daily_report(
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        summary: dict[str, Any],
+        items: list[dict[str, Any]],
+        *,
+        run_id: str = "live",
+    ) -> None:
+        generated_at = datetime.utcnow().isoformat()
+        conn.execute("DELETE FROM daily_pnl_items WHERE report_date=?", (report_date,))
+        conn.execute("DELETE FROM daily_pnl_reports WHERE report_date=?", (report_date,))
+        conn.execute(
+            """INSERT INTO daily_pnl_reports
+               (report_date, total_pnl_usdt, closed_count, win_count, loss_count,
+                avg_pnl_pct, avg_hold_hours, generated_at, run_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                report_date,
+                summary["total_pnl_usdt"],
+                summary["closed_count"],
+                summary["win_count"],
+                summary["loss_count"],
+                summary.get("avg_pnl_pct"),
+                summary.get("avg_hold_hours"),
+                generated_at,
+                run_id,
+            ),
+        )
+        for item in items:
+            conn.execute(
+                """INSERT INTO daily_pnl_items
+                   (report_date, position_id, symbol, buy_trade_id, sell_trade_id,
+                    buy_price, sell_price, buy_amount_usdt, sell_amount_usdt,
+                    buy_time, sell_time, buy_alert_type, sell_alert_type,
+                    buy_alert_level, sell_alert_level, buy_alert_no, sell_alert_no,
+                    buy_order_no, sell_order_no, pnl_usdt, pnl_pct, hold_hours,
+                    fee_usdt, peak_price)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    report_date,
+                    item.get("position_id"),
+                    item["symbol"],
+                    item.get("buy_trade_id"),
+                    item.get("sell_trade_id"),
+                    item.get("buy_price"),
+                    item.get("sell_price"),
+                    item.get("buy_amount_usdt"),
+                    item.get("sell_amount_usdt"),
+                    item.get("buy_time"),
+                    item.get("sell_time"),
+                    item.get("buy_alert_type"),
+                    item.get("sell_alert_type"),
+                    item.get("buy_alert_level"),
+                    item.get("sell_alert_level"),
+                    item.get("buy_alert_no"),
+                    item.get("sell_alert_no"),
+                    item.get("buy_order_no"),
+                    item.get("sell_order_no"),
+                    item.get("pnl_usdt"),
+                    item.get("pnl_pct"),
+                    item.get("hold_hours"),
+                    item.get("fee_usdt"),
+                    item.get("peak_price"),
+                ),
+            )
+
+    def get_daily_report_summary(
+        self, conn: sqlite3.Connection, report_date: str
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT * FROM daily_pnl_reports WHERE report_date=?",
+            (report_date,),
+        ).fetchone()
+
+    def count_daily_report_items(self, conn: sqlite3.Connection, report_date: str) -> int:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM daily_pnl_items WHERE report_date=?",
+            (report_date,),
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_daily_report_items(
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        *,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        return conn.execute(
+            """SELECT * FROM daily_pnl_items
+               WHERE report_date=?
+               ORDER BY sell_time ASC, id ASC
+               LIMIT ? OFFSET ?""",
+            (report_date, limit, offset),
+        ).fetchall()
+
+    def get_daily_report_pie(
+        self, conn: sqlite3.Connection, report_date: str
+    ) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            """SELECT symbol, SUM(pnl_usdt) AS pnl_usdt
+               FROM daily_pnl_items
+               WHERE report_date=?
+               GROUP BY symbol
+               ORDER BY ABS(SUM(pnl_usdt)) DESC""",
+            (report_date,),
+        ).fetchall()
+        return [
+            {
+                "symbol": r["symbol"],
+                "pnl_usdt": round(float(r["pnl_usdt"]), 2),
+                "abs_pnl_usdt": round(abs(float(r["pnl_usdt"])), 2),
+            }
+            for r in rows
+        ]
+
+    def list_daily_report_dates(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        return conn.execute(
+            """SELECT * FROM daily_pnl_reports
+               ORDER BY report_date DESC
+               LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+
+    def count_daily_reports(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT COUNT(*) AS n FROM daily_pnl_reports").fetchone()
+        return int(row["n"]) if row else 0

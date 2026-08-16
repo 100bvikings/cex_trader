@@ -1,0 +1,160 @@
+"use client";
+
+import { fmtPct, fmtUsd, displaySymbol } from "@/lib/format";
+
+export type Holding = {
+  symbol: string;
+  quantity: number;
+  price: number;
+  value_usdt: number;
+  entry_cost_usdt?: number;
+  pnl_usdt?: number;
+  pnl_pct?: number;
+  weight_pct: number;
+};
+
+export default function PortfolioCard({
+  total,
+  cashUsdt,
+  positionsValueUsdt,
+  holdings,
+  winRate,
+  closedWins,
+  avgPnlPct,
+  totalPnlPct,
+  closedTrades,
+  openPositions,
+  maxOpenPositions,
+  remainingSlots,
+}: {
+  total: number;
+  cashUsdt: number;
+  positionsValueUsdt: number;
+  holdings: Holding[];
+  winRate?: number | null;
+  closedWins?: number | null;
+  avgPnlPct?: number | null;
+  totalPnlPct?: number;
+  closedTrades?: number;
+  openPositions?: number;
+  maxOpenPositions?: number;
+  remainingSlots?: number;
+}) {
+  const hasClosed = (closedTrades ?? 0) > 0;
+  const wins = closedWins ?? 0;
+  const losses = hasClosed ? (closedTrades ?? 0) - wins : 0;
+  const totalPnlColor =
+    totalPnlPct === undefined
+      ? "text-bn-muted"
+      : totalPnlPct >= 0
+        ? "text-bn-green"
+        : "text-bn-red";
+  const winColor =
+    !hasClosed || winRate === undefined || winRate === null
+      ? "text-bn-muted"
+      : winRate >= 50
+        ? "text-bn-green"
+        : "text-bn-text";
+
+  return (
+    <div className="card flex h-full flex-col p-4 sm:col-span-2">
+      <div className="text-xs uppercase tracking-wide text-bn-muted">模拟盘总资产</div>
+      <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">{fmtUsd(total)}</div>
+      <div className={`mt-2 font-mono text-lg font-semibold ${winColor}`}>
+        {hasClosed && winRate != null ? (
+          <>
+            胜率 {winRate.toFixed(1)}%
+            {hasClosed && (
+              <span className="ml-1 text-sm font-normal text-bn-muted">
+                （{wins}胜{losses}负）
+              </span>
+            )}
+            {avgPnlPct != null && (
+              <span className="ml-2 text-sm font-normal text-bn-muted">
+                · 均盈 {avgPnlPct >= 0 ? "+" : ""}
+                {avgPnlPct.toFixed(1)}%
+              </span>
+            )}
+            {totalPnlPct != null && (
+              <span className={`ml-2 text-sm font-normal ${totalPnlColor}`}>
+                · 总盈亏 {totalPnlPct >= 0 ? "+" : ""}
+                {totalPnlPct.toFixed(1)}%
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            胜率 —
+            <span className="ml-2 text-sm font-normal text-bn-muted">（暂无平仓交易）</span>
+            {totalPnlPct != null && (
+              <span className={`ml-2 text-sm font-normal ${totalPnlColor}`}>
+                · 总盈亏 {totalPnlPct >= 0 ? "+" : ""}
+                {totalPnlPct.toFixed(1)}%
+              </span>
+            )}
+          </>
+        )}
+      </div>
+      <div className="mt-1 text-xs text-bn-muted">
+        现金 {fmtUsd(cashUsdt)} · 持仓市值 {fmtUsd(positionsValueUsdt)}
+      </div>
+      {(openPositions !== undefined || maxOpenPositions !== undefined) && (
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-bn-muted">
+          <span>
+            当前持仓{" "}
+            <span className="font-mono font-medium text-bn-text">{openPositions ?? "—"}</span> 种
+          </span>
+          <span>
+            最大{" "}
+            <span className="font-mono font-medium text-bn-yellow">{maxOpenPositions ?? "—"}</span> 种
+          </span>
+          <span>
+            还可买{" "}
+            <span
+              className={`font-mono font-medium ${
+                remainingSlots !== undefined && remainingSlots > 0 ? "text-bn-green" : "text-bn-muted"
+              }`}
+            >
+              {remainingSlots ?? "—"}
+            </span>{" "}
+            种
+          </span>
+        </div>
+      )}
+      <div className="mt-4 space-y-2">
+        {holdings.map((h) => (
+          <div key={h.symbol}>
+            <div className="mb-1 flex items-center justify-between text-sm">
+              <span className="font-mono font-medium">{displaySymbol(h.symbol)}</span>
+              <span className="font-mono">{fmtUsd(h.value_usdt)}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-bn-bg">
+                <div
+                  className={`h-full rounded-full ${h.symbol === "USDT" ? "bg-bn-muted" : "bg-bn-yellow"}`}
+                  style={{ width: `${Math.min(100, h.weight_pct)}%` }}
+                />
+              </div>
+              <span className="w-10 text-right text-xs text-bn-muted">{h.weight_pct.toFixed(0)}%</span>
+            </div>
+            {h.symbol !== "USDT" && (
+              <div className="mt-0.5 flex justify-between text-xs text-bn-muted">
+                <span>
+                  {h.quantity.toPrecision(4)} @ {h.price.toPrecision(6)}
+                </span>
+                {h.pnl_pct !== undefined && (
+                  <span className={h.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}>
+                    {fmtPct(h.pnl_pct)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {!holdings.length && (
+          <div className="py-4 text-center text-sm text-bn-muted">暂无资产数据</div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Binance Pump Monitor
+After=network.target
+
+[Service]
+Type=simple
+User=monitor
+WorkingDirectory=/opt/money
+ExecStart=/opt/money/.venv/bin/python monitor.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

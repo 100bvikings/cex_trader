@@ -1,0 +1,28 @@
+"""买入前置过滤 — RSI / 短周期过热等。"""
+
+from __future__ import annotations
+
+from core.models import PumpMetrics, ScoreBreakdown
+
+
+def passes_buy_guards(
+    metrics: PumpMetrics,
+    score: ScoreBreakdown,
+    buy_triggers: dict,
+) -> tuple[bool, str]:
+    """返回 (是否允许买入, 拒绝原因)。"""
+    max_rsi = buy_triggers.get("max_rsi")
+    if max_rsi is not None:
+        rsi_val = score.details.get("rsi")
+        if rsi_val is not None and float(rsi_val) > float(max_rsi):
+            return False, f"RSI {float(rsi_val):.1f} > {max_rsi}"
+
+    max_5m = buy_triggers.get("max_change_5m_pct")
+    if max_5m is not None and metrics.change_5m_pct > float(max_5m):
+        return False, f"5m 涨幅 {metrics.change_5m_pct:.1f}% > {max_5m}%"
+
+    min_5m = buy_triggers.get("min_change_5m_pct")
+    if min_5m is not None and metrics.change_5m_pct < float(min_5m):
+        return False, f"5m 涨幅 {metrics.change_5m_pct:.1f}% < {min_5m}%"
+
+    return True, ""

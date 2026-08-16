@@ -1,0 +1,183 @@
+"use client";
+
+import Link from "next/link";
+import { ReactNode } from "react";
+import { AlertItem } from "@/components/AlertCard";
+import { displaySymbol, fmtPct, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
+
+const VISIBLE_ROWS = 10;
+/** 单行 2.25rem + gap 0.375rem，严格只露出 10 行 */
+const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_ROWS - 1})`;
+
+const alertRowGrid =
+  "grid h-9 shrink-0 grid-cols-[2.5rem_minmax(0,1fr)_2.5rem_4.5rem] items-center gap-2 px-2";
+const tradeRowGrid =
+  "grid h-9 shrink-0 grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] items-center gap-2 px-2";
+
+function PreviewHeader({ columns, className }: { columns: string[]; className: string }) {
+  return (
+    <div
+      className={`${className} border-b border-bn-border/60 pb-1.5 text-xs text-bn-muted`}
+    >
+      {columns.map((col) => (
+        <span key={col} className={col === "币种" ? "truncate" : ""}>
+          {col}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function VerticalMarquee<T>({
+  items,
+  emptyText,
+  header,
+  renderItem,
+}: {
+  items: T[];
+  emptyText: string;
+  header?: ReactNode;
+  renderItem: (item: T, key: string) => ReactNode;
+}) {
+  const viewport = (
+    <div
+      className="dashboard-vscroll-viewport overflow-hidden"
+      style={{ height: VIEWPORT_HEIGHT }}
+    >
+      {items.length === 0 ? (
+        <div className="flex h-full items-center justify-center text-xs text-bn-muted">{emptyText}</div>
+      ) : items.length > VISIBLE_ROWS ? (
+        <div
+          className="dashboard-vscroll-track flex flex-col gap-1.5"
+          style={{ animationDuration: `${Math.max(30, items.length * 3)}s` }}
+        >
+          {[
+            ...items.map((item, i) => renderItem(item, `a-${i}`)),
+            ...items.map((item, i) => renderItem(item, `b-${i}`)),
+          ]}
+        </div>
+      ) : (
+        <div className="flex h-full flex-col gap-1.5 overflow-hidden">
+          {items.map((item, i) => renderItem(item, `s-${i}`))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="mt-3 flex min-h-0 flex-1 flex-col border-t border-bn-border pt-3">
+      {header}
+      {viewport}
+      <div className="min-h-0 flex-1" aria-hidden />
+    </div>
+  );
+}
+
+const rowLinkClass = "rounded text-sm transition hover:bg-bn-bg";
+
+export function AlertPreviewCard({
+  alertsToday,
+  totalAlerts,
+  alerts,
+}: {
+  alertsToday: number;
+  totalAlerts: number;
+  alerts: AlertItem[];
+}) {
+  return (
+    <div className="card flex h-full min-h-0 flex-col p-4">
+      <Link href="/alerts" className="group block shrink-0">
+        <div className="text-xs uppercase tracking-wide text-bn-muted">告警记录 · 今日（北京时间）</div>
+        <div className="mt-1 flex items-end justify-between gap-2">
+          <span className="font-mono text-2xl font-semibold text-bn-text">{alertsToday}</span>
+          <span className="text-xs text-bn-yellow group-hover:underline">全部告警 →</span>
+        </div>
+        <div className="mt-0.5 text-xs text-bn-muted">
+          共 {alerts.length} 条
+          {alerts.length > VISIBLE_ROWS ? ` · 屏显 ${VISIBLE_ROWS} 条滚动` : ""}
+        </div>
+      </Link>
+      <VerticalMarquee
+        items={alerts}
+        emptyText="暂无告警"
+        header={<PreviewHeader className={alertRowGrid} columns={["等级", "币种", "分数", "时间"]} />}
+        renderItem={(a, key) => (
+          <Link key={key} href={`/symbol/${a.symbol}`} className={`${rowLinkClass} ${alertRowGrid}`}>
+            <span className={`font-mono font-bold ${levelClass(a.alert_level)}`}>{a.alert_level}</span>
+            <span className="truncate font-mono font-medium">{displaySymbol(a.symbol)}</span>
+            <span className="font-mono text-bn-yellow">{a.score?.toFixed(0) ?? "—"}</span>
+            <span className="text-right font-mono text-xs text-bn-muted">{fmtShortTime(a.signal_time)}</span>
+          </Link>
+        )}
+      />
+    </div>
+  );
+}
+
+export type TradePreview = {
+  id: number;
+  order_no?: string | null;
+  symbol: string;
+  side: string;
+  cost_usdt: number;
+  pnl_pct?: number | null;
+  signal_time: string;
+};
+
+function tradeHref(t: TradePreview) {
+  if (t.order_no) {
+    return `/trades#order-${encodeURIComponent(t.order_no)}`;
+  }
+  return "/trades";
+}
+
+export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
+  const buys = trades.filter((t) => t.side === "buy").length;
+  const sells = trades.filter((t) => t.side === "sell").length;
+
+  return (
+    <div className="card flex h-full min-h-0 flex-col p-4">
+      <Link href="/trades" className="group block shrink-0">
+        <div className="text-xs uppercase tracking-wide text-bn-muted">交易记录</div>
+        <div className="mt-1 flex items-end justify-between gap-2">
+          <span className="font-mono text-2xl font-semibold text-bn-text">{trades.length}</span>
+          <span className="text-xs text-bn-yellow group-hover:underline">全部交易 →</span>
+        </div>
+        <div className="mt-0.5 text-xs text-bn-muted">
+          买 {buys} · 卖 {sells}
+          {trades.length > VISIBLE_ROWS ? ` · 屏显 ${VISIBLE_ROWS} 条滚动` : ""}
+        </div>
+      </Link>
+      <VerticalMarquee
+        items={trades}
+        emptyText="暂无交易"
+        header={<PreviewHeader className={tradeRowGrid} columns={["ID", "方向", "币种", "金额", "盈亏"]} />}
+        renderItem={(t, key) => (
+          <Link key={key} href={tradeHref(t)} className={`${rowLinkClass} ${tradeRowGrid}`}>
+            <span className="font-mono text-xs text-bn-muted">#{t.id}</span>
+            <span
+              className={`font-mono text-xs font-bold ${
+                t.side === "buy" ? "text-bn-green" : "text-bn-red"
+              }`}
+            >
+              {t.side === "buy" ? "买" : "卖"}
+            </span>
+            <span className="truncate font-mono font-medium">{displaySymbol(t.symbol)}</span>
+            <span className="font-mono text-xs">{fmtUsd(t.cost_usdt)}</span>
+            {t.pnl_pct != null ? (
+              <span
+                className={`text-right font-mono text-xs ${t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}
+              >
+                {fmtPct(t.pnl_pct)}
+              </span>
+            ) : (
+              <span className="text-right font-mono text-xs text-bn-muted">
+                {fmtShortTime(t.signal_time)}
+              </span>
+            )}
+          </Link>
+        )}
+      />
+    </div>
+  );
+}

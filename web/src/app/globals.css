@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-bn-bg text-bn-text antialiased;
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.card {
+  @apply rounded-lg border border-bn-border bg-bn-panel;
+}
+
+.level-s { @apply text-level-s; }
+.level-a { @apply text-level-a; }
+.level-b { @apply text-level-b; }
+.level-c { @apply text-level-c; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { @apply bg-bn-border rounded; }
+
+@keyframes hot-radar-scroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.hot-radar-track {
+  animation: hot-radar-scroll 160s linear infinite;
+}
+
+.hot-radar-ticker:hover .hot-radar-track {
+  animation-play-state: paused;
+}
+
+.positions-carousel {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.positions-carousel::-webkit-scrollbar {
+  display: none;
+}
+
+
+.dashboard-vscroll-track:hover {
+  animation-play-state: paused;
+}
+
+@keyframes dashboard-vscroll {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(-50%); }
+}
+
+.dashboard-vscroll-viewport {
+  flex-shrink: 0;
+}
+
+.dashboard-vscroll-track {
+  animation: dashboard-vscroll 40s linear infinite;
+}
+
+/* 监控雷达 — 扫描动画表示 WebSocket 连接与信号监控 */
+.monitor-radar {
+  background: radial-gradient(circle, rgba(14, 203, 129, 0.08) 0%, transparent 70%);
+  overflow: hidden;
+}
+
+.monitor-radar-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1px solid rgba(14, 203, 129, 0.15);
+}
+
+.monitor-radar-ring-1 {
+  inset: 4px;
+}
+
+.monitor-radar-ring-2 {
+  inset: 8px;
+  opacity: 0.6;
+}
+
+.monitor-radar-sweep {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(14, 203, 129, 0.45) 32deg, transparent 64deg);
+}
+
+.monitor-radar-sweep--live {
+  animation: monitor-radar-spin 2.8s linear infinite;
+}
+
+.monitor-radar-sweep--off {
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(246, 70, 93, 0.25) 32deg, transparent 64deg);
+  animation: monitor-radar-spin 4s linear infinite;
+  opacity: 0.5;
+}
+
+@keyframes monitor-radar-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
