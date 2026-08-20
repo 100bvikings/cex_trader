@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from analysis.db import Database
-from core.models import AlertLevel
+from core.models import AlertLevel, ScoreBreakdown
+from core.pump_detector import passes_tf_buy_confirm
+from core.stale_position import (
+    load_stale_cleanup_config,
+    position_hold_hours,
+    select_stale_closures,
+)
+from trading.buy_guards import passes_buy_guards
 from trading.models import TradeRecord, TradeSignal
 from trading.fees import buy_fill, realized_pnl, sell_fill
 from trading.order_no import make_order_no
+
+logger = logging.getLogger(__name__)
 
 
 class PaperTradingExecutor:
@@ -32,8 +42,8 @@ class PaperTradingExecutor:
         self.fixed_pct = float(paper.get("fixed_pct", 0.05))
         self.position_by_level = self.cfg.get("position_by_level", {})
         self.max_position_pct_equity = float(self.cfg.get("max_position_pct_equity", 1.0))
-        self.max_open = int(self.cfg.get("max_open_positions", paper.get("max_open_positions", 10)))
-        self.max_per_symbol = int(self.cfg.get("max_position_per_symbol", paper.get("max_position_per_symbol", 1)))
+        self.max_open = self._resolve_max_open(paper, self.cfg)
+        self.max_per_symbol = self._resolve_max_per_symbol(paper, self.cfg)
         self.buy_triggers = self.cfg.get("buy_triggers", {})
         win_cfg = self.cfg.get("stop_buy_after_win", {})
         self.stop_buy_after_win = bool(win_cfg.get("enabled", False))
@@ -43,6 +53,7 @@ class PaperTradingExecutor:
         self.stop_buy_after_loss = bool(loss_cfg.get("enabled", False))
         self.loss_cooldown_hours = float(loss_cfg.get("cooldown_hours", 4))
         self.loss_cooldown_min_pnl_pct = float(loss_cfg.get("min_loss_pct", -5))
+        self.loss_cooldown_scope = loss_cfg.get("scope", "global")
         self.db = db
         self.run_id = run_id
         self._balance = self.initial_balance
@@ -50,7 +61,21 @@ class PaperTradingExecutor:
         self._buy_locked: set[str] = set()
         self._session_buy_locked = False
         self._buy_cooldown_until: datetime | None = None
+        self._symbol_cooldown: dict[str, datetime] = {}
         self._restored = False
+
+    @staticmethod
+    def _resolve_max_open(paper: dict[str, Any], trading: dict[str, Any] | None = None, *, fallback: int = 10) -> int:
+        """paper 段优先，避免 aggressive_mode 覆盖 trading.max_open_positions 后忽略用户改 paper 段。"""
+        trading = trading or {}
+        return int(paper.get("max_open_positions", trading.get("max_open_positions", fallback)))
+
+    @staticmethod
+    def _resolve_max_per_symbol(
+        paper: dict[str, Any], trading: dict[str, Any] | None = None, *, fallback: int = 1
+    ) -> int:
+        trading = trading or {}
+        return int(paper.get("max_position_per_symbol", trading.get("max_position_per_symbol", fallback)))
 
     def reload_config(self, config: dict[str, Any]) -> None:
         """热加载交易参数（不重置余额与持仓）。"""
@@ -66,10 +91,8 @@ class PaperTradingExecutor:
         self.max_position_pct_equity = float(
             self.cfg.get("max_position_pct_equity", self.max_position_pct_equity)
         )
-        self.max_open = int(self.cfg.get("max_open_positions", paper.get("max_open_positions", self.max_open)))
-        self.max_per_symbol = int(
-            self.cfg.get("max_position_per_symbol", paper.get("max_position_per_symbol", self.max_per_symbol))
-        )
+        self.max_open = self._resolve_max_open(paper, self.cfg, fallback=self.max_open)
+        self.max_per_symbol = self._resolve_max_per_symbol(paper, self.cfg, fallback=self.max_per_symbol)
         self.buy_triggers = self.cfg.get("buy_triggers", self.buy_triggers)
         win_cfg = self.cfg.get("stop_buy_after_win", {})
         self.stop_buy_after_win = bool(win_cfg.get("enabled", self.stop_buy_after_win))
@@ -81,6 +104,7 @@ class PaperTradingExecutor:
         self.loss_cooldown_min_pnl_pct = float(
             loss_cfg.get("min_loss_pct", self.loss_cooldown_min_pnl_pct)
         )
+        self.loss_cooldown_scope = loss_cfg.get("scope", self.loss_cooldown_scope)
 
     def _parse_iso(self, iso: str) -> datetime | None:
         try:
@@ -115,16 +139,28 @@ class PaperTradingExecutor:
         self._buy_locked = set(locks.get("symbol_locked", []))
         cd = locks.get("buy_cooldown_until")
         self._buy_cooldown_until = self._parse_iso(cd) if cd else None
+        self._symbol_cooldown = {}
+        for sym, iso in (locks.get("symbol_cooldowns") or {}).items():
+            dt = self._parse_iso(iso)
+            if dt is not None:
+                self._symbol_cooldown[sym] = dt
 
     def _persist_locks(self, conn: Any) -> None:
         from runtime.state_store import save_paper_locks
 
+        now = datetime.now(timezone.utc)
+        symbol_cooldowns = {
+            sym: until.isoformat()
+            for sym, until in self._symbol_cooldown.items()
+            if until > now
+        }
         save_paper_locks(
             self.db,
             conn,
             session_locked=self._session_buy_locked,
             symbol_locked=sorted(self._buy_locked),
             buy_cooldown_until=self._cooldown_until_iso(),
+            symbol_cooldowns=symbol_cooldowns,
         )
 
     def init_run(self, conn: Any) -> None:
@@ -202,18 +238,92 @@ class PaperTradingExecutor:
         return min(cost, self._balance)
 
     def is_buy_locked(self, symbol: str) -> bool:
-        if self._buy_cooldown_until is not None:
-            now = datetime.now(timezone.utc)
+        return self._buy_lock_reason(symbol) is not None
+
+    def _buy_lock_reason(self, symbol: str) -> str | None:
+        now = datetime.now(timezone.utc)
+        if self.loss_cooldown_scope == "symbol":
+            until = self._symbol_cooldown.get(symbol)
+            if until is not None:
+                if now < until:
+                    return f"symbol cooldown until {until.strftime('%H:%M UTC')}"
+                del self._symbol_cooldown[symbol]
+        elif self._buy_cooldown_until is not None:
             if now < self._buy_cooldown_until:
-                return True
+                return f"global buy cooldown until {self._buy_cooldown_until.strftime('%H:%M UTC')}"
             self._buy_cooldown_until = None
         if not self.stop_buy_after_win:
-            return False
+            return None
         if self._session_buy_locked:
-            return True
+            return "session win-lock active"
         if self.win_lock_scope == "symbol" and symbol in self._buy_locked:
-            return True
-        return False
+            return f"symbol win-lock ({symbol})"
+        return None
+
+    def _buy_skip_reason(self, signal: TradeSignal) -> str | None:
+        symbol = signal.symbol
+        if not self.cfg.get("enabled", True):
+            return "trading disabled"
+        lock_reason = self._buy_lock_reason(symbol)
+        if lock_reason:
+            return lock_reason
+        level = signal.alert_level.value
+        if level not in self.buy_triggers.get("alert_levels", ["S", "A"]):
+            return f"level {level} not in {self.buy_triggers.get('alert_levels')}"
+        allowed = self.buy_triggers.get("alert_types", [])
+        if signal.alert_type not in allowed:
+            return f"alert_type {signal.alert_type} not allowed"
+        if level == "S":
+            s_types = self.buy_triggers.get("s_grade_buy_types", ["LISTING_LIVE"])
+            if signal.alert_type not in s_types:
+                return f"S grade only buys {s_types}"
+        min_score = self.buy_triggers.get("min_score")
+        if min_score is not None and signal.score.total < float(min_score):
+            return f"score {signal.score.total:.1f} < {min_score}"
+        metrics = signal.metrics
+        if metrics is not None and signal.alert_type != "LISTING_LIVE":
+            min_vol = self.buy_triggers.get("min_quote_volume_24h")
+            if min_vol is not None and signal.quote_volume_24h is not None:
+                if float(signal.quote_volume_24h) < float(min_vol):
+                    return (
+                        f"low 24h volume ({signal.quote_volume_24h/1e6:.1f}M "
+                        f"< {float(min_vol)/1e6:.0f}M)"
+                    )
+            ok, guard_reason = passes_buy_guards(metrics, signal.score, self.buy_triggers)
+            if not ok:
+                return guard_reason
+            repeat_h = float(self.buy_triggers.get("repeat_alert_hours", 0))
+            pullback = float(self.buy_triggers.get("repeat_pullback_4h_pct", 2.0))
+            if (
+                repeat_h > 0
+                and signal.prior_alert_hours_ago is not None
+                and signal.prior_alert_hours_ago < repeat_h
+                and signal.prior_alert_chg_4h is not None
+            ):
+                if metrics.change_4h_pct >= float(signal.prior_alert_chg_4h) - pullback:
+                    return (
+                        f"repeat alert chase (4h {metrics.change_4h_pct:.1f}% "
+                        f"vs prior {signal.prior_alert_chg_4h:.1f}%, need -{pullback}% pullback)"
+                    )
+            if self.buy_triggers.get("require_1h_confirm"):
+                exempt = self.buy_triggers.get("confirm_1h_exempt_min_score")
+                if exempt is None or signal.score.total < float(exempt):
+                    if not passes_tf_buy_confirm(metrics, self.buy_triggers, "1h"):
+                        return f"no 1h confirm (chg_1h={metrics.change_1h_pct:.1f}%)"
+            if self.buy_triggers.get("require_4h_confirm"):
+                if not passes_tf_buy_confirm(metrics, self.buy_triggers, "4h"):
+                    return f"no 4h confirm (chg_4h={metrics.change_4h_pct:.1f}%)"
+        open_count = len(self.get_open_positions())
+        if open_count >= self.max_open:
+            return f"max open positions ({open_count}/{self.max_open})"
+        sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == symbol)
+        if sym_open >= self.max_per_symbol:
+            return f"already holding {symbol}"
+        cost = self._position_size(signal)
+        min_cost = self.buy_triggers.get("min_cost_usdt", 100)
+        if self._balance < max(min_cost, cost * 0.5):
+            return f"insufficient balance ({self._balance:.1f} USDT)"
+        return None
 
     def _lock_buys_after_win(self, symbol: str, pnl_pct: float) -> None:
         if not self.stop_buy_after_win or pnl_pct < self.win_lock_min_pnl_pct:
@@ -223,47 +333,29 @@ class PaperTradingExecutor:
         else:
             self._buy_locked.add(symbol)
 
-    def _lock_buys_after_loss(self, signal_time: datetime, pnl_pct: float) -> None:
+    def _lock_buys_after_loss(self, symbol: str, signal_time: datetime, pnl_pct: float) -> None:
         if not self.stop_buy_after_loss or pnl_pct > self.loss_cooldown_min_pnl_pct:
             return
         until = signal_time + timedelta(hours=self.loss_cooldown_hours)
         if until.tzinfo is None:
             until = until.replace(tzinfo=timezone.utc)
-        if self._buy_cooldown_until is None or until > self._buy_cooldown_until:
+        if self.loss_cooldown_scope == "symbol":
+            existing = self._symbol_cooldown.get(symbol)
+            if existing is None or until > existing:
+                self._symbol_cooldown[symbol] = until
+        elif self._buy_cooldown_until is None or until > self._buy_cooldown_until:
             self._buy_cooldown_until = until
 
     def persist_locks(self, conn: Any) -> None:
         self._persist_locks(conn)
 
     def _can_buy(self, signal: TradeSignal) -> bool:
-        if not self.cfg.get("enabled", True):
-            return False
-        if self.is_buy_locked(signal.symbol):
-            return False
-        level = signal.alert_level.value
-        if level not in self.buy_triggers.get("alert_levels", ["S", "A"]):
-            return False
-        allowed = self.buy_triggers.get("alert_types", [])
-        if signal.alert_type not in allowed:
-            return False
-        if level == "S":
-            s_types = self.buy_triggers.get("s_grade_buy_types", ["LISTING_LIVE"])
-            if signal.alert_type not in s_types:
-                return False
-        open_count = len(self.get_open_positions())
-        if open_count >= self.max_open:
-            return False
-        sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == signal.symbol)
-        if sym_open >= self.max_per_symbol:
-            return False
-        cost = self._position_size(signal)
-        min_cost = self.buy_triggers.get("min_cost_usdt", 100)
-        if self._balance < max(min_cost, cost * 0.5):
-            return False
-        return True
+        return self._buy_skip_reason(signal) is None
 
     def on_buy_signal(self, signal: TradeSignal, conn: Any) -> TradeRecord | None:
-        if not self._can_buy(signal):
+        reason = self._buy_skip_reason(signal)
+        if reason:
+            logger.info("Skip paper buy %s: %s", signal.symbol, reason)
             return None
 
         cost = min(self._position_size(signal), self._balance)
@@ -360,7 +452,7 @@ class PaperTradingExecutor:
         pos["status"] = "closed"
         self.db.close_position(conn, position_id, signal.signal_time)
         self._lock_buys_after_win(pos["symbol"], pnl_pct)
-        self._lock_buys_after_loss(signal.signal_time, pnl_pct)
+        self._lock_buys_after_loss(pos["symbol"], signal.signal_time, pnl_pct)
         self.persist_locks(conn)
 
         order_no = make_order_no("sell", signal.symbol, signal.signal_time)
@@ -422,6 +514,80 @@ class PaperTradingExecutor:
         self._positions[position_id] = pos
         return pos
 
+    def run_stale_cleanup(
+        self,
+        conn: Any,
+        now: datetime,
+        rest: Any,
+        root_config: dict[str, Any],
+    ) -> list[TradeRecord]:
+        """北京时间凌晨清理低效持仓，释放槽位。"""
+        cfg = load_stale_cleanup_config(root_config)
+        if not cfg.enabled:
+            return []
+        positions = self.get_open_positions()
+        if len(positions) < cfg.trigger_min_open:
+            return []
+
+        items: list[tuple[dict[str, Any], float, float, float]] = []
+        for pos in positions:
+            symbol = pos["symbol"]
+            try:
+                price = rest.get_spot_price(symbol)
+                if price <= 0:
+                    continue
+                raw = rest.get_klines(symbol, "5m", market="spot", limit=72)
+                from core.models import Candle, Market
+                from core.pump_detector import compute_pump_metrics
+
+                candles = [Candle.from_kline(k) for k in raw]
+                metrics = compute_pump_metrics(
+                    candles, Market.SPOT, root_config.get("pump", {}), 5
+                )
+                change_4h = float(metrics.change_4h_pct) if metrics else 0.0
+            except Exception as exc:
+                logger.warning("Stale cleanup metrics %s failed: %s", symbol, exc)
+                continue
+            entry = float(pos["entry_price"])
+            pnl_pct = (price / entry - 1) * 100
+            hold_h = position_hold_hours(pos.get("entry_time"), now)
+            items.append((pos, pnl_pct, hold_h, change_4h))
+
+        to_close = select_stale_closures(items, cfg)
+        if not to_close:
+            return []
+
+        records: list[TradeRecord] = []
+        for pos, reason in to_close:
+            try:
+                price = rest.get_spot_price(pos["symbol"])
+            except Exception:
+                continue
+            if price <= 0:
+                continue
+            ts = TradeSignal(
+                symbol=pos["symbol"],
+                market="spot",
+                side="sell",
+                price=price,
+                alert_type="STALE_CLEANUP",
+                alert_level=AlertLevel.A,
+                score=ScoreBreakdown(),
+                signal_time=now,
+                reason=reason,
+            )
+            rec = self.on_sell_signal(ts, int(pos["id"]), conn)
+            if rec:
+                records.append(rec)
+                logger.info(
+                    "Stale cleanup SELL %s @ %s pnl=%+.1f%% (%s)",
+                    pos["symbol"],
+                    price,
+                    rec.pnl_pct or 0,
+                    reason,
+                )
+        return records
+
     def manual_close(
         self,
         conn: Any,
@@ -468,7 +634,7 @@ class PaperTradingExecutor:
             )
 
         self._lock_buys_after_win(pos["symbol"], pnl_pct)
-        self._lock_buys_after_loss(now, pnl_pct)
+        self._lock_buys_after_loss(pos["symbol"], now, pnl_pct)
         self.persist_locks(conn)
 
         ts = TradeSignal(

@@ -25,11 +25,14 @@ def build_spot_snapshot_rows(
     windows: RollingWindowStore,
     *,
     updated_at: datetime,
+    trading_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for t in tickers_24hr:
         sym = str(t.get("symbol", ""))
         if not sym.endswith("USDT"):
+            continue
+        if trading_symbols is not None and sym not in trading_symbols:
             continue
         try:
             price = float(t.get("lastPrice") or 0)

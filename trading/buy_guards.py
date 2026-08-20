@@ -15,7 +15,9 @@ def passes_buy_guards(
     if max_rsi is not None:
         rsi_val = score.details.get("rsi")
         if rsi_val is not None and float(rsi_val) > float(max_rsi):
-            return False, f"RSI {float(rsi_val):.1f} > {max_rsi}"
+            exempt = buy_triggers.get("rsi_exempt_min_score")
+            if exempt is None or score.total < float(exempt):
+                return False, f"RSI {float(rsi_val):.1f} > {max_rsi}"
 
     max_5m = buy_triggers.get("max_change_5m_pct")
     if max_5m is not None and metrics.change_5m_pct > float(max_5m):

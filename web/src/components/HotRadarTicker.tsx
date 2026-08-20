@@ -5,7 +5,7 @@ import { displaySymbol } from "@/lib/format";
 
 export type HotRadarItem = {
   symbol: string;
-  change_5m_pct: number;
+  change_24h_pct: number;
   rank?: number;
 };
 
@@ -15,7 +15,7 @@ function fmtPct(v: number) {
 }
 
 function TickerItem({ item }: { item: HotRadarItem }) {
-  const up = item.change_5m_pct >= 0;
+  const up = item.change_24h_pct >= 0;
   return (
     <Link
       href={`/symbol/${item.symbol}`}
@@ -25,7 +25,7 @@ function TickerItem({ item }: { item: HotRadarItem }) {
         <span className="min-w-[1.25rem] text-xs text-bn-muted">{item.rank}</span>
       )}
       <span className="font-medium">{displaySymbol(item.symbol)}</span>
-      <span className={up ? "text-bn-green" : "text-bn-red"}>({fmtPct(item.change_5m_pct)})</span>
+      <span className={up ? "text-bn-green" : "text-bn-red"}>({fmtPct(item.change_24h_pct)})</span>
     </Link>
   );
 }
@@ -43,6 +43,9 @@ export default function HotRadarTicker({ items }: { items: HotRadarItem[] }) {
 
   return (
     <div className="hot-radar-ticker card flex h-10 items-center overflow-hidden">
+      <div className="shrink-0 border-r border-bn-border px-3 text-xs font-medium text-bn-muted">
+        24h
+      </div>
       <div className="relative min-w-0 flex-1 overflow-hidden">
         <div className="hot-radar-track flex w-max items-center gap-10 px-6">
           {loop.map((item, i) => (

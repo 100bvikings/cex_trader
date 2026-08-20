@@ -1,4 +1,6 @@
-// 浏览器走同源 /api/*（Next.js 代理到 monitor）；不再直连 :8000
+// 浏览器走同源 /api/*（Next.js 代理到 api 容器）
+
+const AUTH_COOKIE = "dashboard_auth";
 
 export function getAuthHeader(): string | null {
   if (typeof window === "undefined") return null;
@@ -15,12 +17,23 @@ function basicAuthHeader(username: string, password: string): string {
   return `Basic ${btoa(binary)}`;
 }
 
+function setAuthCookie(token: string) {
+  document.cookie = `${AUTH_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=86400; SameSite=Lax`;
+}
+
+function clearAuthCookie() {
+  document.cookie = `${AUTH_COOKIE}=; path=/; max-age=0`;
+}
+
 export function setAuth(username: string, password: string) {
-  sessionStorage.setItem("auth_header", basicAuthHeader(username, password));
+  const header = basicAuthHeader(username, password);
+  sessionStorage.setItem("auth_header", header);
+  setAuthCookie(header.replace(/^Basic /, ""));
 }
 
 export function clearAuth() {
   sessionStorage.removeItem("auth_header");
+  clearAuthCookie();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("auth:logout"));
   }
@@ -33,7 +46,7 @@ export function isAuthed(): boolean {
 function apiBase(): string {
   // 浏览器：同源代理；SSR 兜底直连内网
   if (typeof window !== "undefined") return "";
-  return process.env.API_INTERNAL_URL || "http://monitor:8000";
+  return process.env.API_INTERNAL_URL || "http://api:8000";
 }
 
 export async function verifyLogin(username: string, password: string): Promise<void> {
@@ -55,6 +68,7 @@ export async function verifyLogin(username: string, password: string): Promise<v
     throw new Error(message);
   }
   sessionStorage.setItem("auth_header", authorization);
+  setAuthCookie(authorization.replace(/^Basic /, ""));
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {

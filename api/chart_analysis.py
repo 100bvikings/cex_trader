@@ -275,6 +275,51 @@ def build_chart_payload(
     }
 
 
+def fetch_chart_klines_phase(
+    rest: BinanceRestClient,
+    symbol: str,
+    *,
+    interval: str = "5m",
+    market: str = "spot",
+    limit: int = 200,
+) -> dict[str, Any]:
+    """仅 OHLCV + volume — 快速首屏。"""
+    sym = symbol.upper()
+    raw = get_cached_klines(rest, sym, interval, market=market, limit=limit)
+    candles = [Candle.from_kline(k) for k in raw]
+    times = [int(k[0]) // 1000 for k in raw]
+    volume = [
+        {
+            "time": times[i],
+            "value": candles[i].volume,
+            "color": "#0ecb81" if candles[i].close >= candles[i].open else "#f6465d",
+        }
+        for i in range(len(candles))
+    ]
+    return {
+        "phase": "klines",
+        "display_interval": interval,
+        "klines": [
+            {
+                "time": times[i],
+                "open": candles[i].open,
+                "high": candles[i].high,
+                "low": candles[i].low,
+                "close": candles[i].close,
+            }
+            for i in range(len(candles))
+        ],
+        "volume": volume,
+        "ema20": [],
+        "ema50": [],
+        "rsi": [],
+        "macd": {"line": [], "signal": [], "histogram": [], "markers": []},
+        "markers": [],
+        "momentum": None,
+        "indicators_meta": None,
+    }
+
+
 def fetch_chart_payload(
     rest: BinanceRestClient,
     config: dict[str, Any],
@@ -308,4 +353,4 @@ def fetch_chart_payload(
         momentum=momentum,
         market=market,
         display_interval=interval,
-    )
+    ) | {"phase": "full"}

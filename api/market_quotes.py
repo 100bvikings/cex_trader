@@ -1,12 +1,16 @@
-"""行情分页查询 — 减少首屏 payload。"""
+"""行情分页查询 — SQL LIMIT/OFFSET，复杂 Tab 回退内存过滤。"""
 
 from __future__ import annotations
 
 import sqlite3
 from typing import Any
 
+from core.market_display import passes_gainer_display
 from core.market_sectors import filter_rows_by_tab
 from core.market_stats import from_ath_pct
+
+_LEGACY_TABS = frozenset({"meme", "ai", "active"})
+_LEGACY_ORDER = frozenset({"from_ath_pct"})
 
 
 def _row_to_quote(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -49,24 +53,38 @@ def _search_rows(rows: list[dict[str, Any]], q: str) -> list[dict[str, Any]]:
     return out
 
 
-def fetch_market_quotes_paged(
+def _apply_gainer_filter(
+    rows: list[dict[str, Any]],
+    *,
+    order_by: str,
+    min_quote_volume_24h: float | None,
+) -> list[dict[str, Any]]:
+    if order_by != "change_24h_pct" or min_quote_volume_24h is None:
+        return rows
+    return [r for r in rows if passes_gainer_display(r, min_quote_volume_24h)]
+
+
+def _fetch_market_quotes_legacy(
     db: Any,
     *,
-    market: str = "spot",
-    tab: str = "all",
-    order_by: str = "change_5m_pct",
-    order_dir: str = "desc",
-    limit: int = 50,
-    offset: int = 0,
-    search: str = "",
+    market: str,
+    tab: str,
+    order_by: str,
+    order_dir: str,
+    limit: int,
+    offset: int,
+    search: str,
+    min_quote_volume_24h: float | None,
 ) -> dict[str, Any]:
-    limit = max(1, min(limit, 200))
-    offset = max(0, offset)
-
     with db.session() as conn:
         rows = db.list_market_snapshots(conn, market=market, order_by=order_by)
     items = [_row_to_quote(r) for r in rows]
     items = filter_rows_by_tab(items, tab)
+    items = _apply_gainer_filter(
+        items,
+        order_by=order_by,
+        min_quote_volume_24h=min_quote_volume_24h,
+    )
     items = _search_rows(items, search)
     items = _sort_rows(items, order_by, order_dir)
     total = len(items)
@@ -79,12 +97,73 @@ def fetch_market_quotes_paged(
     }
 
 
+def fetch_market_quotes_paged(
+    db: Any,
+    *,
+    market: str = "spot",
+    tab: str = "all",
+    order_by: str = "change_5m_pct",
+    order_dir: str = "desc",
+    limit: int = 50,
+    offset: int = 0,
+    search: str = "",
+    min_quote_volume_24h: float | None = None,
+) -> dict[str, Any]:
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
+
+    if tab in _LEGACY_TABS or order_by in _LEGACY_ORDER:
+        return _fetch_market_quotes_legacy(
+            db,
+            market=market,
+            tab=tab,
+            order_by=order_by,
+            order_dir=order_dir,
+            limit=limit,
+            offset=offset,
+            search=search,
+            min_quote_volume_24h=min_quote_volume_24h,
+        )
+
+    with db.session() as conn:
+        total = db.count_market_snapshots_filtered(
+            conn,
+            market=market,
+            tab=tab,
+            search=search,
+            min_quote_volume_24h=min_quote_volume_24h,
+        )
+        rows = db.list_market_snapshots_paged(
+            conn,
+            market=market,
+            tab=tab,
+            order_by=order_by,
+            order_dir=order_dir,
+            limit=limit,
+            offset=offset,
+            search=search,
+            min_quote_volume_24h=min_quote_volume_24h,
+        )
+    return {
+        "items": [_row_to_quote(r) for r in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 def fetch_market_quotes_all(
     db: Any,
     *,
     market: str = "spot",
     order_by: str = "change_5m_pct",
+    min_quote_volume_24h: float | None = None,
 ) -> list[dict[str, Any]]:
     with db.session() as conn:
         rows = db.list_market_snapshots(conn, market=market, order_by=order_by)
-    return [_row_to_quote(r) for r in rows]
+    items = [_row_to_quote(r) for r in rows]
+    return _apply_gainer_filter(
+        items,
+        order_by=order_by,
+        min_quote_volume_24h=min_quote_volume_24h,
+    )

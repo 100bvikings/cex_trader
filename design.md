@@ -1,9 +1,9 @@
 # 币安妖币爆拉监控系统 — 技术设计文档
 
-> 版本：v1.7  
-> 最后更新：2026-08-11  
+> 版本：v1.8  
+> 最后更新：2026-08-20  
 > 状态：持续迭代  
-> 说明：后续设计变更请直接更新本文档。
+> 说明：后续设计变更请直接更新本文档。Dashboard 性能优化与 API 拆分见 [§20](#20-dashboard-性能与-api-独立部署v18)；实施步骤见 [`plan.md`](plan.md)。
 
 ---
 
@@ -28,6 +28,7 @@
 17. [决策记录](#17-决策记录)
 18. [Dashboard K 线图表](#18-dashboard-k-线图表)
 19. [Live 混合策略（1h）](#19-live-混合策略1h)
+20. [Dashboard 性能与 API 独立部署（v1.8）](#20-dashboard-性能与-api-独立部署v18)
 
 ---
 
@@ -138,6 +139,45 @@ Paper SELL + 卖出告警
 | 模拟买入确认 | **1h** | `trading.buy_triggers.require_1h_confirm` |
 | 持仓巡检 / 卖出 | **1h K 线** | `runtime.position_patrol_kline_interval` |
 | 巡检扫描频率 | 15s（与 K 线周期无关） | `runtime.position_patrol_seconds` |
+
+### 3.5 部署架构（v1.8 — Web / API / Monitor 三容器）
+
+> **目标**：Dashboard 读请求不再与 WS 巡检、涨幅扫描争抢同一 asyncio 事件循环；Monitor 专注行情与交易。
+
+```
+┌──────────────┐     /api/* 代理      ┌──────────────┐
+│  Next.js     │ ──────────────────► │  api 服务     │
+│  web :3000   │                     │  :8000       │
+└──────┬───────┘                     └──────┬───────┘
+       │ ws://host:8000/ws/alerts           │ 只读 SQLite + REST
+       │ （Phase 2 可改 ws://api:8000）      │ （写操作仍走 monitor 内嵌或 RPC）
+       ▼                                    ▼
+┌──────────────┐                     ┌──────────────┐
+│  浏览器       │                     │  data/       │
+└──────────────┘                     │  trades.db   │
+                                     └──────▲───────┘
+                                            │ WAL 共享
+┌──────────────┐                     ┌──────┴───────┐
+│  monitor     │ ── 写入 ───────────► │  同上 DB      │
+│  :8080 health│                     └──────────────┘
+│  WS + 策略   │
+└──────────────┘
+```
+
+| 容器 | 入口 | 端口 | 职责 |
+|------|------|------|------|
+| **monitor** | `monitor.py` | 8080 health | WS 行情、检测、模拟盘**写入**、Telegram、市场快照刷新 |
+| **api** | `api_server.py`（新建） | 8000 | FastAPI **只读** Dashboard；重计算 `asyncio.to_thread` |
+| **web** | Next.js standalone | 3000 | 静态资源 + `/api/*` 反向代理到 **api** 容器 |
+
+**原则：**
+
+1. **语言不换**：Python 后端 + TypeScript 前端；优化加载模式与进程边界，非重写。
+2. **SQLite 共享**：`data/trades.db` volume 挂载到 monitor + api；api 侧 `PRAGMA query_only=1`（或只暴露读接口）。
+3. **写操作**：平仓、充提、改 config 仍由 monitor 处理（api 代理转发或专用写端点），避免双写冲突。
+4. **WebSocket**：短期仍连 monitor/api 的 `/ws/alerts`；event_bus 可经 Redis 或 DB 轮询扩展（Phase 2 可选）。
+
+详细任务拆分与验收见 [`plan.md`](plan.md) Phase 1–4。
 
 ---
 
@@ -774,6 +814,7 @@ analysis:             # DB 路径
 ```
 money/
 ├── design.md                       # 本文档
+├── plan.md                         # Phase 11 实施计划（Dashboard 性能 + API 拆分）
 ├── config.yaml
 ├── monitor.py                      # Live 入口（Phase 8）
 ├── binance/
@@ -827,8 +868,16 @@ money/
 ├── runtime/
 │   ├── health_server.py
 │   └── persistence.py
-├── docker-compose.yml
-├── Dockerfile
+├── api/                              # FastAPI（Dashboard）
+│   ├── app.py                        # create_app、路由
+│   ├── portfolio.py / market_quotes.py / chart_analysis.py …
+│   └── bootstrap.py                  # （v1.8）合并首屏接口
+├── api_server.py                     # （v1.8）独立 API 进程入口
+├── web/                              # Next.js Dashboard
+│   └── src/app/api/[...path]/route.ts  # 浏览器 → api 容器代理
+├── docker-compose.yml                # monitor + api + web
+├── Dockerfile                        # monitor 镜像
+├── Dockerfile.api                    # （v1.8）api 镜像（可复用同一 Dockerfile + CMD）
 ├── deploy/
 │   ├── entrypoint.sh
 │   └── monitor.service
@@ -842,13 +891,14 @@ money/
 
 | 项 | 方案 |
 |----|------|
-| 进程 | 单进程 asyncio |
-| 部署 | **docker-compose**（主）+ systemd 参考（`deploy/monitor.service`） |
-| 健康检查 | `GET :8080/health` |
-| 日志 | `logs/monitor.log`；C 级 `logs/debug/c_signals.log` |
+| 进程 | monitor：单进程 asyncio；api：独立 uvicorn（v1.8） |
+| 部署 | **docker-compose**：`monitor` + `api` + `web`（见 §3.5） |
+| 健康检查 | monitor `GET :8080/health`；api `GET :8000/api/health` |
+| 日志 | `logs/monitor.log`；api 走 stdout；C 级 `logs/debug/c_signals.log` |
 | 退出 | SIGTERM → 写快照 → 关闭 |
 | 持仓巡检 | `position_patrol_loop`，默认每 **15s** 扫未平仓，K 线周期 **1h**（见 §7.3、§19） |
-| 代码部署 | 业务代码在 Docker 镜像内；改代码需 `docker compose build monitor` |
+| 代码部署 | 业务代码在 Docker 镜像内；改 monitor/api 需 `docker compose build` |
+| Dashboard 代理 | web 容器 `API_INTERNAL_URL=http://api:8000` |
 
 ---
 
@@ -866,10 +916,11 @@ money/
 | **8** | Live WS（双 WS + aggTrade + 共振）+ Telegram live | 中 |
 | **9** | fapi 杠杆维度 + OnChain Provider 骨架 | 低 |
 | **10** | LiveTradingExecutor 空壳 + systemd/docker | 低 |
+| **11** | Dashboard 性能优化 + API 独立部署（v1.8） | **高** |
 
-> Phase 1–5 完成后即可对 TUT 做完整回测验证；Phase 8 再接 Live。
+> Phase 1–5 完成后即可对 TUT 做完整回测验证；Phase 8 再接 Live。Phase 11 细则见 [§20](#20-dashboard-性能与-api-独立部署v18) 与 [`plan.md`](plan.md)。
 
-### 实施进度（2026-08-09 更新）
+### 实施进度（2026-08-20 更新）
 
 | Phase | 内容 | 状态 |
 |-------|------|------|
@@ -883,6 +934,7 @@ money/
 | **8** | Live WS + rolling_window + 共振 + monitor.py | ✅ 完成 |
 | **9** | fapi 杠杆评分 + OnChain Provider 骨架 | ✅ 完成 |
 | **10** | Live 空壳 + systemd + docker-compose | ✅ 完成 |
+| **11** | Dashboard 性能 + API 独立部署 | ✅ 完成（Phase 1–4） |
 
 **额外已实现（设计后追加）：**
 - `aggressive_mode` 妖币激进模式（75~85% 仓位、移动止损、B 级买入）
@@ -931,6 +983,10 @@ money/
 | 2026-08-11 | **Live 混合策略：1h 确认买入 + 1h 持仓巡检**（日回放 2026-08-10：1h 期末 +~22 U vs 5m 基线，4h −~68 U） |
 | 2026-08-11 | 告警与买入解耦：5m 仍触发告警，仅 `PUMP_SPOT`/`RESONANCE` 模拟买入需 1h 确认；`LISTING_LIVE` 豁免 |
 | 2026-08-11 | 新增 `passes_tf_buy_confirm()`、`runtime.position_patrol_kline_interval`；完整规格见 §19 |
+| 2026-08-20 | **Dashboard 性能专项**：首屏 CSR 瀑布 + monitor/API 同进程争抢是主要瓶颈；**不换语言**，拆 api 容器 + 前端/后端八项优化，见 §20、`plan.md` |
+| 2026-08-20 | **API 独立服务**：FastAPI 从 monitor 进程剥离为 `api` 容器；SQLite 共享只读；写操作仍由 monitor 处理 |
+| 2026-08-20 | **行情 SQL 真分页**：`market/quotes` 禁止全表拉取后在 Python 排序 |
+| 2026-08-20 | **`max_hold_hours` 收紧为 24h**（基础 + aggressive `sell_risk`） |
 
 ---
 
@@ -1242,4 +1298,135 @@ GET .../klines?symbol=...&interval=1h&limit=72
 | 2026-08-10 回放 | 优于 5m 基线 | 劣于 5m 基线 ~68 U |
 
 **结论：** Live 固定 **1h**；若需实验 4h，仅通过日回放或临时改 config，不建议生产启用。
+
+---
+
+## 20. Dashboard 性能与 API 独立部署（v1.8）
+
+> **背景（2026-08-20）**：页面「加载慢」主要来自前端纯 CSR + auth 全页阻塞 + 多 API 瀑布 + 图表冷启动 ~2.5s + monitor 忙时 event loop 排队。**非 Python/TS 语言问题。**
+
+### 20.1 问题诊断摘要
+
+| 现象 | 根因 | 优化项 |
+|------|------|--------|
+| 白屏 / 「加载中…」久 | 全页 `"use client"`；Shell 等 auth 才渲染 | #1 #6 |
+| 总览慢 | `summary` + `alerts×100` + `trades×100` 三请求 | #2 |
+| 行情 tab 切换慢（未来） | 全表 `list_market_snapshots` 再 Python 分页 | #5 |
+| 币种页慢 | `/api/chart` 冷启动 Binance + numpy | #3 #4 |
+| 偶发 API 秒级延迟 | monitor 内 sync SQLite/REST 阻塞 asyncio | #4 #8 |
+| 策略页首开慢 | `build_strategy_docs` 大 JSON 每次生成 | #7 |
+
+### 20.2 八项优化规格
+
+#### （1）Shell 非阻塞 + Skeleton
+
+- **现状**：`Shell.tsx` auth 未完成时只显示「加载中…」，导航与内容均不可见。
+- **目标**：立即渲染 header/nav + 主区域 skeleton；后台 `POST /api/auth/verify`；失败跳 `/login`。
+- **文件**：`web/src/components/Shell.tsx`、各页 skeleton 组件。
+
+#### （2）Bootstrap 合并接口
+
+- **新增** `GET /api/dashboard/bootstrap`：
+  ```yaml
+  summary: { ... }           # 原 dashboard/summary 精简版
+  alerts: { items, total }    # 默认 limit=20
+  trades: { items, total }    # 默认 limit=20
+  ```
+- **目标**：总览首屏 **1 次 RTT**；原独立端点保留兼容。
+- **文件**：`api/bootstrap.py`、`api/app.py`、`web/src/app/page.tsx`。
+
+#### （3）图表渐进加载
+
+- **阶段 A**：`GET /api/chart/{symbol}?phase=klines` 仅 OHLCV + volume（快）。
+- **阶段 B**：`phase=indicators` 或默认全量（EMA/RSI/MACD/markers/momentum）。
+- **前端**：先渲染 K 线骨架，指标/markers 异步填充。
+- **文件**：`api/chart_analysis.py`、`web/src/app/symbol/[symbol]/page.tsx`、`SymbolChart.tsx`。
+
+#### （4）重接口线程池化
+
+- 以下同步函数经 `asyncio.to_thread` 执行，避免阻塞 WS/巡检：
+  - `build_portfolio` / `build_month_stats` / `build_balance_curve`
+  - `fetch_chart_payload`
+  - `fetch_market_quotes_paged`（SQL 分页后仍可能 sort）
+- **文件**：`api/app.py`（或拆分后的 `api_server` 路由层）。
+
+#### （5）行情 SQL 真分页
+
+- **现状**：`fetch_market_quotes_paged` 先 `SELECT * FROM market_snapshots`，再 Python filter/sort/slice。
+- **目标**：`analysis/db.py` 新增 `list_market_snapshots_paged()`：
+  - `WHERE market=?` + tab 条件（SQL 或预计算 `sector` 列）
+  - `ORDER BY {col} {dir}`
+  - `LIMIT/OFFSET`
+  - 搜索 `q`：`symbol LIKE`
+- **索引**：`(market, change_24h_pct)` 等常用排序列。
+- **文件**：`analysis/db.py`、`api/market_quotes.py`。
+
+#### （6）Next.js SSR / Server Component（首屏）
+
+- **范围**：根 layout + 总览页 + 行情页首屏数据（带 auth cookie 或 middleware）。
+- **策略**：
+  - Middleware 校验 Basic Auth（或 session cookie）
+  - Server Component 服务端 fetch `api:8000` bootstrap / hot quotes
+  - 交互部分仍 Client Component（排序、分页、WS）
+- **文件**：`web/src/app/page.tsx`（拆 server/client）、`web/src/middleware.ts`（新建）。
+
+#### （7）静态资源与文档缓存
+
+- `build_strategy_docs()`：启动时预生成 + 内存缓存；config 热加载时 invalidate。
+- `GET /api/strategy/docs`：`Cache-Control: public, max-age=300`。
+- Chart：`core/chart_cache.py` TTL 45s → **120s**（可配置 `runtime.chart_cache_seconds`）。
+- **文件**：`api/strategy_docs.py`、`core/chart_cache.py`、`api/app.py`。
+
+#### （8）API 独立容器
+
+- **新建** `api_server.py`：
+  ```python
+  # uvicorn api.app:create_app --factory，不启动 WS / 巡检
+  ```
+- **monitor.py**：移除 `run_api()` / uvicorn 嵌入（或 `DASHBOARD_API=embedded|external` 开关过渡）。
+- **docker-compose.yml**：
+  ```yaml
+  services:
+    api:
+      build: .
+      command: ["api"]
+      volumes: [./config.yaml, ./data]
+      ports: ["8000:8000"]
+    web:
+      environment:
+        API_INTERNAL_URL: http://api:8000
+    monitor:
+      ports: ["8080:8080"]   # 8000 可选仅内网或去掉
+  ```
+- **写操作路由**：`/api/positions/*/close`、`/api/account/*`、`PUT /api/strategy/config` → api 转发 monitor internal port（如 8081）或暂保留 monitor:8000 双栈过渡。
+- **SQLite**：api 连接 `PRAGMA query_only=ON`；WAL 模式允许并发读。
+
+### 20.3 目标性能（验收）
+
+| 指标 | 现状（约） | 目标 |
+|------|-----------|------|
+| 首屏可交互（FCP 框架） | 1–3s（等 JS + auth） | **< 500ms** 见 nav+skeleton |
+| 总览数据就绪 | 3 请求串/auth 后 | **1 请求** bootstrap < 100ms（api 空闲） |
+| `/api/market/quotes?limit=10` | ~7ms（481 行全表） | < 10ms（5000 行仍 < 20ms） |
+| `/api/chart` 冷启动 | ~2.5s | K 线 **< 800ms**；全量后台加载 |
+| monitor 巡检时 API P99 | 偶发 >1s | api 独立后 **< 200ms**（读库） |
+
+### 20.4 不涉及
+
+- ❌ 换后端语言（Go/Rust）
+- ❌ PostgreSQL / Redis（除非 WS 广播或多 api 副本）
+- ❌ 微服务/K8s
+- ❌ 重写监控核心
+
+### 20.5 涉及文件（汇总）
+
+| 层 | 文件 |
+|----|------|
+| 部署 | `docker-compose.yml`、`Dockerfile`、`deploy/entrypoint.sh`、`api_server.py` |
+| API | `api/app.py`、`api/bootstrap.py`、`api/market_quotes.py`、`analysis/db.py` |
+| Monitor | `monitor.py`（剥离 uvicorn） |
+| Web | `Shell.tsx`、`page.tsx`、`market/page.tsx`、`symbol/...`、`middleware.ts` |
+| 缓存 | `core/chart_cache.py`、`api/strategy_docs.py` |
+
+实施顺序见 [`plan.md`](plan.md)。
 

@@ -45,6 +45,11 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ path: strin
   return proxyRequest(req, path.join("/"));
 }
 
+export async function PATCH(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+  const { path } = await ctx.params;
+  return proxyRequest(req, path.join("/"));
+}
+
 export async function DELETE(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;
   return proxyRequest(req, path.join("/"));

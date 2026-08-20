@@ -1,0 +1,112 @@
+"""Dashboard 首屏合并接口 — 减少浏览器往返。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from analysis.db import Database
+from api.portfolio import build_month_stats, build_portfolio
+from api.serializers import row_to_alert, row_to_trade
+from api.strategy_docs import effective_config
+from binance.rest_client import BinanceRestClient
+from core.timezone_util import shanghai_today, sqlite_shanghai_date
+from trading.paper import PaperTradingExecutor
+
+
+def build_dashboard_summary(
+    db: Database,
+    config: dict[str, Any],
+    *,
+    rest: BinanceRestClient | None = None,
+    monitor_ref: Any = None,
+) -> dict[str, Any]:
+    initial = float(config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000))
+    with db.session() as conn:
+        today = shanghai_today()
+        date_expr = sqlite_shanghai_date("signal_time")
+        alerts_today = conn.execute(
+            f"""SELECT COUNT(*) as n FROM alert_log
+               WHERE {date_expr} = ?""",
+            (today,),
+        ).fetchone()["n"]
+        cur = conn.execute(
+            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
+                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
+               FROM trade_records WHERE mode='paper' AND side='sell'"""
+        )
+        row = cur.fetchone()
+        sells = row["n"] or 0
+        wins = row["wins"] or 0
+        win_rate = wins / sells * 100 if sells else 0
+        portfolio = build_portfolio(
+            conn, rest=rest, run_id="live", initial_balance=initial, config=config
+        )
+        month = build_month_stats(
+            conn,
+            current_total=portfolio["total_usdt"],
+            run_id="live",
+            initial_balance=initial,
+            rest=rest,
+            config=config,
+        )
+        net_cash_adj = db.sum_cash_adjustments(conn, run_id="live")
+
+    health = monitor_ref.health() if monitor_ref else {}
+    aggressive = bool(monitor_ref and getattr(monitor_ref, "aggressive", False))
+    cfg = effective_config(config, aggressive=aggressive)
+    trading = cfg.get("trading", {})
+    paper_cfg = trading.get("paper", {})
+    max_open = PaperTradingExecutor._resolve_max_open(paper_cfg, trading)
+    open_count = portfolio["open_positions"]
+    total = portfolio["total_usdt"]
+    trading_pnl_usdt = total - initial - net_cash_adj
+    total_pnl_pct = (trading_pnl_usdt / initial * 100) if initial > 0 else 0.0
+    return {
+        "balance": total,
+        "cash_usdt": portfolio["cash_usdt"],
+        "positions_value_usdt": portfolio["positions_value_usdt"],
+        "holdings": portfolio["holdings"],
+        "open_positions": open_count,
+        "max_open_positions": max_open,
+        "remaining_slots": max(0, max_open - open_count),
+        "alerts_today": alerts_today,
+        "win_rate": round(win_rate, 1) if sells else None,
+        "closed_wins": wins if sells else None,
+        "avg_pnl_pct": round(row["avg_pnl"], 2) if sells and row["avg_pnl"] is not None else None,
+        "total_pnl_pct": round(total_pnl_pct, 2),
+        "net_cash_adjustments": round(net_cash_adj, 2),
+        "trading_pnl_usdt": round(trading_pnl_usdt, 2),
+        "closed_trades": sells,
+        "month": month,
+        "monitor": health,
+    }
+
+
+def build_dashboard_bootstrap(
+    db: Database,
+    config: dict[str, Any],
+    *,
+    rest: BinanceRestClient | None = None,
+    monitor_ref: Any = None,
+    alerts_limit: int = 20,
+    trades_limit: int = 20,
+) -> dict[str, Any]:
+    alerts_limit = max(1, min(alerts_limit, 100))
+    trades_limit = max(1, min(trades_limit, 100))
+    summary = build_dashboard_summary(db, config, rest=rest, monitor_ref=monitor_ref)
+    with db.session() as conn:
+        alerts_total = db.count_alerts(conn)
+        alert_rows = db.get_recent_alerts(conn, limit=alerts_limit, offset=0)
+        trades_total = db.count_trades(conn)
+        trade_rows = db.get_trades(conn, limit=trades_limit, offset=0)
+    return {
+        "summary": summary,
+        "alerts": {
+            "items": [row_to_alert(r) for r in alert_rows],
+            "total": alerts_total,
+        },
+        "trades": {
+            "items": [row_to_trade(r) for r in trade_rows],
+            "total": trades_total,
+        },
+    }

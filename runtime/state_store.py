@@ -57,6 +57,7 @@ def save_paper_locks(
     session_locked: bool,
     symbol_locked: list[str],
     buy_cooldown_until: str | None = None,
+    symbol_cooldowns: dict[str, str] | None = None,
 ) -> None:
     db.set_runtime_state(
         conn,
@@ -65,13 +66,22 @@ def save_paper_locks(
             "session_locked": session_locked,
             "symbol_locked": symbol_locked,
             "buy_cooldown_until": buy_cooldown_until,
+            "symbol_cooldowns": symbol_cooldowns or {},
         },
     )
 
 
 def load_paper_locks(db: Any, conn: Any) -> dict[str, Any]:
     data = db.get_runtime_state(conn, "paper_buy_locks")
-    return data or {"session_locked": False, "symbol_locked": [], "buy_cooldown_until": None}
+    if not data:
+        return {
+            "session_locked": False,
+            "symbol_locked": [],
+            "buy_cooldown_until": None,
+            "symbol_cooldowns": {},
+        }
+    data.setdefault("symbol_cooldowns", {})
+    return data
 
 
 def save_monitor_stats(db: Any, conn: Any, stats: dict[str, Any]) -> None:

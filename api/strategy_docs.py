@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.aggressive import apply_aggressive_mode
+from trading.paper import PaperTradingExecutor
 
 
 def effective_config(config: dict[str, Any], *, aggressive: bool = False) -> dict[str, Any]:
@@ -245,7 +246,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             _position_size_desc(trading, paper),
                             {
                                 "label": "最大持仓数",
-                                "value": str(trading.get("max_open_positions", paper.get("max_open_positions", 10))),
+                                "value": str(PaperTradingExecutor._resolve_max_open(paper, trading)),
                             },
                             {
                                 "label": "单币最大笔数",
@@ -475,4 +476,25 @@ def _take_profit_desc(val: float | None) -> str:
     if val >= 9000:
         return "已关闭（当前配置禁用固定止盈）"
     return f"浮盈 ≥ {val}% → 告警 SELL_TAKE_PROFIT"
+
+
+DOCS_CACHE_TTL_SECONDS = 300.0
+_docs_cache: dict[bool, tuple[float, dict[str, Any]]] = {}
+
+
+def get_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> dict[str, Any]:
+    """带内存缓存的策略说明（config 热加载时 invalidate）。"""
+    import time
+
+    now = time.monotonic()
+    hit = _docs_cache.get(aggressive)
+    if hit and now - hit[0] < DOCS_CACHE_TTL_SECONDS:
+        return hit[1]
+    docs = build_strategy_docs(config, aggressive=aggressive)
+    _docs_cache[aggressive] = (now, docs)
+    return docs
+
+
+def invalidate_strategy_docs_cache() -> None:
+    _docs_cache.clear()
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from core.models import AlertLevel, ScoreBreakdown
+from core.models import AlertLevel, PumpMetrics, ScoreBreakdown
 
 
 @dataclass
@@ -20,6 +20,10 @@ class TradeSignal:
     score: ScoreBreakdown
     signal_time: datetime
     reason: str = ""
+    metrics: PumpMetrics | None = None
+    quote_volume_24h: float | None = None
+    prior_alert_chg_4h: float | None = None
+    prior_alert_hours_ago: float | None = None
 
 
 @dataclass

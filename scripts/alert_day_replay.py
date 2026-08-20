@@ -41,6 +41,7 @@ class Position:
     peak_price: float
     entry_time: datetime
     alert_id: int
+    entry_score: float = 0.0
 
 
 @dataclass

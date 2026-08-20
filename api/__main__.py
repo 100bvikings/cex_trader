@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from api.app import create_app
 from core.config import load_config
+from core.config_manager import ConfigManager
 
 
 def main() -> None:
@@ -23,10 +24,18 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
 
-    config = load_config(args.config)
+    config_manager = ConfigManager(args.config)
+    config = config_manager.get_effective()
+    read_only = config.get("runtime", {}).get("api_mode") == "external"
+    write_proxy = str(config.get("runtime", {}).get("monitor_internal_url", "http://monitor:8081"))
     port = config.get("dashboard", {}).get("api_port", args.port)
     host = config.get("dashboard", {}).get("api_host", args.host)
-    app = create_app(config)
+    app = create_app(
+        config,
+        config_manager=config_manager,
+        read_only=read_only,
+        write_proxy_url=write_proxy if read_only else None,
+    )
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

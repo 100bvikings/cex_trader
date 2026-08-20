@@ -76,6 +76,22 @@ def has_pump_trigger(metrics: PumpMetrics) -> bool:
     return len(metrics.triggered_windows) > 0
 
 
+def apply_gainer_scan_trigger(
+    metrics: PumpMetrics,
+    *,
+    change_24h_pct: float,
+    min_change_24h_pct: float,
+) -> bool:
+    """涨幅榜扫描：已有 pump 触发则通过；否则 24h 涨幅达标则视为 gainer_scan 触发。"""
+    if has_pump_trigger(metrics):
+        return True
+    if change_24h_pct >= min_change_24h_pct:
+        metrics.triggered_windows = [*metrics.triggered_windows, "gainer_scan"]
+        metrics.change_24h_pct = change_24h_pct
+        return True
+    return False
+
+
 _INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
 

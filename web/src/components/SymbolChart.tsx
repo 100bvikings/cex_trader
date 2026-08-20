@@ -25,6 +25,7 @@ export type ChartMarker = {
 };
 
 export type ChartPayload = {
+  phase?: "klines" | "full";
   display_interval: string;
   klines: { time: number; open: number; high: number; low: number; close: number }[];
   volume: { time: number; value: number; color?: string }[];
@@ -38,7 +39,7 @@ export type ChartPayload = {
     markers: ChartMarker[];
   };
   markers: ChartMarker[];
-  momentum: {
+  momentum?: {
     change_1m_pct: number;
     change_5m_pct: number;
     change_15m_pct: number;
@@ -46,13 +47,13 @@ export type ChartPayload = {
     volume_ratio_5m: number;
     triggered_windows: string[];
     source_interval?: string;
-  };
-  indicators_meta: {
+  } | null;
+  indicators_meta?: {
     ema_periods: number[];
     rsi_period: number;
     rsi_overbought: number;
     macd: number[];
-  };
+  } | null;
 };
 
 function baseOptions(width: number, height: number) {
@@ -118,8 +119,12 @@ function applyChartData(series: ChartSeries, data: ChartPayload) {
       close: k.close,
     })) as CandlestickData[]
   );
-  series.ema20.setData(data.ema20.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
-  series.ema50.setData(data.ema50.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+  if (data.ema20.length) {
+    series.ema20.setData(data.ema20.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+  }
+  if (data.ema50.length) {
+    series.ema50.setData(data.ema50.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+  }
   series.volume.setData(
     data.volume.map((v) => ({
       time: v.time as UTCTimestamp,
@@ -129,17 +134,21 @@ function applyChartData(series: ChartSeries, data: ChartPayload) {
   );
   series.candle.setMarkers(data.markers.length ? toMarkers(data.markers) : []);
 
-  series.rsi.setData(data.rsi.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
-  series.macdHist.setData(
-    data.macd.histogram.map((h) => ({
-      time: h.time as UTCTimestamp,
-      value: h.value,
-      color: h.color,
-    }))
-  );
-  series.macdLine.setData(data.macd.line.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
-  series.macdSignal.setData(data.macd.signal.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
-  series.macdLine.setMarkers(data.macd.markers.length ? toMarkers(data.macd.markers) : []);
+  if (data.rsi.length) {
+    series.rsi.setData(data.rsi.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+  }
+  if (data.macd.histogram.length) {
+    series.macdHist.setData(
+      data.macd.histogram.map((h) => ({
+        time: h.time as UTCTimestamp,
+        value: h.value,
+        color: h.color,
+      }))
+    );
+    series.macdLine.setData(data.macd.line.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+    series.macdSignal.setData(data.macd.signal.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+    series.macdLine.setMarkers(data.macd.markers.length ? toMarkers(data.macd.markers) : []);
+  }
 
   series.mainChart.timeScale().fitContent();
 }
@@ -255,6 +264,7 @@ export default function SymbolChart({
       {v.toFixed(2)}%
     </span>
   );
+  const indicatorsReady = Boolean(data.indicators_meta && m);
 
   return (
     <div className="space-y-3">
@@ -264,48 +274,56 @@ export default function SymbolChart({
         </span>
         <span>K 线周期 {data.display_interval}</span>
       </div>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        <div className="card px-3 py-2 text-center">
-          <div className="text-xs text-bn-muted">1m 动量</div>
-          <div className="font-mono text-sm">{pct(m.change_1m_pct)}</div>
-        </div>
-        <div className="card px-3 py-2 text-center">
-          <div className="text-xs text-bn-muted">5m 动量</div>
-          <div className="font-mono text-sm">{pct(m.change_5m_pct)}</div>
-        </div>
-        <div className="card px-3 py-2 text-center">
-          <div className="text-xs text-bn-muted">15m 动量</div>
-          <div className="font-mono text-sm">{pct(m.change_15m_pct)}</div>
-        </div>
-        <div className="card px-3 py-2 text-center">
-          <div className="text-xs text-bn-muted">1h 动量</div>
-          <div className="font-mono text-sm">{pct(m.change_1h_pct)}</div>
-        </div>
-        <div className="card px-3 py-2 text-center">
-          <div className="text-xs text-bn-muted">5m 量比</div>
-          <div className="font-mono text-sm text-bn-yellow">{m.volume_ratio_5m.toFixed(2)}x</div>
-        </div>
-      </div>
-      {m.triggered_windows.length > 0 && (
-        <div className="flex flex-wrap gap-2 text-xs">
-          <span className="text-bn-muted">触发窗口</span>
-          {m.triggered_windows.map((w) => (
-            <span key={w} className="rounded bg-bn-yellow/15 px-2 py-0.5 font-mono text-bn-yellow">
-              {w}
-            </span>
-          ))}
+      {indicatorsReady && m ? (
+        <>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="card px-3 py-2 text-center">
+              <div className="text-xs text-bn-muted">1m 动量</div>
+              <div className="font-mono text-sm">{pct(m.change_1m_pct)}</div>
+            </div>
+            <div className="card px-3 py-2 text-center">
+              <div className="text-xs text-bn-muted">5m 动量</div>
+              <div className="font-mono text-sm">{pct(m.change_5m_pct)}</div>
+            </div>
+            <div className="card px-3 py-2 text-center">
+              <div className="text-xs text-bn-muted">15m 动量</div>
+              <div className="font-mono text-sm">{pct(m.change_15m_pct)}</div>
+            </div>
+            <div className="card px-3 py-2 text-center">
+              <div className="text-xs text-bn-muted">1h 动量</div>
+              <div className="font-mono text-sm">{pct(m.change_1h_pct)}</div>
+            </div>
+            <div className="card px-3 py-2 text-center">
+              <div className="text-xs text-bn-muted">5m 量比</div>
+              <div className="font-mono text-sm text-bn-yellow">{m.volume_ratio_5m.toFixed(2)}x</div>
+            </div>
+          </div>
+          {m.triggered_windows.length > 0 && (
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="text-bn-muted">触发窗口</span>
+              {m.triggered_windows.map((w) => (
+                <span key={w} className="rounded bg-bn-yellow/15 px-2 py-0.5 font-mono text-bn-yellow">
+                  {w}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-3 text-xs text-bn-muted">
+            <span><span className="inline-block h-0.5 w-4 align-middle bg-[#f0b90b]" /> EMA{data.indicators_meta!.ema_periods[0]}</span>
+            <span><span className="inline-block h-0.5 w-4 align-middle bg-[#b48cff]" /> EMA{data.indicators_meta!.ema_periods[1]}</span>
+            <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> RSI</span>
+            <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> MACD</span>
+            <span>▲ 告警</span>
+            <span className="text-bn-green">▲ 买入</span>
+            <span className="text-bn-red">▼ 卖出</span>
+            <span>○ 形态 / 金叉死叉</span>
+          </div>
+        </>
+      ) : (
+        <div className="card animate-pulse px-3 py-4 text-center text-xs text-bn-muted">
+          指标与动量加载中…
         </div>
       )}
-      <div className="flex flex-wrap gap-3 text-xs text-bn-muted">
-        <span><span className="inline-block h-0.5 w-4 align-middle bg-[#f0b90b]" /> EMA{data.indicators_meta.ema_periods[0]}</span>
-        <span><span className="inline-block h-0.5 w-4 align-middle bg-[#b48cff]" /> EMA{data.indicators_meta.ema_periods[1]}</span>
-        <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> RSI</span>
-        <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> MACD</span>
-        <span>▲ 告警</span>
-        <span className="text-bn-green">▲ 买入</span>
-        <span className="text-bn-red">▼ 卖出</span>
-        <span>○ 形态 / 金叉死叉</span>
-      </div>
       <div className="card overflow-hidden p-2" ref={mainRef} />
       <div className="card overflow-hidden p-2" ref={rsiRef} />
       <div className="card overflow-hidden p-2" ref={macdRef} />

@@ -1,0 +1,18 @@
+import { cookies } from "next/headers";
+
+export async function serverApiFetch<T>(path: string): Promise<T | null> {
+  const jar = await cookies();
+  const token = jar.get("dashboard_auth")?.value;
+  if (!token) return null;
+  const base = process.env.API_INTERNAL_URL || "http://api:8000";
+  try {
+    const res = await fetch(`${base}${path}`, {
+      headers: { Authorization: `Basic ${decodeURIComponent(token)}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}

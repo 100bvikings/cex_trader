@@ -1,0 +1,108 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import PortfolioCard, { Holding } from "@/components/PortfolioCard";
+import MonthProgressCard, { MonthStats } from "@/components/MonthProgressCard";
+import MonitorRadar from "@/components/MonitorRadar";
+import { useAlertWs } from "@/hooks/useAlertWs";
+import { AlertItem } from "@/components/AlertCard";
+import {
+  AlertPreviewCard,
+  TradePreview,
+  TradePreviewCard,
+} from "@/components/DashboardPreviewCards";
+import { apiFetch } from "@/lib/api";
+
+export type DashboardSummary = {
+  balance: number;
+  cash_usdt: number;
+  positions_value_usdt: number;
+  holdings: Holding[];
+  open_positions: number;
+  max_open_positions: number;
+  remaining_slots: number;
+  alerts_today: number;
+  win_rate: number | null;
+  closed_wins?: number | null;
+  avg_pnl_pct: number | null;
+  total_pnl_pct?: number;
+  closed_trades: number;
+  month?: MonthStats;
+  monitor: { tickers_processed?: number; alerts?: number; status?: string };
+};
+
+export type DashboardBootstrap = {
+  summary: DashboardSummary;
+  alerts: { items: AlertItem[]; total: number };
+  trades: { items: TradePreview[]; total: number };
+};
+
+export default function DashboardClient({
+  initialBootstrap,
+}: {
+  initialBootstrap: DashboardBootstrap | null;
+}) {
+  const { connected } = useAlertWs();
+  const [summary, setSummary] = useState<DashboardSummary | null>(initialBootstrap?.summary ?? null);
+  const [alerts, setAlerts] = useState<AlertItem[]>(initialBootstrap?.alerts.items ?? []);
+  const [trades, setTrades] = useState<TradePreview[]>(initialBootstrap?.trades.items ?? []);
+
+  useEffect(() => {
+    const refresh = () => {
+      apiFetch<DashboardBootstrap>("/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20")
+        .then((data) => {
+          setSummary(data.summary);
+          setAlerts(data.alerts.items);
+          setTrades(data.trades.items);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const t = setInterval(refresh, 15000);
+    return () => clearInterval(t);
+  }, []);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-end justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold">总览</h1>
+          <p className="text-sm text-bn-muted">Spot + USDT-M 妖币监控 · 模拟盘</p>
+        </div>
+        <MonitorRadar connected={connected} />
+      </div>
+
+      <div className="grid auto-rows-fr gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-stretch">
+        {summary ? (
+          <PortfolioCard
+            total={summary.balance}
+            cashUsdt={summary.cash_usdt}
+            positionsValueUsdt={summary.positions_value_usdt}
+            holdings={summary.holdings}
+            winRate={summary.win_rate}
+            closedWins={summary.closed_wins}
+            avgPnlPct={summary.avg_pnl_pct}
+            totalPnlPct={summary.total_pnl_pct}
+            closedTrades={summary.closed_trades}
+            openPositions={summary.open_positions}
+            maxOpenPositions={summary.max_open_positions}
+            remainingSlots={summary.remaining_slots}
+          />
+        ) : (
+          <div className="card p-4 sm:col-span-2">
+            <div className="text-xs uppercase tracking-wide text-bn-muted">模拟盘总资产</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">—</div>
+          </div>
+        )}
+        <AlertPreviewCard
+          alertsToday={summary?.alerts_today ?? 0}
+          totalAlerts={summary?.monitor?.alerts ?? 0}
+          alerts={alerts}
+        />
+        <TradePreviewCard trades={trades} />
+      </div>
+
+      {summary?.month && <MonthProgressCard month={summary.month} />}
+    </div>
+  );
+}

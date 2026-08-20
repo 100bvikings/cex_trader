@@ -2,7 +2,7 @@
 
 Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 
-详细设计见 [design.md](design.md)。策略与版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+详细设计见 [design.md](design.md)。部署运维见 [deploy.md](deploy.md)。策略与版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### Live 策略（当前）
 
@@ -58,8 +58,11 @@ docker compose up -d --build
 docker compose run --rm monitor test-telegram
 
 # 7. 健康检查
-curl http://localhost:8080/health
+curl http://localhost:8080/health          # monitor
+curl http://localhost:8000/api/health      # api（只读）
 ```
+
+三服务：`monitor`（策略 + 写库）+ `api`（REST/WS 只读）+ `web`（Dashboard）。详见 [deploy.md](deploy.md)。
 
 妖币激进模式：在 `.env` 中设置 `MONITOR_ARGS=--aggressive`，然后重启：
 
@@ -100,8 +103,11 @@ dashboard:
 | 服务 | 端口 | 说明 |
 |------|------|------|
 | `web` | 3000 | Next.js Dashboard |
-| `monitor` | 8000 | FastAPI（REST + WebSocket） |
-| `monitor` | 8080 | 健康检查 |
+| `api` | 8000 | FastAPI（REST + WebSocket，只读 SQLite） |
+| `monitor` | 8080 | Live 监控健康检查 |
+| `monitor` | 8081 | internal write API（Compose 内网，不映射宿主机） |
+
+浏览器与 WebSocket 均连 `:8000`（api）；写操作由 api 转发至 monitor internal API。
 
 ### VPS 部署
 
@@ -141,8 +147,8 @@ NEXT_PUBLIC_WS_URL=ws://123.45.67.89:8000
 
 | 命令 | 说明 |
 |------|------|
-| `monitor` | 启动 Live 监控 + 内嵌 API（:8000） |
-| `api` | 仅 API 服务（不跑监控时用） |
+| `monitor` | Live 监控 + internal write API（:8081）；`api_mode: embedded` 时另启 :8000 |
+| `api` | 独立只读 API（Docker 默认，`python -m api`） |
 | `test-telegram` | 测试 Telegram 推送 |
 | `backtest` | 运行回测，如 `backtest run --aggressive ...` |
 | `analysis` | 数据分析，如 `analysis summary --mode paper` |
@@ -153,25 +159,24 @@ NEXT_PUBLIC_WS_URL=ws://123.45.67.89:8000
 
 ## Docker Compose 运维命令
 
-服务组成：`monitor`（监控 + API :8000 + 健康 :8080）+ `web`（Dashboard :3000）
+服务组成：`monitor`（:8080 健康 + :8081 internal）+ `api`（:8000）+ `web`（:3000）。完整运维见 [deploy.md](deploy.md)。
 
 ### 生命周期
 
 ```bash
-# 构建并后台启动（monitor + web）
+# 构建并后台启动（monitor + api + web）
 docker compose up -d --build
 
-# 仅构建/启动 web
+# 仅构建/启动单个服务
 docker compose up -d --build web
-
-# 仅构建/启动 monitor
+docker compose up -d --build api
 docker compose up -d --build monitor
 
 # 停止全部
 docker compose down
 
-# 重启 monitor（改 config.yaml 后）
-docker compose restart monitor
+# 重启（改 config.yaml 后）
+docker compose restart monitor api
 
 # 重启 web（改 NEXT_PUBLIC_* 后需 --build）
 docker compose up -d --build web
@@ -179,19 +184,15 @@ docker compose up -d --build web
 # 重启全部
 docker compose restart
 
-# 查看状态
+# 查看状态 / 日志
 docker compose ps
-
-# 查看 monitor 实时日志
 docker compose logs -f monitor
-
-# 查看 web 实时日志
+docker compose logs -f api
 docker compose logs -f web
 
-# 进入 monitor 容器
+# 进入容器
 docker compose exec monitor sh
-
-# 进入 web 容器
+docker compose exec api sh
 docker compose exec web sh
 ```
 
@@ -243,10 +244,10 @@ curl -u admin:your_password http://localhost:8000/api/symbols/TUTUSDT
 docker compose up -d --build web
 ```
 
-修改 `config.yaml` 中 `dashboard.auth` 密码后，重启 monitor 即可（web 无需 rebuild）：
+修改 `config.yaml` 中 `dashboard.auth` 密码后，重启 monitor 与 api（web 无需 rebuild）：
 
 ```bash
-docker compose restart monitor
+docker compose restart monitor api
 ```
 
 ### Telegram
@@ -295,7 +296,7 @@ docker compose run --rm monitor analysis alert_conversion
 | 端点 | 端口 | 说明 |
 |------|------|------|
 | `GET /health` | 8080 | Monitor 进程健康 |
-| `GET /api/health` | 8000 | API 健康（含余额等） |
+| `GET /api/health` | 8000 | api 服务健康（`mode: api-readonly`） |
 
 ```bash
 curl http://localhost:8080/health
@@ -371,7 +372,7 @@ Chat ID：Telegram `@userinfobot`，或 `https://api.telegram.org/bot<TOKEN>/get
 修改 `config.yaml` 后：
 
 ```bash
-docker compose restart monitor
+docker compose restart monitor api
 ```
 
 修改 `.env`（如 `MONITOR_ARGS`）后需重新 up 以重建环境：
@@ -384,7 +385,9 @@ docker compose up -d --build
 
 ## 本地开发（可选）
 
-### 后端（monitor + API）
+### 后端
+
+**单进程（embedded，本地调试）：** `config.yaml` → `runtime.api_mode: embedded`
 
 ```bash
 python3 -m venv .venv
@@ -395,9 +398,13 @@ cp .env.example .env
 python -m notifier test
 python monitor.py                    # 内嵌 API :8000 + 健康 :8080
 python monitor.py --aggressive
+```
 
-# 仅 API（不跑监控，只读数据库）
-python -m api --port 8000
+**三进程（与 Docker 一致，external）：** `runtime.api_mode: external`
+
+```bash
+python monitor.py                    # :8080 健康 + :8081 internal
+python -m api                          # :8000 只读 API
 ```
 
 ### 前端（Dashboard）
@@ -416,14 +423,15 @@ npm run dev                          # http://localhost:3000
 
 ```bash
 # ── 启动 / 停止 ──
-docker compose up -d --build              # 启动 monitor + web
+docker compose up -d --build              # monitor + api + web
 docker compose up -d --build web            # 仅重建 web
-docker compose restart monitor              # 重启监控+API
+docker compose restart monitor api          # 重启监控 + API
 docker compose down                         # 停止全部
 
 # ── 日志 / 状态 ──
 docker compose ps
 docker compose logs -f monitor
+docker compose logs -f api
 docker compose logs -f web
 
 # ── Dashboard ──
@@ -449,10 +457,11 @@ tail -f logs/monitor.log
 
 ```
 money/
-├── docker-compose.yml      # monitor + web
+├── docker-compose.yml      # monitor + api + web
+├── deploy.md               # 部署与运维
 ├── Dockerfile
 ├── web/                    # Next.js Dashboard
-├── api/                    # FastAPI REST + WebSocket
+├── api/                    # FastAPI REST + WebSocket（只读 + 写代理）
 ├── .dockerignore
 ├── config.yaml
 ├── monitor.py

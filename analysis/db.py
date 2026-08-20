@@ -156,9 +156,14 @@ CREATE INDEX IF NOT EXISTS idx_daily_pnl_items_date ON daily_pnl_items(report_da
 
 
 class Database:
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, query_only: bool = False) -> None:
         self.db_path = Path(db_path)
+        self.query_only = query_only
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if query_only:
+            if not self.db_path.exists():
+                raise FileNotFoundError(f"Database not found: {self.db_path}")
+            return
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -166,6 +171,8 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        if self.query_only:
+            conn.execute("PRAGMA query_only=ON")
         return conn
 
     def _init_schema(self) -> None:
@@ -204,6 +211,14 @@ class Database:
             conn.execute("ALTER TABLE market_snapshots ADD COLUMN change_1h_pct REAL DEFAULT 0")
         if "change_24h_pct" not in snap_cols:
             conn.execute("ALTER TABLE market_snapshots ADD COLUMN change_24h_pct REAL DEFAULT 0")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_market_snapshots_market_chg5m "
+            "ON market_snapshots(market, change_5m_pct DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_market_snapshots_market_chg24 "
+            "ON market_snapshots(market, change_24h_pct DESC)"
+        )
         snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(account_snapshots)")}
         if "delta_usdt" not in snap_cols:
             conn.execute("ALTER TABLE account_snapshots ADD COLUMN delta_usdt REAL")
@@ -563,15 +578,164 @@ class Database:
         conn: sqlite3.Connection,
         *,
         limit: int = 50,
-        order_by: str = "change_5m_pct",
+        order_by: str = "change_24h_pct",
+        market: str = "spot",
+        min_quote_volume_24h: float | None = None,
     ) -> list[sqlite3.Row]:
         allowed = {"change_5m_pct", "change_1h_pct", "change_24h_pct", "change_1m_pct", "updated_at"}
-        col = order_by if order_by in allowed else "change_5m_pct"
+        col = order_by if order_by in allowed else "change_24h_pct"
+        where = ["market=?"]
+        params: list[Any] = [market]
+        if min_quote_volume_24h is not None:
+            where.append("quote_volume_24h >= ?")
+            params.append(min_quote_volume_24h)
+        params.append(limit)
         cur = conn.execute(
-            f"""SELECT * FROM market_snapshots ORDER BY {col} DESC LIMIT ?""",
-            (limit,),
+            f"""SELECT * FROM market_snapshots
+                WHERE {' AND '.join(where)}
+                ORDER BY {col} DESC LIMIT ?""",
+            params,
         )
         return cur.fetchall()
+
+    def delete_market_snapshots_not_in(
+        self,
+        conn: sqlite3.Connection,
+        symbols: set[str] | frozenset[str],
+        *,
+        market: str = "spot",
+    ) -> int:
+        if not symbols:
+            return 0
+        existing = self.list_market_snapshot_symbols(conn, market=market)
+        stale = [sym for sym in existing if sym not in symbols]
+        if not stale:
+            return 0
+        placeholders = ",".join("?" * len(stale))
+        cur = conn.execute(
+            f"DELETE FROM market_snapshots WHERE market=? AND symbol IN ({placeholders})",
+            [market, *stale],
+        )
+        return cur.rowcount
+
+    @staticmethod
+    def _market_snapshot_sort(order_by: str, order_dir: str) -> tuple[str, str]:
+        allowed = {
+            "change_5m_pct",
+            "change_1h_pct",
+            "change_24h_pct",
+            "change_1m_pct",
+            "symbol",
+            "quote_volume_24h",
+            "price",
+            "market_cap_usdt",
+            "ath_price",
+            "atl_price",
+            "updated_at",
+        }
+        col = order_by if order_by in allowed else "change_5m_pct"
+        desc_default = col in {
+            "change_5m_pct",
+            "change_1h_pct",
+            "change_24h_pct",
+            "change_1m_pct",
+            "quote_volume_24h",
+            "market_cap_usdt",
+            "price",
+            "ath_price",
+        }
+        reverse = order_dir != "asc" if order_dir in ("asc", "desc") else desc_default
+        direction = "DESC" if reverse else "ASC"
+        return col, direction
+
+    @staticmethod
+    def _market_snapshot_filters(
+        *,
+        tab: str,
+        search: str,
+        min_quote_volume_24h: float | None,
+    ) -> tuple[str, list[Any]]:
+        from core.market_sectors import (
+            CAP_MAINSTREAM_USD,
+            CAP_SMALL_USD,
+            HOT_MIN_1H_PCT,
+            HOT_MIN_5M_PCT,
+        )
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tab == "small_cap":
+            clauses.append("market_cap_usdt > 0 AND market_cap_usdt < ?")
+            params.append(CAP_SMALL_USD)
+        elif tab == "mainstream":
+            clauses.append("market_cap_usdt >= ?")
+            params.append(CAP_MAINSTREAM_USD)
+        elif tab == "hot":
+            clauses.append("(change_5m_pct >= ? OR change_1h_pct >= ?)")
+            params.extend([HOT_MIN_5M_PCT, HOT_MIN_1H_PCT])
+        needle = search.strip().upper()
+        if needle:
+            clauses.append("(UPPER(symbol) LIKE ? OR UPPER(REPLACE(symbol, 'USDT', '')) LIKE ?)")
+            params.extend([f"%{needle}%", f"%{needle}%"])
+        if min_quote_volume_24h is not None and min_quote_volume_24h > 0:
+            clauses.append("quote_volume_24h >= ?")
+            params.append(min_quote_volume_24h)
+        if not clauses:
+            return "", []
+        return " AND ".join(clauses), params
+
+    def count_market_snapshots_filtered(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        market: str = "spot",
+        tab: str = "all",
+        search: str = "",
+        min_quote_volume_24h: float | None = None,
+    ) -> int:
+        extra, params = self._market_snapshot_filters(
+            tab=tab,
+            search=search,
+            min_quote_volume_24h=min_quote_volume_24h,
+        )
+        where = ["market=?"]
+        qparams: list[Any] = [market]
+        if extra:
+            where.append(extra)
+            qparams.extend(params)
+        sql = f"SELECT COUNT(*) AS n FROM market_snapshots WHERE {' AND '.join(where)}"
+        return int(conn.execute(sql, qparams).fetchone()["n"])
+
+    def list_market_snapshots_paged(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        market: str = "spot",
+        tab: str = "all",
+        order_by: str = "change_5m_pct",
+        order_dir: str = "desc",
+        limit: int = 50,
+        offset: int = 0,
+        search: str = "",
+        min_quote_volume_24h: float | None = None,
+    ) -> list[sqlite3.Row]:
+        col, direction = self._market_snapshot_sort(order_by, order_dir)
+        extra, params = self._market_snapshot_filters(
+            tab=tab,
+            search=search,
+            min_quote_volume_24h=min_quote_volume_24h,
+        )
+        where = ["market=?"]
+        qparams: list[Any] = [market]
+        if extra:
+            where.append(extra)
+            qparams.extend(params)
+        qparams.extend([limit, offset])
+        sql = f"""SELECT * FROM market_snapshots
+                  WHERE {' AND '.join(where)}
+                  ORDER BY {col} {direction}, symbol ASC
+                  LIMIT ? OFFSET ?"""
+        return conn.execute(sql, qparams).fetchall()
 
     def list_market_snapshots(
         self,

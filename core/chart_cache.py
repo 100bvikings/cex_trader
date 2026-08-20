@@ -7,13 +7,21 @@ from threading import Lock
 from typing import Any
 
 _LOCK = Lock()
-_CHART: dict[tuple[str, str, str, int], tuple[float, dict[str, Any]]] = {}
+_CHART: dict[tuple[str, ...], tuple[float, dict[str, Any]]] = {}
 _SYMBOL_META: dict[str, tuple[float, dict[str, Any]]] = {}
-CHART_TTL_SECONDS = 45.0
+CHART_TTL_SECONDS = 120.0
 SYMBOL_META_TTL_SECONDS = 60.0
 
 
-def get_chart_payload(key: tuple[str, str, str, int]) -> dict[str, Any] | None:
+def configure_chart_cache(*, chart_ttl: float | None = None, symbol_meta_ttl: float | None = None) -> None:
+    global CHART_TTL_SECONDS, SYMBOL_META_TTL_SECONDS
+    if chart_ttl is not None and chart_ttl > 0:
+        CHART_TTL_SECONDS = float(chart_ttl)
+    if symbol_meta_ttl is not None and symbol_meta_ttl > 0:
+        SYMBOL_META_TTL_SECONDS = float(symbol_meta_ttl)
+
+
+def get_chart_payload(key: tuple[str, ...]) -> dict[str, Any] | None:
     now = time.monotonic()
     with _LOCK:
         hit = _CHART.get(key)
@@ -22,7 +30,7 @@ def get_chart_payload(key: tuple[str, str, str, int]) -> dict[str, Any] | None:
     return None
 
 
-def set_chart_payload(key: tuple[str, str, str, int], payload: dict[str, Any]) -> None:
+def set_chart_payload(key: tuple[str, ...], payload: dict[str, Any]) -> None:
     with _LOCK:
         _CHART[key] = (time.monotonic(), payload)
 

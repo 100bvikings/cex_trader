@@ -88,9 +88,12 @@ class BinanceRestClient:
         data = self._get(self.spot_base_url, "/api/v3/ticker/price", {"symbol": symbol})
         return float(data["price"])
 
-    def get_spot_tickers_24hr(self) -> list[dict[str, Any]]:
-        """Spot 全市场 24h ticker（单请求）。"""
-        data = self._get(self.spot_base_url, "/api/v3/ticker/24hr")
+    def get_spot_tickers_24hr(self, *, symbol_status: str | None = "TRADING") -> list[dict[str, Any]]:
+        """Spot 全市场 24h ticker（单请求）。默认仅 TRADING，与币安涨幅榜一致。"""
+        params: dict[str, Any] = {}
+        if symbol_status:
+            params["symbolStatus"] = symbol_status
+        data = self._get(self.spot_base_url, "/api/v3/ticker/24hr", params or None)
         return data if isinstance(data, list) else [data]
 
     def get_spot_prices(self, symbols: list[str]) -> dict[str, float]:

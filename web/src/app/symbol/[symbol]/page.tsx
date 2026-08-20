@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import SymbolChart, { ChartPayload } from "@/components/SymbolChart";
 import AlertCard, { AlertItem } from "@/components/AlertCard";
 import { apiFetch } from "@/lib/api";
-import { fetchChart, getCachedChart, prefetchChart } from "@/lib/chartCache";
+import { fetchChartProgressive, getCachedChart, prefetchChart } from "@/lib/chartCache";
 import { displaySymbol, fmtTime, tradingPair } from "@/lib/format";
 import Link from "next/link";
 
@@ -84,7 +84,17 @@ export default function SymbolPage() {
         setChartLoading(true);
       }
 
-      fetchChart(symbol, iv, ac.signal)
+      fetchChartProgressive(
+        symbol,
+        iv,
+        (partial) => {
+          if (!ac.signal.aborted) {
+            setChart(partial);
+            setChartLoading(false);
+          }
+        },
+        ac.signal
+      )
         .then((data) => {
           if (!ac.signal.aborted) setChart(data);
         })

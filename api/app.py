@@ -14,20 +14,23 @@ from fastapi.responses import JSONResponse
 
 from analysis.db import Database
 from api.config_schema import STRATEGY_CONFIG_GROUPS, all_schema_keys
-from core.timezone_util import shanghai_today, sqlite_shanghai_date
+from core.timezone_util import shanghai_today
 from api.auth import parse_ws_auth, verify_credentials
 from api.account import deposit_cash, withdraw_cash
-from api.chart_analysis import fetch_chart_payload
-from core.chart_cache import get_chart_payload, get_symbol_meta, set_chart_payload, set_symbol_meta
+from api.chart_analysis import fetch_chart_klines_phase, fetch_chart_payload
+from api.proxy_writes import is_write_route, proxy_write_request
+from core.chart_cache import configure_chart_cache, get_chart_payload, get_symbol_meta, set_chart_payload, set_symbol_meta
 from api.market_quotes import fetch_market_quotes_all, fetch_market_quotes_paged
-from api.portfolio import build_balance_curve, build_month_stats, build_portfolio, resolve_mark_prices
+from api.bootstrap import build_dashboard_bootstrap, build_dashboard_summary
+from api.portfolio import build_balance_curve, build_portfolio, resolve_mark_prices
 from api.positions import close_all_positions_manual, close_position_manual
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
-from api.strategy_docs import build_strategy_docs, effective_config
+from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
 from core.config_manager import ConfigManager
+from core.market_display import gainer_min_quote_volume_24h
 from runtime.event_bus import bus
 from trading.fees import spot_fee_rate, unrealized_pnl
 
@@ -38,6 +41,8 @@ _db: Database | None = None
 _rest: BinanceRestClient | None = None
 _monitor_ref: Any = None
 _config_manager: ConfigManager | None = None
+_read_only: bool = False
+_write_proxy_url: str | None = None
 
 
 def set_monitor(monitor: Any) -> None:
@@ -48,23 +53,36 @@ def set_monitor(monitor: Any) -> None:
 def update_runtime_config(cfg: dict[str, Any]) -> None:
     global _config
     _config = cfg
+    invalidate_strategy_docs_cache()
+    configure_chart_cache(
+        chart_ttl=float(cfg.get("runtime", {}).get("chart_cache_seconds", 120)),
+    )
 
 
 def create_app(
     config: dict[str, Any] | None = None,
     *,
     config_manager: ConfigManager | None = None,
+    read_only: bool | None = None,
+    write_proxy_url: str | None = None,
 ) -> FastAPI:
-    global _config, _db, _rest, _config_manager
+    global _config, _db, _rest, _config_manager, _read_only, _write_proxy_url
     _config = config or load_config()
     _config_manager = config_manager
     if _config_manager is not None:
         _config_manager.add_listener(update_runtime_config)
-    db_path = _config.get("runtime", {}).get("db_path", "data/trades.db")
-    _db = Database(db_path)
+    runtime = _config.get("runtime", {})
+    api_mode = str(runtime.get("api_mode", "embedded"))
+    _read_only = read_only if read_only is not None else api_mode == "external"
+    _write_proxy_url = write_proxy_url or str(runtime.get("monitor_internal_url", "http://monitor:8081"))
+    db_path = runtime.get("db_path", "data/trades.db")
+    _db = Database(db_path, query_only=_read_only)
     bcfg = _config["binance"]
     _rest = BinanceRestClient(
         bcfg["spot_base_url"], bcfg["futures_base_url"], bcfg.get("request_delay", 0.05)
+    )
+    configure_chart_cache(
+        chart_ttl=float(_config.get("runtime", {}).get("chart_cache_seconds", 120)),
     )
 
     @asynccontextmanager
@@ -88,7 +106,7 @@ def create_app(
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
         path = request.url.path
-        if path in ("/api/health", "/health", "/api/auth/verify") or not path.startswith("/api/"):
+        if path == "/internal/events" or path in ("/api/health", "/health", "/api/auth/verify") or not path.startswith("/api/"):
             return await call_next(request)
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Basic "):
@@ -100,6 +118,8 @@ def create_app(
             except Exception:
                 user, pwd = "", ""
             if verify_credentials(user, pwd, _config):
+                if _read_only and _write_proxy_url and is_write_route(request.method, path):
+                    return await proxy_write_request(request, _write_proxy_url)
                 return await call_next(request)
         return JSONResponse(
             status_code=401,
@@ -107,11 +127,23 @@ def create_app(
             headers={"WWW-Authenticate": "Basic"},
         )
 
+    @app.post("/internal/events")
+    async def internal_events(request: Request):
+        expected = str(_config.get("runtime", {}).get("internal_api_secret") or "")
+        if expected:
+            secret = request.headers.get("X-Internal-Secret", "")
+            if secret != expected:
+                raise HTTPException(status_code=403, detail="Forbidden")
+        body = await request.json()
+        await bus.publish(body)
+        return {"ok": True}
+
     @app.get("/api/health")
     async def api_health():
         if _monitor_ref:
             return _monitor_ref.health()
-        return {"status": "ok", "mode": "api-only"}
+        mode = "api-readonly" if _read_only else "api-only"
+        return {"status": "ok", "mode": mode}
 
     @app.post("/api/auth/verify")
     async def verify_login(request: Request):
@@ -129,68 +161,25 @@ def create_app(
     @app.get("/api/dashboard/summary")
     async def dashboard_summary():
         assert _db
-        initial = float(
-            _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
+        return await asyncio.to_thread(
+            build_dashboard_summary, _db, _config, rest=_rest, monitor_ref=_monitor_ref
         )
-        with _db.session() as conn:
-            today = shanghai_today()
-            date_expr = sqlite_shanghai_date("signal_time")
-            alerts_today = conn.execute(
-                f"""SELECT COUNT(*) as n FROM alert_log
-                   WHERE {date_expr} = ?""",
-                (today,),
-            ).fetchone()["n"]
-            cur = conn.execute(
-                """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
-                          SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-                   FROM trade_records WHERE mode='paper' AND side='sell'"""
-            )
-            row = cur.fetchone()
-            sells = row["n"] or 0
-            wins = row["wins"] or 0
-            win_rate = wins / sells * 100 if sells else 0
-            portfolio = build_portfolio(
-                conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
-            )
-            month = build_month_stats(
-                conn,
-                current_total=portfolio["total_usdt"],
-                run_id="live",
-                initial_balance=initial,
-                rest=_rest,
-                config=_config,
-            )
-            net_cash_adj = _db.sum_cash_adjustments(conn, run_id="live")
 
-        health = _monitor_ref.health() if _monitor_ref else {}
-        aggressive = bool(_monitor_ref and getattr(_monitor_ref, "aggressive", False))
-        cfg = effective_config(_config, aggressive=aggressive)
-        trading = cfg.get("trading", {})
-        paper_cfg = trading.get("paper", {})
-        max_open = int(trading.get("max_open_positions", paper_cfg.get("max_open_positions", 10)))
-        open_count = portfolio["open_positions"]
-        total = portfolio["total_usdt"]
-        trading_pnl_usdt = total - initial - net_cash_adj
-        total_pnl_pct = (trading_pnl_usdt / initial * 100) if initial > 0 else 0.0
-        return {
-            "balance": total,
-            "cash_usdt": portfolio["cash_usdt"],
-            "positions_value_usdt": portfolio["positions_value_usdt"],
-            "holdings": portfolio["holdings"],
-            "open_positions": open_count,
-            "max_open_positions": max_open,
-            "remaining_slots": max(0, max_open - open_count),
-            "alerts_today": alerts_today,
-            "win_rate": round(win_rate, 1) if sells else None,
-            "closed_wins": wins if sells else None,
-            "avg_pnl_pct": round(row["avg_pnl"], 2) if sells and row["avg_pnl"] is not None else None,
-            "total_pnl_pct": round(total_pnl_pct, 2),
-            "net_cash_adjustments": round(net_cash_adj, 2),
-            "trading_pnl_usdt": round(trading_pnl_usdt, 2),
-            "closed_trades": sells,
-            "month": month,
-            "monitor": health,
-        }
+    @app.get("/api/dashboard/bootstrap")
+    async def dashboard_bootstrap(
+        alerts_limit: int = Query(20, ge=1, le=100),
+        trades_limit: int = Query(20, ge=1, le=100),
+    ):
+        assert _db
+        return await asyncio.to_thread(
+            build_dashboard_bootstrap,
+            _db,
+            _config,
+            rest=_rest,
+            monitor_ref=_monitor_ref,
+            alerts_limit=alerts_limit,
+            trades_limit=trades_limit,
+        )
 
     @app.get("/api/portfolio")
     async def portfolio():
@@ -198,10 +187,14 @@ def create_app(
         initial = float(
             _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
         )
-        with _db.session() as conn:
-            return build_portfolio(
-                conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
-            )
+
+        def _load() -> dict[str, Any]:
+            with _db.session() as conn:
+                return build_portfolio(
+                    conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
+                )
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/alerts")
     async def list_alerts(
@@ -336,7 +329,7 @@ def create_app(
     @app.get("/api/strategy/docs")
     async def strategy_docs():
         aggressive = bool(_monitor_ref and getattr(_monitor_ref, "aggressive", False))
-        return build_strategy_docs(_config, aggressive=aggressive)
+        return await asyncio.to_thread(get_strategy_docs, _config, aggressive=aggressive)
 
     @app.get("/api/strategy/config")
     async def strategy_config_get():
@@ -402,17 +395,33 @@ def create_app(
         initial = float(
             _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
         )
-        with _db.session() as conn:
-            rows = build_balance_curve(
-                conn, rest=_rest, run_id="live", limit=limit, initial_balance=initial, config=_config
-            )
-        return rows
+
+        def _load() -> list[dict[str, Any]]:
+            with _db.session() as conn:
+                return build_balance_curve(
+                    conn,
+                    rest=_rest,
+                    run_id="live",
+                    limit=limit,
+                    initial_balance=initial,
+                    config=_config,
+                )
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/market/hot")
     async def hot_market(limit: int = Query(30, le=100)):
         assert _db
+        min_vol = gainer_min_quote_volume_24h(_config)
+        min_vol = min_vol if min_vol > 0 else None
         with _db.session() as conn:
-            rows = _db.get_market_snapshots(conn, limit=limit)
+            rows = _db.get_market_snapshots(
+                conn,
+                limit=limit,
+                order_by="change_24h_pct",
+                market="spot",
+                min_quote_volume_24h=min_vol,
+            )
         return [dict(r) for r in rows]
 
     @app.get("/api/market/quotes")
@@ -426,8 +435,12 @@ def create_app(
         q: str = Query(""),
     ):
         assert _db
+        min_vol = gainer_min_quote_volume_24h(_config) if order_by == "change_24h_pct" else None
+        if min_vol is not None and min_vol <= 0:
+            min_vol = None
         if limit is not None:
-            return fetch_market_quotes_paged(
+            return await asyncio.to_thread(
+                fetch_market_quotes_paged,
                 _db,
                 market=market,
                 tab=tab,
@@ -436,8 +449,15 @@ def create_app(
                 limit=limit,
                 offset=offset,
                 search=q,
+                min_quote_volume_24h=min_vol,
             )
-        return fetch_market_quotes_all(_db, market=market, order_by=order_by)
+        return await asyncio.to_thread(
+            fetch_market_quotes_all,
+            _db,
+            market=market,
+            order_by=order_by,
+            min_quote_volume_24h=min_vol,
+        )
 
     @app.get("/api/chart/{symbol}")
     async def chart_analysis(
@@ -445,13 +465,26 @@ def create_app(
         interval: str = "5m",
         market: str = "spot",
         limit: int = Query(200, le=500),
+        phase: str = Query("full", pattern="^(klines|full)$"),
     ):
         assert _db and _rest
         sym = symbol.upper()
-        cache_key = (sym, interval, market, limit)
+        cache_key = (sym, interval, market, limit, phase)
         cached = get_chart_payload(cache_key)
         if cached is not None:
             return cached
+
+        if phase == "klines":
+            payload = await asyncio.to_thread(
+                fetch_chart_klines_phase,
+                _rest,
+                sym,
+                interval=interval,
+                market=market,
+                limit=limit,
+            )
+            set_chart_payload(cache_key, payload)
+            return payload
 
         meta = get_symbol_meta(sym)
         if meta is not None:

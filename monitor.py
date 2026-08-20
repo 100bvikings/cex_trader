@@ -29,7 +29,7 @@ from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
 from core.position_patrol import PatrolHit, evaluate_open_positions
-from core.pump_detector import compute_pump_metrics, has_pump_trigger
+from core.pump_detector import compute_pump_metrics, apply_gainer_scan_trigger, has_pump_trigger
 from core.alert_intervals import (
     buy_alert_kline_interval,
     interval_minutes_for,
@@ -46,6 +46,7 @@ from onchain.provider import create_onchain_provider
 from api.app import create_app, set_monitor
 from api.serializers import alert_signal_to_dict
 from runtime.event_bus import bus
+from runtime.event_forwarder import forward_event
 from runtime.health_server import run_health_server
 from runtime.persistence import GracefulShutdown
 from runtime.state_store import (
@@ -89,8 +90,15 @@ class LiveMonitor:
         self.resonance = ResonanceTracker.from_config(config)
         self.onchain = create_onchain_provider(config)
         self._hot_symbols: set[str] = set()
+        self._volume_cache: dict[str, float] = {}
+        self._gainer_scan_ts: dict[str, datetime] = {}
+        self._symbol_pump_alerts: dict[str, dict] = {}
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
+
+    def _push_dashboard_event(self, payload: dict) -> None:
+        asyncio.create_task(bus.publish(payload))
+        forward_event(self.config, payload)
 
     def _restore_runtime_state(self) -> None:
         with self.db.session() as conn:
@@ -121,6 +129,93 @@ class LiveMonitor:
         self.listing.keywords_en = self.listing.cfg.get("keywords", {}).get("en", [])
         self.listing.keywords_zh = self.listing.cfg.get("keywords", {}).get("zh", [])
         logger.info("Config hot-reloaded")
+
+    def _spot_volume_filter(self) -> dict:
+        return self.config.get("filters", {}).get("spot", {})
+
+    def _passes_liquidity(self, symbol: str, quote_volume_24h: float | None = None) -> bool:
+        filt = self._spot_volume_filter()
+        if not filt.get("volume_filter_enabled", False):
+            return True
+        min_vol = float(filt.get("min_quote_volume_24h", 1_000_000))
+        vol = quote_volume_24h if quote_volume_24h is not None else self._volume_cache.get(symbol)
+        if vol is None:
+            return True
+        return vol >= min_vol
+
+    def _liquidity_skip_reason(self, symbol: str, quote_volume_24h: float | None = None) -> str | None:
+        if self._passes_liquidity(symbol, quote_volume_24h):
+            return None
+        vol = quote_volume_24h or self._volume_cache.get(symbol, 0)
+        min_vol = float(self._spot_volume_filter().get("min_quote_volume_24h", 1_000_000))
+        return f"low liquidity ({vol/1e6:.2f}M < {min_vol/1e6:.1f}M 24h vol)"
+
+    def _prior_alert_context(self, symbol: str, signal_time: datetime) -> tuple[float | None, float | None]:
+        prior = self._symbol_pump_alerts.get(symbol)
+        if not prior:
+            return None, None
+        prior_time = prior.get("time")
+        if not isinstance(prior_time, datetime):
+            return None, None
+        if prior_time.tzinfo is None:
+            prior_time = prior_time.replace(tzinfo=timezone.utc)
+        hours = (signal_time - prior_time).total_seconds() / 3600.0
+        return prior.get("chg_4h"), hours
+
+    def _record_pump_alert(self, symbol: str, signal_time: datetime, metrics) -> None:
+        if metrics is None:
+            return
+        self._symbol_pump_alerts[symbol] = {
+            "time": signal_time,
+            "chg_4h": float(getattr(metrics, "change_4h_pct", 0) or 0),
+        }
+
+    async def _emit_buy_from_alert(
+        self,
+        conn,
+        *,
+        symbol: str,
+        market: Market,
+        alert_type: str,
+        level: AlertLevel,
+        score: ScoreBreakdown,
+        price: float,
+        metrics,
+        signal_time: datetime,
+        alert_id: int | None,
+        interval: str,
+        quote_volume_24h: float | None = None,
+    ) -> None:
+        if market != Market.SPOT or alert_type not in ("PUMP_SPOT", "RESONANCE", "LISTING_LIVE"):
+            return
+        prior_chg, prior_hours = self._prior_alert_context(symbol, signal_time)
+        ts = TradeSignal(
+            symbol=symbol,
+            market="spot",
+            side="buy",
+            price=price,
+            alert_type=alert_type,
+            alert_level=level,
+            score=score,
+            signal_time=signal_time,
+            metrics=metrics,
+            quote_volume_24h=quote_volume_24h,
+            prior_alert_chg_4h=prior_chg,
+            prior_alert_hours_ago=prior_hours,
+        )
+        rec = self.paper.on_buy_signal(ts, conn)
+        self._record_pump_alert(symbol, signal_time, metrics)
+        if rec:
+            if alert_id:
+                self.db.link_alert_trade(conn, alert_id, rec.order_no)
+            logger.info(
+                "Paper BUY %s @ %s $%s [%s] (alert %s)",
+                symbol,
+                price,
+                rec.cost_usdt,
+                rec.order_no,
+                interval,
+            )
 
     def health(self) -> dict:
         return {
@@ -166,8 +261,8 @@ class LiveMonitor:
             self._stats["alerts"] += 1
             bal = self.paper.get_balance()
             notify_signal(signal, self.config, bal)
-            asyncio.create_task(
-                bus.publish({"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal})
+            self._push_dashboard_event(
+                {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
             )
             with self.db.session() as conn:
                 alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
@@ -203,10 +298,30 @@ class LiveMonitor:
         if chg_1m < th_1m and chg_5m < th_5m:
             return
 
-        await self._analyze_symbol(sym, mkt, float(ticker.get("c", 0)))
-
-    async def _analyze_symbol(self, symbol: str, market: Market, price: float) -> None:
         try:
+            qvol = float(ticker.get("q", 0) or 0)
+            if qvol > 0:
+                self._volume_cache[sym] = qvol
+        except (TypeError, ValueError):
+            pass
+
+        await self._analyze_symbol(sym, mkt, float(ticker.get("c", 0)), quote_volume_24h=self._volume_cache.get(sym))
+
+    async def _analyze_symbol(
+        self,
+        symbol: str,
+        market: Market,
+        price: float,
+        *,
+        quote_volume_24h: float | None = None,
+        change_24h_pct: float | None = None,
+        source: str = "ws",
+    ) -> None:
+        try:
+            liq_reason = self._liquidity_skip_reason(symbol, quote_volume_24h)
+            if liq_reason and market == Market.SPOT:
+                logger.debug("Skip analyze %s (%s): %s", symbol, source, liq_reason)
+                return
             interval = buy_alert_kline_interval(self.config)
             iv_min = interval_minutes_for(interval)
             raw = self.rest.get_klines(symbol, interval, market=market.value, limit=72)
@@ -215,7 +330,26 @@ class LiveMonitor:
                 return
             price = candles[-1].close
             metrics = compute_pump_metrics(candles, market, self.config.get("pump", {}), iv_min)
-            if not has_pump_trigger(metrics):
+            if quote_volume_24h is not None:
+                metrics.quote_volume_24h = quote_volume_24h
+            if change_24h_pct is not None:
+                metrics.change_24h_pct = change_24h_pct
+
+            if source == "gainer":
+                gainer_cfg = self.config.get("runtime", {}).get("gainer_scan", {})
+                min_chg = float(gainer_cfg.get("min_change_24h_pct", 5.0))
+                chg_24h = change_24h_pct if change_24h_pct is not None else metrics.change_24h_pct
+                if not apply_gainer_scan_trigger(
+                    metrics, change_24h_pct=chg_24h, min_change_24h_pct=min_chg
+                ):
+                    logger.debug(
+                        "Gainer scan skip %s: no pump trigger and 24h %.1f%% < %.1f%%",
+                        symbol,
+                        chg_24h,
+                        min_chg,
+                    )
+                    return
+            elif not has_pump_trigger(metrics):
                 return
             alert_type = "PUMP_SPOT" if market == Market.SPOT else "PUMP_USDT_M"
             score = self.scoring.score_buy(candles, metrics, market, alert_type=alert_type)
@@ -252,22 +386,23 @@ class LiveMonitor:
             bal = self.paper.get_balance()
             notify_signal(signal, self.config, bal)
             alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-            asyncio.create_task(bus.publish(alert_payload))
+            self._push_dashboard_event(alert_payload)
             with self.db.session() as conn:
                 alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-                if market == Market.SPOT and alert_type in ("PUMP_SPOT", "RESONANCE", "LISTING_LIVE"):
-                    ts = TradeSignal(
-                        symbol=symbol, market="spot", side="buy", price=price,
-                        alert_type=alert_type, alert_level=level, score=score, signal_time=signal_time,
-                    )
-                    rec = self.paper.on_buy_signal(ts, conn)
-                    if rec:
-                        if alert_id:
-                            self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                        logger.info(
-                            "Paper BUY %s @ %s $%s [%s] (alert %s)",
-                            symbol, price, rec.cost_usdt, rec.order_no, interval,
-                        )
+                await self._emit_buy_from_alert(
+                    conn,
+                    symbol=symbol,
+                    market=market,
+                    alert_type=alert_type,
+                    level=level,
+                    score=score,
+                    price=price,
+                    metrics=metrics,
+                    signal_time=signal_time,
+                    alert_id=alert_id,
+                    interval=interval,
+                    quote_volume_24h=quote_volume_24h,
+                )
 
         except Exception as exc:
             logger.debug("Analyze %s failed: %s", symbol, exc)
@@ -298,7 +433,7 @@ class LiveMonitor:
         bal = self.paper.get_balance()
         notify_signal(signal, self.config, bal)
         alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-        asyncio.create_task(bus.publish(alert_payload))
+        self._push_dashboard_event(alert_payload)
 
         ts = TradeSignal(
             symbol=sell.symbol,
@@ -325,8 +460,7 @@ class LiveMonitor:
                     rec.order_no,
                     sell.alert_type,
                 )
-                asyncio.create_task(
-                    bus.publish(
+                self._push_dashboard_event(
                         {
                             "type": "trade",
                             "data": {
@@ -339,7 +473,6 @@ class LiveMonitor:
                             },
                         }
                     )
-                )
 
     async def _run_position_patrol(self) -> None:
         positions = self.paper.get_open_positions()
@@ -389,14 +522,111 @@ class LiveMonitor:
                 logger.warning("Config watch error: %s", exc)
 
     async def _refresh_market_quotes_once(self) -> int:
-        tickers = await asyncio.to_thread(self.rest.get_spot_tickers_24hr)
+        tickers = await asyncio.to_thread(self.rest.get_spot_tickers_24hr, symbol_status="TRADING")
+        exclude = set(self._spot_volume_filter().get("exclude_symbols") or [])
+        if exclude:
+            tickers = [t for t in tickers if str(t.get("symbol", "")) not in exclude]
         caps = await asyncio.to_thread(refresh_market_cap_cache)
         now = datetime.now(timezone.utc)
-        rows = build_spot_snapshot_rows(tickers, self.windows, updated_at=now)
+        for t in tickers:
+            sym = str(t.get("symbol", ""))
+            if sym.endswith("USDT"):
+                try:
+                    self._volume_cache[sym] = float(t.get("quoteVolume") or 0)
+                except (TypeError, ValueError):
+                    pass
+        trading_symbols = {
+            str(t.get("symbol", ""))
+            for t in tickers
+            if str(t.get("symbol", "")).endswith("USDT")
+        }
+        rows = build_spot_snapshot_rows(
+            tickers,
+            self.windows,
+            updated_at=now,
+            trading_symbols=trading_symbols,
+        )
         attach_market_caps(rows, caps)
         with self.db.session() as conn:
             n = self.db.bulk_upsert_market_snapshots(conn, rows)
+            removed = self.db.delete_market_snapshots_not_in(conn, trading_symbols, market="spot")
+            if removed:
+                logger.info("Purged %d non-trading market snapshots", removed)
         return n
+
+    async def _run_gainer_scan_once(self) -> None:
+        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
+        if not cfg.get("enabled", True):
+            return
+        top_n = int(cfg.get("top_n", 20))
+        min_vol = float(cfg.get("min_quote_volume_24h", 5_000_000))
+        min_chg = float(cfg.get("min_change_24h_pct", 5.0))
+        cooldown_min = float(cfg.get("rescan_cooldown_minutes", 30))
+
+        try:
+            tickers = await asyncio.to_thread(self.rest.get_spot_tickers_24hr, symbol_status="TRADING")
+        except Exception as exc:
+            logger.warning("Gainer scan ticker fetch failed: %s", exc)
+            return
+
+        candidates: list[tuple[float, str, float]] = []
+        for t in tickers:
+            sym = str(t.get("symbol", ""))
+            if not sym.endswith("USDT"):
+                continue
+            try:
+                chg = float(t.get("priceChangePercent") or 0)
+                vol = float(t.get("quoteVolume") or 0)
+                price = float(t.get("lastPrice") or 0)
+            except (TypeError, ValueError):
+                continue
+            if price <= 0 or vol < min_vol or chg < min_chg:
+                continue
+            self._volume_cache[sym] = vol
+            candidates.append((chg, sym, vol))
+
+        candidates.sort(reverse=True)
+        now = datetime.now(timezone.utc)
+        scanned = 0
+        for chg, sym, vol in candidates[:top_n]:
+            last = self._gainer_scan_ts.get(sym)
+            if last and (now - last).total_seconds() < cooldown_min * 60:
+                continue
+            self._gainer_scan_ts[sym] = now
+            scanned += 1
+            logger.debug("Gainer scan: %s +%.1f%% vol=%.1fM", sym, chg, vol / 1e6)
+            await self._analyze_symbol(
+                sym,
+                Market.SPOT,
+                0.0,
+                quote_volume_24h=vol,
+                change_24h_pct=chg,
+                source="gainer",
+            )
+        if scanned:
+            logger.info("Gainer scan analyzed %d symbols (top %d by 24h change)", scanned, top_n)
+
+    async def gainer_scan_loop(self, stop: asyncio.Event) -> None:
+        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
+        if not cfg.get("enabled", True):
+            return
+        interval = float(cfg.get("interval_seconds", 900))
+        logger.info(
+            "24h gainer scan started (every %.0fs, top %s, min vol %.1fM)",
+            interval,
+            cfg.get("top_n", 20),
+            float(cfg.get("min_quote_volume_24h", 5_000_000)) / 1e6,
+        )
+        while not stop.is_set():
+            try:
+                await self._run_gainer_scan_once()
+            except Exception as exc:
+                logger.warning("Gainer scan error: %s", exc)
+            interval = float(self.config.get("runtime", {}).get("gainer_scan", {}).get("interval_seconds", 900))
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
 
     async def market_quotes_refresh_loop(self, stop: asyncio.Event) -> None:
         """全市场 Spot 行情定时落库（REST 24h + WS 滚动窗口短周期涨幅）。"""
@@ -493,6 +723,57 @@ class LiveMonitor:
             except Exception as exc:
                 logger.warning("Daily report generation failed: %s", exc)
 
+    async def stale_cleanup_loop(self, stop: asyncio.Event) -> None:
+        """北京时间 00:05 清理低效持仓槽位。"""
+        from datetime import timedelta
+
+        from core.stale_position import load_stale_cleanup_config
+        from core.timezone_util import SHANGHAI, now_shanghai
+
+        cfg = load_stale_cleanup_config(self.config)
+        if not cfg.enabled:
+            logger.info("Stale position cleanup disabled")
+            return
+
+        logger.info(
+            "Stale cleanup scheduler started (Asia/Shanghai %02d:%02d, open>=%d -> <=%d)",
+            cfg.shanghai_hour,
+            cfg.shanghai_minute,
+            cfg.trigger_min_open,
+            cfg.target_max_open,
+        )
+
+        while not stop.is_set():
+            now = now_shanghai()
+            next_local = now.replace(
+                hour=cfg.shanghai_hour,
+                minute=cfg.shanghai_minute,
+                second=0,
+                microsecond=0,
+            )
+            if now >= next_local:
+                next_local += timedelta(days=1)
+            wait_seconds = max((next_local - now).total_seconds(), 1.0)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=wait_seconds)
+                break
+            except asyncio.TimeoutError:
+                pass
+            cleanup_at = datetime.now(timezone.utc)
+            try:
+                with self.db.session() as conn:
+                    records = self.paper.run_stale_cleanup(
+                        conn, cleanup_at, self.rest, self.config
+                    )
+                if records:
+                    logger.info(
+                        "Stale cleanup closed %d position(s) at %s",
+                        len(records),
+                        cleanup_at.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M %Z"),
+                    )
+            except Exception as exc:
+                logger.warning("Stale cleanup failed: %s", exc)
+
     async def run(self) -> None:
         Path("logs").mkdir(exist_ok=True)
         with self.db.session() as conn:
@@ -508,16 +789,19 @@ class LiveMonitor:
 
         health_port = self.config.get("runtime", {}).get("health_port", 8080)
         dash_cfg = self.config.get("dashboard", {})
+        runtime = self.config.get("runtime", {})
+        api_mode = str(runtime.get("api_mode", "embedded"))
         api_port = dash_cfg.get("api_port", 8000)
+        internal_port = int(runtime.get("internal_api_port", 8081))
         api_host = dash_cfg.get("api_host", "0.0.0.0")
 
         set_monitor(self)
         app = create_app(self.config, config_manager=self.config_manager)
 
-        async def run_api() -> None:
+        async def run_api(port: int) -> None:
             import uvicorn
 
-            cfg = uvicorn.Config(app, host=api_host, port=api_port, log_level="info")
+            cfg = uvicorn.Config(app, host=api_host, port=port, log_level="info")
             server = uvicorn.Server(cfg)
             await server.serve()
 
@@ -526,18 +810,27 @@ class LiveMonitor:
                 await asyncio.sleep(60)
                 self._persist_runtime_state()
 
-        await asyncio.gather(
+        tasks = [
             ws.run(),
             self.poll_listings(),
             run_health_server(health_port, self.health, stop_event=stop),
-            run_api(),
             persist_loop(),
             self.position_patrol_loop(stop),
             self.config_watch_loop(stop),
             self.market_stats_loop(stop),
             self.market_quotes_refresh_loop(stop),
+            self.gainer_scan_loop(stop),
             self.daily_report_loop(stop),
-        )
+            self.stale_cleanup_loop(stop),
+        ]
+        if api_mode == "external":
+            logger.info("API mode external — internal write API on :%s", internal_port)
+            tasks.append(run_api(internal_port))
+        else:
+            logger.info("API mode embedded — dashboard API on :%s", api_port)
+            tasks.append(run_api(api_port))
+
+        await asyncio.gather(*tasks)
 
 
 def main() -> None:

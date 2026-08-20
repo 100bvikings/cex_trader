@@ -15,7 +15,7 @@ RUN mkdir -p data logs logs/debug data/backtest_reports
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 8080
+EXPOSE 8080 8081 8000
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["monitor"]
