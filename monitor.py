@@ -796,7 +796,13 @@ class LiveMonitor:
         api_host = dash_cfg.get("api_host", "0.0.0.0")
 
         set_monitor(self)
-        app = create_app(self.config, config_manager=self.config_manager)
+        # Monitor 进程始终持有写库与 paper 执行器；external 模式下 :8081 为写 API，不可 read_only
+        app = create_app(
+            self.config,
+            config_manager=self.config_manager,
+            read_only=False,
+            write_proxy_url=None,
+        )
 
         async def run_api(port: int) -> None:
             import uvicorn

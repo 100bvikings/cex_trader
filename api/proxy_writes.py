@@ -40,8 +40,15 @@ async def proxy_write_request(request: Request, write_proxy_url: str) -> Respons
     if content_type:
         headers["Content-Type"] = content_type
     body = await request.body()
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.request(request.method, url, content=body, headers=headers)
+    timeout = httpx.Timeout(120.0, connect=10.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request(request.method, url, content=body, headers=headers)
+    except httpx.TimeoutException:
+        return JSONResponse(
+            status_code=504,
+            content={"detail": "Write proxy timed out waiting for monitor"},
+        )
     try:
         data: Any = resp.json()
     except Exception:
