@@ -52,6 +52,7 @@ services:
       context: ./web
       args:
         NEXT_PUBLIC_WS_PORT: ${API_PORT:-8000}
+    image: binance-pump-web:latest
     container_name: binance-pump-dashboard
     restart: unless-stopped
     environment:

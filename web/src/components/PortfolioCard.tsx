@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { fmtPct, fmtUsd, displaySymbol } from "@/lib/format";
 
 export type Holding = {
@@ -125,7 +126,16 @@ export default function PortfolioCard({
         {holdings.map((h) => (
           <div key={h.symbol}>
             <div className="mb-1 flex items-center justify-between text-sm">
-              <span className="font-mono font-medium">{displaySymbol(h.symbol)}</span>
+              {h.symbol === "USDT" ? (
+                <span className="font-mono font-medium">{displaySymbol(h.symbol)}</span>
+              ) : (
+                <Link
+                  href={`/symbol/${h.symbol}`}
+                  className="font-mono font-medium text-bn-text transition hover:text-bn-yellow"
+                >
+                  {displaySymbol(h.symbol)}
+                </Link>
+              )}
               <span className="font-mono">{fmtUsd(h.value_usdt)}</span>
             </div>
             <div className="flex items-center gap-2">

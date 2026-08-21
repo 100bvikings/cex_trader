@@ -1,0 +1,64 @@
+# AWS / VPS 生产部署：只拉 Docker Hub 镜像，不在主机上 build。
+# 用法见 deploy.md「Docker Hub + AWS」。
+#
+# 必填环境变量（可写在 .env）：
+#   DOCKERHUB_USER=你的 Docker Hub 用户名
+#   IMAGE_TAG=latest   # 可选，默认 latest
+
+services:
+  monitor:
+    image: ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG:-latest}
+    container_name: binance-pump-monitor
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-true}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      MONITOR_ARGS: ${MONITOR_ARGS:-}
+    volumes:
+      - ./config.yaml:/app/config.yaml
+      - ./data:/app/data
+      - ./logs:/app/logs
+    ports:
+      - "${HEALTH_PORT:-8080}:8080"
+    expose:
+      - "8081"
+    command: ["monitor"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  api:
+    image: ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG:-latest}
+    container_name: binance-pump-api
+    restart: unless-stopped
+    volumes:
+      - ./config.yaml:/app/config.yaml
+      - ./data:/app/data
+    ports:
+      - "${API_PORT:-8000}:8000"
+    command: ["api"]
+    depends_on:
+      - monitor
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  web:
+    image: ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG:-latest}
+    container_name: binance-pump-dashboard
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      - api

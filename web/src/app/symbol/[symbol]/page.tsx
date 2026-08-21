@@ -6,7 +6,7 @@ import SymbolChart, { ChartPayload } from "@/components/SymbolChart";
 import AlertCard, { AlertItem } from "@/components/AlertCard";
 import { apiFetch } from "@/lib/api";
 import { fetchChartProgressive, getCachedChart, prefetchChart } from "@/lib/chartCache";
-import { displaySymbol, fmtTime, tradingPair } from "@/lib/format";
+import { displaySymbol, fmtPct, fmtPrice, fmtTime, tradingPair } from "@/lib/format";
 import Link from "next/link";
 
 const CHART_INTERVALS = ["1m", "5m", "15m", "1h", "4h"] as const;
@@ -16,6 +16,15 @@ type SymbolDetail = {
   snapshot: Record<string, unknown> | null;
   alerts: AlertItem[];
   trades: Record<string, unknown>[];
+};
+
+type SymbolTicker = {
+  symbol: string;
+  price: number;
+  change_24h_pct: number;
+  high_24h: number;
+  low_24h: number;
+  quote_volume_24h: number;
 };
 
 function ChartSkeleton() {
@@ -53,6 +62,7 @@ export default function SymbolPage() {
   const params = useParams();
   const symbol = tradingPair(String(params.symbol || ""));
   const [detail, setDetail] = useState<SymbolDetail | null>(null);
+  const [ticker, setTicker] = useState<SymbolTicker | null>(null);
   const [chart, setChart] = useState<ChartPayload | null>(null);
   const [chartLoading, setChartLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(true);
@@ -67,6 +77,24 @@ export default function SymbolPage() {
     apiFetch<SymbolDetail>(`/api/symbols/${symbol}`)
       .then(setDetail)
       .finally(() => setDetailLoading(false));
+  }, [symbol]);
+
+  useEffect(() => {
+    if (!symbol) return;
+    let cancelled = false;
+    const loadTicker = () => {
+      apiFetch<SymbolTicker>(`/api/symbols/${symbol}/ticker`)
+        .then((data) => {
+          if (!cancelled) setTicker(data);
+        })
+        .catch(() => {});
+    };
+    loadTicker();
+    const timer = setInterval(loadTicker, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [symbol]);
 
   const loadChart = useCallback(
@@ -127,13 +155,37 @@ export default function SymbolPage() {
 
   const showSkeleton = chartLoading && !chart;
 
+  const snapshotPrice =
+    ticker?.price ??
+    (detail?.snapshot?.price != null ? Number(detail.snapshot.price) : null);
+  const change24h =
+    ticker?.change_24h_pct ??
+    (detail?.snapshot?.change_24h_pct != null ? Number(detail.snapshot.change_24h_pct) : null);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-mono text-2xl font-bold text-bn-yellow">{displaySymbol(symbol)}</h1>
-          <p className="text-sm text-bn-muted">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <h1 className="font-mono text-2xl font-bold text-bn-yellow">{displaySymbol(symbol)}</h1>
+            {snapshotPrice != null && (
+              <span className="font-mono text-2xl font-semibold text-bn-text">
+                ${fmtPrice(snapshotPrice)}
+              </span>
+            )}
+            {change24h != null && (
+              <span
+                className={`font-mono text-sm font-medium ${
+                  change24h >= 0 ? "text-bn-green" : "text-bn-red"
+                }`}
+              >
+                {fmtPct(change24h)} <span className="text-bn-muted">24h</span>
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-bn-muted">
             EMA / RSI / MACD / 成交量 / 形态 / 告警·买卖标记 · 动量固定 5m
+            {ticker ? " · 价格每 5s 刷新" : ""}
           </p>
         </div>
         <div className="flex gap-2">

@@ -535,6 +535,27 @@ def create_app(
             for k in raw
         ]
 
+    @app.get("/api/symbols/{symbol}/ticker")
+    async def symbol_ticker(symbol: str):
+        assert _rest
+        sym = symbol.upper()
+
+        def _fetch() -> dict[str, Any]:
+            t = _rest.get_spot_ticker_24hr(sym)
+            return {
+                "symbol": sym,
+                "price": float(t["lastPrice"]),
+                "change_24h_pct": float(t["priceChangePercent"]),
+                "high_24h": float(t["highPrice"]),
+                "low_24h": float(t["lowPrice"]),
+                "quote_volume_24h": float(t["quoteVolume"]),
+            }
+
+        try:
+            return await asyncio.to_thread(_fetch)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Ticker fetch failed: {exc}") from exc
+
     @app.get("/api/symbols/{symbol}")
     async def symbol_detail(symbol: str):
         assert _db

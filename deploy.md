@@ -1,8 +1,11 @@
 # 部署指南
 
-Docker Compose 三服务架构：`monitor`（写库 + 策略）→ `api`（只读 REST/WS）→ `web`（Next.js Dashboard）。
+Docker Compose 三服务：`monitor`（写库 + 策略）→ `api`（只读 REST/WS）→ `web`（Next.js Dashboard）。
 
-详细设计见 [design.md](design.md) §20；实施进度见 [plan.md](plan.md)。
+- 本地开发 / 本机构建：根目录 `docker-compose.yml`
+- 推 Docker Hub 后在 AWS 只拉镜像跑：`docker-compose.prod.yml`
+
+详细设计见 [design.md](design.md) §20。
 
 ---
 
@@ -10,7 +13,7 @@ Docker Compose 三服务架构：`monitor`（写库 + 策略）→ `api`（只�
 
 ```
 Browser
-  └─ web:3000（Next.js，SSR + 静态）
+  └─ web:3000（Next.js，SSR + 静态；浏览器 API 走同源代理）
        └─ api:8000（只读 SQLite，REST + WebSocket）
             ├─ 读：直接查 data/trades.db
             └─ 写：proxy → monitor:8081/internal/...
@@ -19,15 +22,17 @@ monitor:8081 — internal write API（Compose 内网，不映射宿主机）
 Event forward: monitor → POST api:8000/internal/events → WS 客户端
 ```
 
-| 服务 | 容器名 | 对外端口 | 职责 |
-|------|--------|----------|------|
-| `monitor` | binance-pump-monitor | 8080 | WebSocket ticker、策略、SQLite 写入、健康检查 |
-| `api` | binance-pump-api | 8000 | Dashboard REST/WS（只读），写请求转发 monitor |
-| `web` | binance-pump-dashboard | 3000 | Next.js 前端，服务端请求走 `API_INTERNAL_URL` |
+| 服务 | 镜像 | 容器名 | 对外端口 | 职责 |
+|------|------|--------|----------|------|
+| `monitor` | `binance-pump-monitor` | binance-pump-monitor | 8080 | WebSocket ticker、策略、SQLite 写入、健康检查 |
+| `api` | 同上（不同 command） | binance-pump-api | 8000 | Dashboard REST/WS（只读），写请求转发 monitor |
+| `web` | `binance-pump-web` | binance-pump-dashboard | 3000 | Next.js 前端，服务端请求走 `API_INTERNAL_URL` |
+
+两个镜像即可跑完全部服务：Python 镜像同时充当 monitor / api。
 
 ---
 
-## 首次部署
+## 一、本地首次部署（本机构建）
 
 ```bash
 cd /path/to/money
@@ -36,31 +41,26 @@ cd /path/to/money
 cp .env.example .env
 # 编辑 .env：TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID 等
 
-# 2. 主配置（必须，仓库不跟踪 config.yaml）
-# 从已有环境复制或按 design.md 创建 config.yaml
-# 编辑 config.yaml：
+# 2. 主配置（必须，仓库默认不跟踪敏感改动）
+# 从已有环境复制或按 design.md 准备 config.yaml
+# 编辑：
 #   dashboard.auth.username / password
 #   runtime.api_mode: external
-#   runtime.internal_api_secret（生产环境务必修改）
+#   runtime.internal_api_secret（生产务必修改）
 
 # 3. 构建并启动
 docker compose up -d --build
 
 # 4. 健康检查
-curl http://localhost:8080/health          # monitor
-curl http://localhost:8000/api/health        # api（应返回 mode: api-readonly）
-curl -I http://localhost:3000                # web（307 → 登录页正常）
+curl http://localhost:8080/health            # monitor
+curl http://localhost:8000/api/health          # api（应返回 mode: api-readonly）
+curl -I http://localhost:3000                  # web（307 → 登录页正常）
 
-# 5. 浏览器登录
+# 5. 浏览器
 open http://localhost:3000
-# 登录后 middleware 会设置 dashboard_auth cookie（SSR 需要）
 ```
 
----
-
-## config.yaml 关键项（external 模式）
-
-Docker 部署时使用 `runtime.api_mode: external`（默认推荐）：
+### config.yaml 关键项（external 模式）
 
 ```yaml
 runtime:
@@ -81,25 +81,323 @@ dashboard:
 
 ---
 
-## 日常运维
+## 二、打包镜像并上传 Docker Hub
+
+目标：在开发机 build → 打标签 → push 到 Docker Hub；AWS 上只 `pull`，不装源码、不 build。
+
+### 2.1 准备 Docker Hub
+
+1. 注册 / 登录 [https://hub.docker.com](https://hub.docker.com)
+2. 记下用户名，下文用 `YOUR_DOCKERHUB_USER` 代替（例如 `viking`）
+3. （可选）在 Hub 上创建两个仓库，也可首次 `push` 时自动创建：
+   - `YOUR_DOCKERHUB_USER/binance-pump-monitor`
+   - `YOUR_DOCKERHUB_USER/binance-pump-web`
+4. 若仓库设为 **Private**，AWS 主机上也要 `docker login`
+
+### 2.2 本机登录
+
+```bash
+docker login
+# Username: YOUR_DOCKERHUB_USER
+# Password: 使用 Access Token（推荐：Hub → Account Settings → Personal access tokens）
+```
+
+### 2.3 构建两个镜像
+
+在项目根目录执行：
+
+```bash
+export DOCKERHUB_USER=YOUR_DOCKERHUB_USER
+export IMAGE_TAG=latest   # 或用日期/git sha，例如 2026-08-22 或 $(git rev-parse --short HEAD)
+
+# Python：monitor + api 共用
+docker build -t ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} .
+docker tag ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} \
+  ${DOCKERHUB_USER}/binance-pump-monitor:latest
+
+# Next.js Dashboard（WS 端口 bake 进前端；公网默认 8000）
+docker build \
+  --build-arg NEXT_PUBLIC_WS_PORT=8000 \
+  -t ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG} \
+  ./web
+docker tag ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG} \
+  ${DOCKERHUB_USER}/binance-pump-web:latest
+```
+
+也可用 Compose 先本地构建再改 tag：
+
+```bash
+docker compose build
+docker tag binance-pump-monitor:latest ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG}
+docker tag binance-pump-web:latest     ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG}
+```
+
+### 2.4 推送到 Docker Hub
+
+```bash
+docker push ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG}
+docker push ${DOCKERHUB_USER}/binance-pump-monitor:latest
+docker push ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG}
+docker push ${DOCKERHUB_USER}/binance-pump-web:latest
+```
+
+验证：打开 `https://hub.docker.com/r/YOUR_DOCKERHUB_USER/binance-pump-monitor` 应能看到 tags。
+
+### 2.5 版本建议
+
+| 做法 | 说明 |
+|------|------|
+| 同时推 `latest` + 带日期/sha 的 tag | AWS 可钉死版本，回滚方便 |
+| 私有仓库 | 镜像含策略逻辑时更安全；主机需 `docker login` |
+| 勿把 `.env` / `config.yaml` 打进镜像 | 已由 `.dockerignore` 排除 `.env`；`config.yaml` 运行时挂载 |
+
+---
+
+## 三、在 AWS 主机上运行
+
+以下以 **EC2（Ubuntu 22.04 / 24.04）** 为例；Amazon Linux 2023 命令略有不同，见节末。
+
+### 3.1 创建 EC2
+
+1. AWS Console → EC2 → Launch instance
+2. 建议配置：
+   - **AMI**：Ubuntu Server 22.04/24.04 LTS
+   - **实例类型**：`t3.small` 起（内存建议 ≥ 2GB；监控 + Next 偏吃内存）
+   - **存储**：≥ 20GB gp3
+   - **密钥对**：创建并下载 `.pem`，本地 `chmod 400 your-key.pem`
+3. **安全组入站规则**（先能跑通，再按需收紧）：
+
+| 类型 | 端口 | 来源 | 用途 |
+|------|------|------|------|
+| SSH | 22 | 你的公网 IP /32 | 登录 |
+| Custom TCP | 3000 | 0.0.0.0/0 或仅你的 IP | Dashboard |
+| Custom TCP | 8000 | 0.0.0.0/0 或仅你的 IP | API / WebSocket |
+| Custom TCP | 8080 | 仅你的 IP（可选） | monitor 健康检查 |
+
+出站保持默认放行（访问 Binance、Telegram、Docker Hub）。
+
+4. 启动后记下 **公网 IP**（或绑定 Elastic IP，避免重启变 IP）。
+
+### 3.2 SSH 登录并安装 Docker
+
+```bash
+ssh -i /path/to/your-key.pem ubuntu@YOUR_EC2_PUBLIC_IP
+```
+
+Ubuntu：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
+  https://download.docker.com/linux/ubuntu \
+  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+sudo usermod -aG docker ubuntu
+# 重新登录 SSH 使 docker 组生效
+exit
+```
+
+重新登录后确认：
+
+```bash
+ssh -i /path/to/your-key.pem ubuntu@YOUR_EC2_PUBLIC_IP
+docker version
+docker compose version
+```
+
+Amazon Linux 2023 可改用：
+
+```bash
+sudo dnf install -y docker
+sudo systemctl enable --now docker
+sudo usermod -aG docker ec2-user
+# 安装 compose 插件：https://docs.docker.com/compose/install/linux/
+```
+
+### 3.3 在主机上准备运行目录（无需完整源码）
+
+镜像已在 Hub 时，主机只需配置与数据目录：
+
+```bash
+mkdir -p ~/money/{data,logs,data/backtest_reports}
+cd ~/money
+```
+
+用 `scp` 从开发机拷必要文件：
+
+```bash
+# 在开发机执行
+scp -i /path/to/your-key.pem \
+  docker-compose.prod.yml \
+  .env.example \
+  config.yaml \
+  ubuntu@YOUR_EC2_PUBLIC_IP:~/money/
+```
+
+或在 EC2 上 `git clone` 整个仓库后只用 `docker-compose.prod.yml`（同样不需要本机构建）。
+
+### 3.4 配置密钥与环境
+
+```bash
+cd ~/money
+cp .env.example .env
+nano .env
+```
+
+`.env` 至少设置：
+
+```bash
+DOCKERHUB_USER=YOUR_DOCKERHUB_USER
+IMAGE_TAG=latest
+
+TELEGRAM_ENABLED=true
+TELEGRAM_BOT_TOKEN=你的_bot_token
+TELEGRAM_CHAT_ID=你的_chat_id
+
+# 可选：妖币模式
+# MONITOR_ARGS=--aggressive
+
+HEALTH_PORT=8080
+API_PORT=8000
+WEB_PORT=3000
+```
+
+说明：浏览器请求走 Dashboard 同源代理；WebSocket 使用 **同 hostname + `API_PORT`（默认 8000）**。安全组需放行 3000 与 8000。若改了 `API_PORT`，需用对应 `NEXT_PUBLIC_WS_PORT` **重新 build 并推送** web 镜像。
+
+编辑 `config.yaml`（务必改密）：
+
+```bash
+nano config.yaml
+```
+
+确认：
+
+```yaml
+runtime:
+  api_mode: external
+  monitor_internal_url: http://monitor:8081
+  event_forward_url: http://api:8000/internal/events
+  internal_api_secret: 换成足够长的随机串
+
+dashboard:
+  auth:
+    enabled: true
+    username: admin
+    password: 换成强密码
+```
+
+生成随机 secret 示例：
+
+```bash
+openssl rand -hex 32
+```
+
+### 3.5 登录 Hub（私有镜像必做；公有可跳过）
+
+```bash
+docker login
+```
+
+### 3.6 拉取并启动
+
+```bash
+cd ~/money
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml ps
+```
+
+### 3.7 验证
+
+在 EC2 上：
+
+```bash
+curl -s http://127.0.0.1:8080/health
+curl -s http://127.0.0.1:8000/api/health
+curl -sI http://127.0.0.1:3000
+```
+
+在本地浏览器打开：
+
+```text
+http://YOUR_EC2_PUBLIC_IP:3000
+```
+
+用 `config.yaml` 里的 Dashboard 账号登录。
+
+### 3.8 更新镜像（发新版本后）
+
+开发机重新 build + push 后，在 AWS：
+
+```bash
+cd ~/money
+# 若钉死了 IMAGE_TAG，先改 .env 里的 IMAGE_TAG
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+```
+
+只改 `config.yaml` / `.env`（非镜像内变量）时：
+
+```bash
+docker compose -f docker-compose.prod.yml restart monitor api
+# .env 中 MONITOR_ARGS 等变更后建议：
+docker compose -f docker-compose.prod.yml up -d
+```
+
+### 3.9 日志与数据
+
+```bash
+docker compose -f docker-compose.prod.yml logs -f monitor
+docker compose -f docker-compose.prod.yml logs -f api
+docker compose -f docker-compose.prod.yml logs -f web
+```
+
+| 宿主机路径 | 内容 |
+|------------|------|
+| `~/money/data/trades.db` | 告警、交易、持仓 |
+| `~/money/logs/` | 运行日志 |
+| `~/money/config.yaml` | 策略与 Dashboard 配置 |
+
+备份重点：`data/` + `config.yaml`（不要提交含密钥的文件到公开仓库）。
+
+---
+
+## 四、生产 checklist
+
+- [ ] Docker Hub 两个镜像已 push，且 tag 明确
+- [ ] EC2 安全组仅对必要 IP 开放 22；3000/8000 按暴露策略收紧
+- [ ] `dashboard.auth.password` 已改强密码
+- [ ] `runtime.internal_api_secret` 已改随机串
+- [ ] `.env` / `config.yaml` 仅存在于主机，未提交 git
+- [ ] 已验证 `/health`、`/api/health`、Dashboard 登录
+- [ ] Telegram `test-telegram`（可选）：
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm monitor test-telegram
+```
+
+---
+
+## 五、日常运维（本地 compose）
 
 ### 构建与重启
 
 ```bash
-# 全量重建并启动（代码变更后）
 docker compose up -d --build
-
-# 仅重建某个服务
 docker compose up -d --build api
 docker compose up -d --build web
 docker compose up -d --build monitor
-
-# 重启（无镜像变更）
 docker compose restart monitor
 docker compose restart api
-docker compose restart
-
-# 停止
 docker compose down
 ```
 
@@ -108,10 +406,9 @@ docker compose down
 | 改 Python / monitor 逻辑 | `docker compose up -d --build monitor api` |
 | 改 `config.yaml` | `docker compose restart monitor api` |
 | 改 `.env` 中 `MONITOR_ARGS` | `docker compose up -d --build monitor` |
-| 改 `NEXT_PUBLIC_*` | `docker compose up -d --build web` |
-| 改 web 前端 | `docker compose up -d --build web` |
+| 改 web / `NEXT_PUBLIC_WS_PORT` | `docker compose up -d --build web` |
 
-### 日志与状态
+### 日志
 
 ```bash
 docker compose ps
@@ -121,7 +418,7 @@ docker compose logs -f web
 tail -f logs/monitor.log
 ```
 
-### 一次性任务（回测 / 分析 / Telegram）
+### 一次性任务
 
 ```bash
 docker compose run --rm monitor test-telegram
@@ -131,28 +428,7 @@ docker compose run --rm monitor analysis summary --mode paper
 
 ---
 
-## VPS 公网部署
-
-1. 防火墙放行：`3000`（Dashboard）、`8000`（API/WS，浏览器直连时）、`8080`（可选，仅运维健康检查）。
-2. `.env` 中设置浏览器可达地址：
-
-```bash
-NEXT_PUBLIC_API_URL=http://YOUR_VPS_IP:8000
-NEXT_PUBLIC_WS_URL=ws://YOUR_VPS_IP:8000
-```
-
-3. 重建 web：`docker compose up -d --build web`
-4. 生产 checklist：
-   - [ ] `dashboard.auth.password` 已改强密码
-   - [ ] `runtime.internal_api_secret` 已改随机串
-   - [ ] `.env` 未提交到 git
-   - [ ] `config.yaml` 未提交到 git
-
----
-
-## 数据持久化
-
-以下目录通过 volume 挂载，容器重建不丢数据：
+## 六、数据持久化
 
 | 路径 | 内容 |
 |------|------|
@@ -161,20 +437,33 @@ NEXT_PUBLIC_WS_URL=ws://YOUR_VPS_IP:8000
 | `logs/` | 运行日志 |
 | `config.yaml` | 策略与 Dashboard 配置 |
 
+容器重建不丢上述挂载内容。
+
 ---
 
-## 故障排查
+## 七、故障排查
 
 | 现象 | 可能原因 | 处理 |
 |------|----------|------|
 | Dashboard 空白 / 401 | 未登录或 cookie 过期 | 重新登录 `:3000` |
-| API 写操作失败 | monitor internal 未就绪 | `docker compose logs monitor`，确认 `:8081` 已启动 |
-| WS 无推送 | event forward 失败 | 检查 `event_forward_url`、`internal_api_secret` 两端一致 |
-| `api` unhealthy | DB 只读或路径错误 | 确认 `data/` 挂载、`monitor` 先启动 |
-| 改 config 不生效 | 仅 restart web | 需 `restart monitor api` |
+| API 写操作失败 | monitor internal 未就绪 | `logs monitor`，确认 `:8081` |
+| WS 无推送 | 安全组未放行 8000，或 event forward 失败 | 查 SG、`event_forward_url`、两端 `internal_api_secret` |
+| `api` unhealthy | DB 路径或挂载错误 | 确认 `data/` 挂载、`monitor` 先启动 |
+| `pull` 失败 | 未 login / 仓库名错误 | `docker login`；核对 `DOCKERHUB_USER` |
+| 改 config 不生效 | 只 restart 了 web | 需 `restart monitor api` |
+| 内存不足 OOM | 实例过小 | 升到 ≥2GB，或 `docker stats` 排查 |
+
+---
+
+## 八、可选加固（建议后续做）
+
+1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`，WS 反代 `/ws` → `8000`。
+2. **不要把 8080 暴露公网**：仅本机或 VPN 健康检查。
+3. **EC2 IAM / 密钥**：SSH 限制来源 IP；定期轮换 Telegram token 与 Dashboard 密码。
+4. **CloudWatch / 磁盘告警**：关注 `data/` 增长与实例磁盘。
 
 ---
 
 ## systemd（非 Docker）
 
-参考 `deploy/monitor.service`。Docker 部署以根目录 `docker-compose.yml` 为准，不再使用 `deploy/docker-compose.yml`。
+参考 `deploy/monitor.service`。Docker 部署以根目录 `docker-compose.yml` / `docker-compose.prod.yml` 为准，不再使用已移除的 `deploy/docker-compose.yml`。
