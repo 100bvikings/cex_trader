@@ -340,6 +340,16 @@ docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
 ```
 
+**已在主机 build 镜像时**（不经过 Hub pull），`git pull` 后可直接：
+
+```bash
+cd ~/money
+git pull
+./deploy/aws-redeploy.sh
+```
+
+脚本会：读取 `.env` 的 `IMAGE_TAG`（如 `0.2`）→ 自动 bump 为 `0.3` → build monitor/web → push 到 `100bviking/*` → 更新 `.env` → `compose up -d`。需事先 `docker login`。
+
 ### 3.7 验证
 
 在 EC2 上：
