@@ -14,7 +14,7 @@ from core.stale_position import (
     position_hold_hours,
     select_stale_closures,
 )
-from trading.buy_guards import passes_buy_guards
+from trading.buy_guards import _score_in_excluded_ranges, passes_buy_guards
 from trading.models import TradeRecord, TradeSignal
 from trading.fees import buy_fill, realized_pnl, sell_fill
 from trading.order_no import make_order_no
@@ -280,6 +280,9 @@ class PaperTradingExecutor:
         min_score = self.buy_triggers.get("min_score")
         if min_score is not None and signal.score.total < float(min_score):
             return f"score {signal.score.total:.1f} < {min_score}"
+        excluded, reason = _score_in_excluded_ranges(signal.score.total, self.buy_triggers)
+        if excluded:
+            return reason
         metrics = signal.metrics
         if metrics is not None and signal.alert_type != "LISTING_LIVE":
             min_vol = self.buy_triggers.get("min_quote_volume_24h")

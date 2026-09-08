@@ -5,12 +5,26 @@ from __future__ import annotations
 from core.models import PumpMetrics, ScoreBreakdown
 
 
+def _score_in_excluded_ranges(total: float, buy_triggers: dict) -> tuple[bool, str]:
+    for raw in buy_triggers.get("exclude_score_ranges") or []:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            continue
+        lo, hi = float(raw[0]), float(raw[1])
+        if lo <= total < hi:
+            return True, f"score {total:.1f} in excluded range [{lo}, {hi})"
+    return False, ""
+
+
 def passes_buy_guards(
     metrics: PumpMetrics,
     score: ScoreBreakdown,
     buy_triggers: dict,
 ) -> tuple[bool, str]:
     """返回 (是否允许买入, 拒绝原因)。"""
+    excluded, reason = _score_in_excluded_ranges(score.total, buy_triggers)
+    if excluded:
+        return False, reason
+
     max_rsi = buy_triggers.get("max_rsi")
     if max_rsi is not None:
         rsi_val = score.details.get("rsi")

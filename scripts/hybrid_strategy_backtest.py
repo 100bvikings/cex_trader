@@ -21,7 +21,7 @@ from scripts.alert_day_replay import (
     ReplayResult,
     print_result,
 )
-from trading.buy_guards import passes_buy_guards
+from trading.buy_guards import _score_in_excluded_ranges, passes_buy_guards
 from trading.fees import buy_fill, realized_pnl, sell_fill
 
 
@@ -197,6 +197,9 @@ class HybridStrategyReplayer(AlertDayReplayer):
         min_score = self.buy_triggers.get("min_score")
         if min_score is not None and alert.score < float(min_score):
             return f"score {alert.score:.1f} < {min_score}"
+        excluded, reason = _score_in_excluded_ranges(alert.score, self.buy_triggers)
+        if excluded:
+            return reason
 
         metrics = self._metrics_at(symbol, now, range_start)
         score_bd = self._score_breakdown(alert, range_start)
