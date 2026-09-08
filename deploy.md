@@ -41,10 +41,10 @@ cd /path/to/money
 cp .env.example .env
 # 编辑 .env：TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID 等
 
-# 2. 主配置（必须，仓库默认不跟踪敏感改动）
-# 从已有环境复制或按 design.md 准备 config.yaml
-# 编辑：
-#   dashboard.auth.username / password
+# 2. 主配置（必须）
+cp config.example.yaml config.yaml
+# 编辑 config.yaml：
+#   dashboard.auth.username / password（勿用模板默认密码）
 #   runtime.api_mode: external
 #   runtime.internal_api_secret（生产务必修改）
 
@@ -102,37 +102,60 @@ docker login
 # Password: 使用 Access Token（推荐：Hub → Account Settings → Personal access tokens）
 ```
 
-### 2.3 构建两个镜像
+### 2.3 构建两个镜像（必须打成 linux/amd64）
 
-在项目根目录执行：
+Lightsail / 多数 AWS Linux 主机是 **amd64**。若在 Apple Silicon（M1/M2/M3）上默认 build，会得到 **arm64**，pull 后启动会报：
+
+`The requested image's platform (linux/arm64) does not match the detected host platform (linux/amd64...)`
+
+Dockerfile 不要写死 `FROM --platform=linux/amd64`（会触发 `FromPlatformFlagConstDisallowed`）。平台在 **build 命令**里指定：
 
 ```bash
 export DOCKERHUB_USER=YOUR_DOCKERHUB_USER
-export IMAGE_TAG=latest   # 或用日期/git sha，例如 2026-08-22 或 $(git rev-parse --short HEAD)
+export IMAGE_TAG=latest   # 或日期 / git sha
 
-# Python：monitor + api 共用
-docker build -t ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} .
-docker tag ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} \
-  ${DOCKERHUB_USER}/binance-pump-monitor:latest
+# 一次性：启用 buildx（Docker Desktop 一般已自带）
+docker buildx create --name multi --use 2>/dev/null || docker buildx use multi
 
-# Next.js Dashboard（WS 端口 bake 进前端；公网默认 8000）
-docker build \
+# Python：monitor + api 共用 → 直接推到 Hub（推荐）
+docker buildx build --platform linux/amd64 \
+  -t ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} \
+  -t ${DOCKERHUB_USER}/binance-pump-monitor:latest \
+  --push .
+
+# Next.js Dashboard
+docker buildx build --platform linux/amd64 \
   --build-arg NEXT_PUBLIC_WS_PORT=8000 \
   -t ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG} \
-  ./web
-docker tag ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG} \
-  ${DOCKERHUB_USER}/binance-pump-web:latest
+  -t ${DOCKERHUB_USER}/binance-pump-web:latest \
+  --push ./web
 ```
 
-也可用 Compose 先本地构建再改 tag：
+若不用 `--push`、只在本机落盘再 push：
 
 ```bash
-docker compose build
-docker tag binance-pump-monitor:latest ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG}
-docker tag binance-pump-web:latest     ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG}
+docker buildx build --platform linux/amd64 --load \
+  -t ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG} .
+docker buildx build --platform linux/amd64 --load \
+  --build-arg NEXT_PUBLIC_WS_PORT=8000 \
+  -t ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG} ./web
+
+docker push ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG}
+docker push ${DOCKERHUB_USER}/binance-pump-web:${IMAGE_TAG}
+# 需要 latest 时再 tag + push
+```
+
+本机构建后确认架构（应为 `amd64`）：
+
+```bash
+docker image inspect ${DOCKERHUB_USER}/binance-pump-monitor:latest \
+  --format '{{.Os}}/{{.Architecture}}'
+# 期望输出：linux/amd64
 ```
 
 ### 2.4 推送到 Docker Hub
+
+若上一步已用 `buildx ... --push`，可跳过。否则：
 
 ```bash
 docker push ${DOCKERHUB_USER}/binance-pump-monitor:${IMAGE_TAG}
@@ -149,13 +172,14 @@ docker push ${DOCKERHUB_USER}/binance-pump-web:latest
 |------|------|
 | 同时推 `latest` + 带日期/sha 的 tag | AWS 可钉死版本，回滚方便 |
 | 私有仓库 | 镜像含策略逻辑时更安全；主机需 `docker login` |
-| 勿把 `.env` / `config.yaml` 打进镜像 | 已由 `.dockerignore` 排除 `.env`；`config.yaml` 运行时挂载 |
+| 勿把 `.env` / `config.yaml` 打进镜像 | 已由 `.dockerignore` 排除 `.env`；`config.yaml` 运行时挂载；策略模板见 `config.example.yaml` |
+| 始终 `--platform linux/amd64` | 与 Lightsail x86 一致；Mac ARM 上会走模拟构建，稍慢属正常 |
 
 ---
 
-## 三、在 AWS 主机上运行
+## 三、在 AWS / Lightsail 主机上运行
 
-以下以 **EC2（Ubuntu 22.04 / 24.04）** 为例；Amazon Linux 2023 命令略有不同，见节末。
+以下以 **Lightsail 或 EC2（Ubuntu 22.04 / 24.04，amd64）** 为例。
 
 ### 3.1 创建 EC2
 
@@ -435,7 +459,8 @@ docker compose run --rm monitor analysis summary --mode paper
 | `data/trades.db` | 告警、交易、持仓、余额 |
 | `data/backtest_reports/` | 回测报告 |
 | `logs/` | 运行日志 |
-| `config.yaml` | 策略与 Dashboard 配置 |
+| `config.example.yaml` | 策略配置模板（可提交 git；复制为 `config.yaml` 后改密） |
+| `config.yaml` | 策略与 Dashboard 配置（本地/服务器，不提交 git） |
 
 容器重建不丢上述挂载内容。
 
@@ -450,6 +475,7 @@ docker compose run --rm monitor analysis summary --mode paper
 | WS 无推送 | 安全组未放行 8000，或 event forward 失败 | 查 SG、`event_forward_url`、两端 `internal_api_secret` |
 | `api` unhealthy | DB 路径或挂载错误 | 确认 `data/` 挂载、`monitor` 先启动 |
 | `pull` 失败 | 未 login / 仓库名错误 | `docker login`；核对 `DOCKERHUB_USER` |
+| platform mismatch（arm64 vs amd64） | Mac 打了 arm64 镜像，Lightsail 是 amd64 | 本机用 `--platform linux/amd64` 重新 buildx + push，主机 `pull` 后再 `up -d` |
 | 改 config 不生效 | 只 restart 了 web | 需 `restart monitor api` |
 | 内存不足 OOM | 实例过小 | 升到 ≥2GB，或 `docker stats` 排查 |
 

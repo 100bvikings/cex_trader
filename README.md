@@ -21,13 +21,14 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 - 已安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（或 Docker Engine + Compose 插件）
 - 启动前确认 Docker daemon 正在运行
 
-> **首次启动必做**：仓库只提供 `.env.example` 模板，**必须先复制为 `.env` 才能启动**：
+> **首次启动必做**：仓库提供 `.env.example` 与 `config.example.yaml` 模板，**须复制为本地文件后再启动**：
 >
 > ```bash
 > cp .env.example .env
+> cp config.example.yaml config.yaml
 > ```
 >
-> 然后编辑 `.env` 填入 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 等变量。`.env` 含密钥，已在 `.gitignore` 中忽略，不会提交到 GitHub。
+> 然后编辑 `.env` 填入 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`；编辑 `config.yaml` 修改 `dashboard.auth` 密码等。`.env` 与 `config.yaml` 含密钥，已在 `.gitignore` 中忽略，不会提交到 GitHub。
 
 ---
 
@@ -42,8 +43,9 @@ cd /path/to/money
 cp .env.example .env
 # 编辑 .env 填入 TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID
 
-# 2. 配置 Dashboard 登录（config.yaml → dashboard.auth）
-#    修改 username / password，勿使用默认密码
+# 2. 复制策略配置模板并修改 Dashboard 登录
+cp config.example.yaml config.yaml
+# 编辑 config.yaml：dashboard.auth.username / password；生产环境修改 runtime.internal_api_secret
 
 # 3. VPS 公网访问：编辑 .env 中的 NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
 #    例如 http://YOUR_VPS_IP:8000 和 ws://YOUR_VPS_IP:8000
