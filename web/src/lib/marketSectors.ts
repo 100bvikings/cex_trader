@@ -12,8 +12,7 @@ export type MarketTabId =
 export const CAP_SMALL_USD = 100_000_000;
 export const CAP_MAINSTREAM_USD = 1_000_000_000;
 export const ACTIVE_TOP_N = 120;
-export const HOT_MIN_5M_PCT = 2;
-export const HOT_MIN_1H_PCT = 5;
+export const HOT_MIN_24H_PCT = 5;
 
 export const MARKET_TABS: { id: MarketTabId; label: string; desc: string }[] = [
   { id: "all", label: "全部", desc: "币安全部 USDT 现货" },
@@ -21,7 +20,7 @@ export const MARKET_TABS: { id: MarketTabId; label: string; desc: string }[] = [
   { id: "mainstream", label: "主流", desc: "市值 ≥ 10 亿美元" },
   { id: "meme", label: "Meme", desc: "Meme / 社区叙事类" },
   { id: "ai", label: "AI", desc: "AI / Agent / 算力相关" },
-  { id: "hot", label: "热门", desc: "5m ≥ 2% 或 1h ≥ 5%" },
+  { id: "hot", label: "热门", desc: "24h 涨幅 ≥ 5%" },
   { id: "active", label: "活跃", desc: "24h 成交额 Top 120" },
 ];
 
@@ -186,7 +185,7 @@ export function filterQuotesByTab(quotes: MarketQuote[], tab: MarketTabId): Mark
     case "ai":
       return quotes.filter((q) => isAiSymbol(q.symbol));
     case "hot":
-      return quotes.filter((q) => q.change_5m_pct >= HOT_MIN_5M_PCT || q.change_1h_pct >= HOT_MIN_1H_PCT);
+      return quotes.filter((q) => (q.change_24h_pct ?? 0) >= HOT_MIN_24H_PCT);
     case "active": {
       const topSymbols = new Set(
         [...quotes]
@@ -203,13 +202,18 @@ export function filterQuotesByTab(quotes: MarketQuote[], tab: MarketTabId): Mark
 
 export function defaultSortForTab(
   tab: MarketTabId
-): { key: "change_5m_pct" | "quote_volume_24h" | "market_cap_usdt"; dir: "asc" | "desc" } {
+): {
+  key: "change_5m_pct" | "change_24h_pct" | "quote_volume_24h" | "market_cap_usdt";
+  dir: "asc" | "desc";
+} {
   switch (tab) {
     case "small_cap":
     case "mainstream":
       return { key: "market_cap_usdt", dir: "desc" };
     case "active":
       return { key: "quote_volume_24h", dir: "desc" };
+    case "hot":
+      return { key: "change_24h_pct", dir: "desc" };
     default:
       return { key: "change_5m_pct", dir: "desc" };
   }

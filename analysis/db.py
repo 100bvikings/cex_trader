@@ -658,8 +658,7 @@ class Database:
         from core.market_sectors import (
             CAP_MAINSTREAM_USD,
             CAP_SMALL_USD,
-            HOT_MIN_1H_PCT,
-            HOT_MIN_5M_PCT,
+            HOT_MIN_24H_PCT,
         )
 
         clauses: list[str] = []
@@ -671,8 +670,8 @@ class Database:
             clauses.append("market_cap_usdt >= ?")
             params.append(CAP_MAINSTREAM_USD)
         elif tab == "hot":
-            clauses.append("(change_5m_pct >= ? OR change_1h_pct >= ?)")
-            params.extend([HOT_MIN_5M_PCT, HOT_MIN_1H_PCT])
+            clauses.append("change_24h_pct >= ?")
+            params.append(HOT_MIN_24H_PCT)
         needle = search.strip().upper()
         if needle:
             clauses.append("(UPPER(symbol) LIKE ? OR UPPER(REPLACE(symbol, 'USDT', '')) LIKE ?)")

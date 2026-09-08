@@ -5,8 +5,7 @@ from __future__ import annotations
 CAP_SMALL_USD = 100_000_000
 CAP_MAINSTREAM_USD = 1_000_000_000
 ACTIVE_TOP_N = 120
-HOT_MIN_5M_PCT = 2.0
-HOT_MIN_1H_PCT = 5.0
+HOT_MIN_24H_PCT = 5.0
 
 MEME_SYMBOLS = {
     "DOGE", "SHIB", "PEPE", "FLOKI", "BONK", "WIF", "MEME", "1000SATS", "NEIRO", "BOME",
@@ -77,8 +76,7 @@ def filter_rows_by_tab(rows: list[dict], tab: str) -> list[dict]:
     if tab == "hot":
         return [
             r for r in rows
-            if float(r.get("change_5m_pct") or 0) >= HOT_MIN_5M_PCT
-            or float(r.get("change_1h_pct") or 0) >= HOT_MIN_1H_PCT
+            if float(r.get("change_24h_pct") or 0) >= HOT_MIN_24H_PCT
         ]
     if tab == "active":
         ranked = sorted(rows, key=lambda r: float(r.get("quote_volume_24h") or 0), reverse=True)
