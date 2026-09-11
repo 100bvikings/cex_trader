@@ -76,6 +76,22 @@ def evaluate_open_positions(
             if not interval_candles:
                 continue
 
+            ema_cfg = sell_detector.risk.get("ema_death_cross", {})
+            daily_candles: list[Candle] | None = None
+            if ema_cfg.get("enabled"):
+                ema_interval = str(ema_cfg.get("interval", "1d"))
+                slow = int(ema_cfg.get("slow_period", 50))
+                try:
+                    raw_d = rest.get_klines(
+                        symbol,
+                        ema_interval,
+                        market="spot",
+                        limit=max(80, slow + 10),
+                    )
+                    daily_candles = [Candle.from_kline(k) for k in raw_d]
+                except Exception as exc:
+                    logger.warning("EMA patrol klines %s %s: %s", symbol, ema_interval, exc)
+
             for pos in sym_positions:
                 with db.session() as conn:
                     paper.update_peak(pos["id"], mark, conn)
@@ -85,7 +101,12 @@ def evaluate_open_positions(
                 for interval, candles in interval_candles.items():
                     iv_min = interval_to_minutes(interval)
                     sell = sell_detector.check(
-                        symbol, candles, pos, now, interval_minutes=iv_min
+                        symbol,
+                        candles,
+                        pos,
+                        now,
+                        interval_minutes=iv_min,
+                        daily_candles=daily_candles,
                     )
                     if sell:
                         candidates.append((interval, sell, candles))

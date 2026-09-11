@@ -173,9 +173,15 @@ scoring:
   sell_risk:
     take_profit_pct: 30
     stop_loss_pct: 8
-    trailing_stop_pct: 12
+    trailing_stop_pct: 5
+    min_peak_arm_pct: 3
     max_hold_hours: 24
     hard_rules_override: true
+    ema_death_cross:
+      enabled: true
+      interval: "1d"
+      fast_period: 20
+      slow_period: 50
 
 alerts:
   cooldown_minutes: 30
@@ -376,11 +382,16 @@ aggressive_mode:
       scope: session
   sell_risk:
     take_profit_pct: 12
-    trailing_stop_pct: 6
-    min_trail_profit_pct: 5
+    trailing_stop_pct: 4
+    min_peak_arm_pct: 3
     stop_loss_pct: 10
     max_hold_hours: 16
     disable_soft_sell: false
     hard_rules_override: true
+    ema_death_cross:
+      enabled: true
+      interval: "1d"
+      fast_period: 20
+      slow_period: 50
   alerts:
     cooldown_minutes: 30

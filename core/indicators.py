@@ -7,6 +7,35 @@ import numpy as np
 from core.models import Candle
 
 
+def detect_ema_death_cross(
+    closes: np.ndarray,
+    *,
+    fast_period: int = 20,
+    slow_period: int = 50,
+    skip_forming_bar: bool = False,
+) -> bool:
+    """收盘价下穿 EMA50，且 EMA20 下穿 EMA50（前一根 vs 当前根）。"""
+    if skip_forming_bar:
+        i, j = -3, -2
+        need = slow_period + 3
+    else:
+        i, j = -2, -1
+        need = slow_period + 2
+    if len(closes) < need:
+        return False
+    ema_fast = ema(closes, fast_period)
+    ema_slow = ema(closes, slow_period)
+    prev_close = float(closes[i])
+    curr_close = float(closes[j])
+    prev_fast = float(ema_fast[i])
+    curr_fast = float(ema_fast[j])
+    prev_slow = float(ema_slow[i])
+    curr_slow = float(ema_slow[j])
+    price_cross_down = prev_close >= prev_slow and curr_close < curr_slow
+    ema_cross_down = prev_fast >= prev_slow and curr_fast < curr_slow
+    return price_cross_down and ema_cross_down
+
+
 def ema(values: np.ndarray, period: int) -> np.ndarray:
     if len(values) == 0:
         return np.array([])

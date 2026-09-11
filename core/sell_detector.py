@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+import numpy as np
+
+from core.indicators import detect_ema_death_cross
 from core.models import AlertLevel, Candle, Market, PumpMetrics, ScoreBreakdown
 from core.pump_detector import compute_pump_metrics
 from core.scoring.engine import ScoringEngine
@@ -41,6 +44,7 @@ class SellDetector:
             self.risk = base_risk
         self.scoring = scoring
         self.pump_cfg = config.get("pump", {})
+        self._ema_death = self.risk.get("ema_death_cross", {})
 
     def check(
         self,
@@ -49,6 +53,8 @@ class SellDetector:
         position: dict[str, Any],
         signal_time: datetime,
         interval_minutes: int = 5,
+        *,
+        daily_candles: list[Candle] | None = None,
     ) -> SellSignal | None:
         entry_price = float(position["entry_price"])
         entry_cost = float(position["entry_cost_usdt"])
@@ -66,22 +72,25 @@ class SellDetector:
         hard = self.risk.get("hard_rules_override", True)
         tp = self.risk.get("take_profit_pct")
         sl = self.risk.get("stop_loss_pct", 8)
-        trail = self.risk.get("trailing_stop_pct", 12)
+        trail = float(self.risk.get("trailing_stop_pct", 12))
         max_hold = self.risk.get("max_hold_hours", 48)
-        min_trail_profit = self.risk.get("min_trail_profit_pct", 0)
         disable_soft = self.risk.get("disable_soft_sell", False)
 
         if hard:
+            ema_sig = self._check_ema_death_cross(
+                symbol, daily_candles, price, signal_time, pnl_pct, entry_price
+            )
+            if ema_sig:
+                return ema_sig
             if tp is not None and tp < 9000 and pnl_pct >= tp:
                 return self._make_hard(symbol, price, signal_time, "SELL_TAKE_PROFIT", pnl_pct, entry_price)
             if pnl_pct <= -sl:
                 return self._make_hard(symbol, price, signal_time, "SELL_STOP_LOSS", pnl_pct, entry_price)
-            if peak_price > 0 and pnl_pct >= min_trail_profit:
-                dd = (peak_price - price) / peak_price * 100
-                if dd >= trail and pnl_pct > 0:
-                    return self._make_hard(
-                        symbol, price, signal_time, "SELL_TRAILING_STOP", pnl_pct, entry_price, extra=f"峰值${peak_price:.6g}"
-                    )
+            trail_sig = self._check_peak_trailing_stop(
+                symbol, price, signal_time, pnl_pct, entry_price, peak_price, trail
+            )
+            if trail_sig:
+                return trail_sig
             if signal_time - entry_time >= timedelta(hours=max_hold):
                 return self._make_hard(symbol, price, signal_time, "SELL_TIME_STOP", pnl_pct, entry_price)
 
@@ -105,6 +114,78 @@ class SellDetector:
             reason=f"卖出评分达标 ({interval_minutes}m K)",
             signal_time=signal_time,
             hard_rule=False,
+        )
+
+    def _check_peak_trailing_stop(
+        self,
+        symbol: str,
+        price: float,
+        signal_time: datetime,
+        pnl_pct: float,
+        entry_price: float,
+        peak_price: float,
+        trail_pct: float,
+    ) -> SellSignal | None:
+        """峰值浮盈达标后，按峰值价回撤比例止盈（不要求当前仍≥某浮盈）。"""
+        if trail_pct >= 9000 or entry_price <= 0 or peak_price <= entry_price:
+            return None
+        peak_pnl_pct = (peak_price - entry_price) / entry_price * 100
+        arm = self.risk.get("min_peak_arm_pct")
+        if arm is None:
+            arm = self.risk.get("min_trail_profit_pct", 0)
+        min_peak_arm = float(arm or 0)
+        if peak_pnl_pct < min_peak_arm:
+            return None
+        dd = (peak_price - price) / peak_price * 100
+        if dd < trail_pct:
+            return None
+        return self._make_hard(
+            symbol,
+            price,
+            signal_time,
+            "SELL_TRAILING_STOP",
+            pnl_pct,
+            entry_price,
+            extra=(
+                f"峰值${peak_price:.6g} 峰值盈{peak_pnl_pct:+.1f}% "
+                f"回撤{dd:.1f}%≥{trail_pct:g}%"
+            ),
+        )
+
+    def _check_ema_death_cross(
+        self,
+        symbol: str,
+        daily_candles: list[Candle] | None,
+        price: float,
+        signal_time: datetime,
+        pnl_pct: float,
+        entry_price: float,
+    ) -> SellSignal | None:
+        cfg = self._ema_death
+        if not cfg.get("enabled"):
+            return None
+        if not daily_candles or len(daily_candles) < 2:
+            return None
+        fast = int(cfg.get("fast_period", 20))
+        slow = int(cfg.get("slow_period", 50))
+        closes = np.array([c.close for c in daily_candles], dtype=float)
+        interval = str(cfg.get("interval", "1d"))
+        skip_forming = interval == "1d"
+        if not detect_ema_death_cross(
+            closes,
+            fast_period=fast,
+            slow_period=slow,
+            skip_forming_bar=skip_forming,
+        ):
+            return None
+        return self._make_hard(
+            symbol,
+            price,
+            signal_time,
+            "SELL_EMA_DEATH_CROSS",
+            pnl_pct,
+            entry_price,
+            extra=f"日线收盘下穿EMA{slow}且EMA{fast}下穿EMA{slow}",
         )
 
     def _make_hard(
