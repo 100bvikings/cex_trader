@@ -431,6 +431,7 @@ Spot $0.185 (+253%) | Perp $0.184 (+260%)  ← 合约仅展示
 | `SELL_TAKE_PROFIT` | 止盈 |
 | `SELL_STOP_LOSS` | 止损 |
 | `SELL_TRAILING_STOP` | 移动止损 |
+| `SELL_STAGNANT` | 僵尸单提前退出（持仓满 `stagnant_exit.min_hold_hours` 仍未达 `max_pnl_pct` 浮盈） |
 | `SELL_FUNDING_EXTREME` | 资金费率过高（参考，Spot 无持仓时忽略） |
 | `SELL_TIME_STOP` | 持仓超时 |
 
@@ -441,6 +442,7 @@ Spot $0.185 (+253%) | Perp $0.184 (+260%)  ← 合约仅展示
 - 止盈：`take_profit_pct`（默认 +30%）
 - 止损：`stop_loss_pct`（默认 -8%）
 - 移动止损：峰值回撤 `trailing_stop_pct`（默认 12%）
+- 僵尸单提前退出：`stagnant_exit`（持仓 ≥ `min_hold_hours`（默认 8h）仍未达 `max_pnl_pct`（默认 +1%）浮盈即卖）
 - 超时：`max_hold_hours`（默认 48h）
 
 **软信号：** 卖出评分 ≥ 门槛才卖。
@@ -987,6 +989,10 @@ money/
 | 2026-08-20 | **API 独立服务**：FastAPI 从 monitor 进程剥离为 `api` 容器；SQLite 共享只读；写操作仍由 monitor 处理 |
 | 2026-08-20 | **行情 SQL 真分页**：`market/quotes` 禁止全表拉取后在 Python 排序 |
 | 2026-08-20 | **`max_hold_hours` 收紧为 24h**（基础 + aggressive `sell_risk`） |
+| 2026-11-30 | **移除评分 ≥90 买入豁免**（`confirm_1h_exempt_min_score` / `rsi_exempt_min_score`）与 `exclude_score_ranges`：实盘归因（08-22~11-29，1,280 笔）显示 90+ 分豁免单止损率 33.6%（其余 15.3%），贡献净亏损的 72% |
+| 2026-11-30 | **新增 `SELL_STAGNANT` 僵尸单提前退出**：45% 交易以时间止损离场（均 -2.09%，合计 -850U），亏损单持仓中位 16h=上限；持仓 ≥8h 未达 +1% 浮盈即平仓 |
+| 2026-11-30 | **巡检峰值改用已收盘 bar**：不再用形成中 1h bar 的盘中 wick 更新 `peak_price`（修正与 §7.3 设计不符的实现）；入场前的 bar 亦不计入峰值 |
+| 2026-11-30 | **`three_white_soldiers` 分值 50 → 10**：与其他形态同量级，消除单一形态打满 technical 维度的过拟合残留 |
 
 ---
 

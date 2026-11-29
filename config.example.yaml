@@ -129,7 +129,7 @@ scoring:
           bearish_engulfing: -8
           hammer: 8
           shooting_star: -10
-          three_white_soldiers: 50.0
+          three_white_soldiers: 10
           breakout_high: 10
         params:
           hammer:

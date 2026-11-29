@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-11-30 — 实盘亏损归因修正（移除 90 分豁免 / 僵尸单提前退出 / 巡检峰值）
+
+### 背景
+
+对 2026-08-22 ~ 11-29 实盘模拟数据（1,280 笔平仓，净亏 -526.6 U / -35.1%）做归因：
+
+| 发现 | 数据 |
+|------|------|
+| 评分 ≥90 豁免单是最大亏损源 | 572 笔（占 45%），止损率 33.6%（其余 15.3%），贡献 -378 U ≈ 净亏损的 72% |
+| 超时平仓持续流血 | 580 笔（45%）以 `SELL_TIME_STOP` 离场，均 -2.09%，合计 -850 U；亏损单持仓中位 16h = `max_hold` 上限，盈利单仅 4.7h |
+| 止盈/止损两端基本对冲 | +2,498 U vs -2,252 U |
+| 手续费 | 177 U，占净亏损 34% |
+| RSI 单调恶化 | 买入时 RSI 50-60 组唯一稳定盈利（胜率 50.4%）；RSI 80+ 止损率 38.6% |
+
+### 行为变更
+
+1. **移除买入豁免**：删除 `confirm_1h_exempt_min_score`、`rsi_exempt_min_score`（代码级移除，配置残留键不再生效）。所有信号一视同仁过 `require_1h_confirm` 与 `max_rsi`。
+2. **删除 `exclude_score_ranges`**：75-85 分挖洞属过拟合残留，代码级移除。
+3. **新增 `SELL_STAGNANT` 硬规则**：`scoring.sell_risk.stagnant_exit`（默认 `enabled: true, min_hold_hours: 8, max_pnl_pct: 1.0`），持仓满 8h 浮盈不足 1% 即平仓；aggressive 模式同步。Dashboard 配置页与策略文档已同步。
+4. **巡检峰值修正**：`position_patrol` 不再用形成中 1h bar 的盘中最高价（wick）更新 `peak_price`；改为入场后已收盘 bar 的 high/close + 实时 close。止盈/止损判定仍用实时价。
+5. **`three_white_soldiers` 分值 50 → 10**。
+
+### 部署
+
+```bash
+docker compose build monitor api && docker compose up -d
+```
+
+> 注意：线上 `config.yaml` 为本地文件，建议手动删除其中的 `exclude_score_ranges`、`confirm_1h_exempt_min_score`、`rsi_exempt_min_score` 并把 `three_white_soldiers` 改为 10、补充 `stagnant_exit` 段；即使不改，豁免键也已失效（代码级移除），但形态分值与 stagnant 配置以 `config.yaml` 为准。
+
 ## 2026-08-11 — Live 切换为 1h 混合策略
 
 ### 背景
