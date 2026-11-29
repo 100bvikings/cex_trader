@@ -14,7 +14,7 @@ from core.stale_position import (
     position_hold_hours,
     select_stale_closures,
 )
-from trading.buy_guards import _score_in_excluded_ranges, passes_buy_guards
+from trading.buy_guards import passes_buy_guards
 from trading.models import TradeRecord, TradeSignal
 from trading.fees import buy_fill, realized_pnl, sell_fill
 from trading.order_no import make_order_no
@@ -280,9 +280,6 @@ class PaperTradingExecutor:
         min_score = self.buy_triggers.get("min_score")
         if min_score is not None and signal.score.total < float(min_score):
             return f"score {signal.score.total:.1f} < {min_score}"
-        excluded, reason = _score_in_excluded_ranges(signal.score.total, self.buy_triggers)
-        if excluded:
-            return reason
         metrics = signal.metrics
         if metrics is not None and signal.alert_type != "LISTING_LIVE":
             min_vol = self.buy_triggers.get("min_quote_volume_24h")
@@ -309,10 +306,9 @@ class PaperTradingExecutor:
                         f"vs prior {signal.prior_alert_chg_4h:.1f}%, need -{pullback}% pullback)"
                     )
             if self.buy_triggers.get("require_1h_confirm"):
-                exempt = self.buy_triggers.get("confirm_1h_exempt_min_score")
-                if exempt is None or signal.score.total < float(exempt):
-                    if not passes_tf_buy_confirm(metrics, self.buy_triggers, "1h"):
-                        return f"no 1h confirm (chg_1h={metrics.change_1h_pct:.1f}%)"
+                # 不设高分豁免：评分 ≥90 的信号恰恰是实盘止损率最高的一组
+                if not passes_tf_buy_confirm(metrics, self.buy_triggers, "1h"):
+                    return f"no 1h confirm (chg_1h={metrics.change_1h_pct:.1f}%)"
             if self.buy_triggers.get("require_4h_confirm"):
                 if not passes_tf_buy_confirm(metrics, self.buy_triggers, "4h"):
                     return f"no 4h confirm (chg_4h={metrics.change_4h_pct:.1f}%)"

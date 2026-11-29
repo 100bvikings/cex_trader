@@ -212,15 +212,11 @@ trading:
     alert_levels: [A]
     alert_types: [PUMP_SPOT, RESONANCE]
     min_score: 58
-    exclude_score_ranges:
-    - [75, 85]
     s_grade_always_buy: false
     s_grade_buy_types: []
     require_1h_confirm: true
     min_change_1h_pct: 5.0
-    confirm_1h_exempt_min_score: 90
     max_rsi: 80
-    rsi_exempt_min_score: 90
     min_quote_volume_24h: 1000000
     repeat_alert_hours: 12
     repeat_pullback_4h_pct: 2.0
@@ -355,13 +351,9 @@ aggressive_mode:
       alert_levels: [A]
       alert_types: [PUMP_SPOT, RESONANCE]
       min_score: 58
-      exclude_score_ranges:
-      - [75, 85]
       require_1h_confirm: true
       min_change_1h_pct: 5.0
-      confirm_1h_exempt_min_score: 90
       max_rsi: 80
-      rsi_exempt_min_score: 90
       min_quote_volume_24h: 1000000
       repeat_alert_hours: 12
       repeat_pullback_4h_pct: 2.0
