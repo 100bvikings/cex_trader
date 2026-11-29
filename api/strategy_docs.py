@@ -314,6 +314,10 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "value": "追踪止盈（从峰值回撤）· 硬规则 · A 级",
                             },
                             {
+                                "label": "SELL_STAGNANT",
+                                "value": "僵尸单提前退出（持仓超时且未达最低浮盈）· 硬规则 · A 级",
+                            },
+                            {
                                 "label": "SELL_TIME_STOP",
                                 "value": "持仓超时 · 硬规则 · A 级",
                             },
@@ -421,6 +425,20 @@ def _sell_hard_rule_items(sell_risk: dict[str, Any]) -> list[dict[str, str]]:
     min_trail = sell_risk.get("min_trail_profit_pct", 0)
     max_hold = sell_risk.get("max_hold_hours", 48)
     hard = sell_risk.get("hard_rules_override", True)
+    stagnant = sell_risk.get("stagnant_exit", {})
+    stagnant_item = (
+        [
+            {
+                "label": "④ 僵尸单提前退出",
+                "value": (
+                    f"持仓 ≥ {stagnant.get('min_hold_hours', 8)} 小时且浮盈 < "
+                    f"{stagnant.get('max_pnl_pct', 1.0)}% → 告警 SELL_STAGNANT"
+                ),
+            }
+        ]
+        if stagnant.get("enabled")
+        else []
+    )
     return [
         {
             "label": "硬规则开关",
@@ -441,8 +459,9 @@ def _sell_hard_rule_items(sell_risk: dict[str, Any]) -> list[dict[str, str]]:
                 f" → 告警 SELL_TRAILING_STOP"
             ),
         },
+        *stagnant_item,
         {
-            "label": "④ 时间止损",
+            "label": "⑤ 时间止损" if stagnant_item else "④ 时间止损",
             "value": f"持仓 ≥ {max_hold} 小时 → 告警 SELL_TIME_STOP",
         },
     ]

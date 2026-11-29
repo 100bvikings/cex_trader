@@ -177,6 +177,10 @@ scoring:
     min_peak_arm_pct: 3
     max_hold_hours: 24
     hard_rules_override: true
+    stagnant_exit:
+      enabled: true
+      min_hold_hours: 8
+      max_pnl_pct: 1.0
     ema_death_cross:
       enabled: true
       interval: "1d"
@@ -380,6 +384,10 @@ aggressive_mode:
     max_hold_hours: 16
     disable_soft_sell: false
     hard_rules_override: true
+    stagnant_exit:
+      enabled: true
+      min_hold_hours: 8
+      max_pnl_pct: 1.0
     ema_death_cross:
       enabled: true
       interval: "1d"
