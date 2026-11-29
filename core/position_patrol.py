@@ -25,6 +25,31 @@ class PatrolHit:
     kline_interval: str = "5m"
 
 
+def _entry_ms(entry_time: Any) -> int:
+    """持仓入场时间 → 毫秒时间戳；解析失败时返回极大值（不计入任何已收盘 bar）。"""
+    try:
+        dt = datetime.fromisoformat(str(entry_time))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except (TypeError, ValueError):
+        return 2**62
+
+
+def _peak_candidate(candles: list[Candle], entry_ms: int) -> float:
+    """峰值候选价（设计 §7.3：仅用已收盘 bar 的 high/close + 当前实时价）。
+
+    最后一根 K 线是未收盘的形成中 bar：只取其 close（≈实时价），
+    不取其 high，避免盘中插针 wick 抬高峰值导致移动止损过早触发。
+    已收盘 bar 仅统计入场之后开盘的，入场前的拉升不计入峰值。
+    """
+    mark = candles[-1].close
+    for c in candles[:-1]:
+        if c.open_time >= entry_ms:
+            mark = max(mark, c.high, c.close)
+    return mark
+
+
 def _pick_sell_hit(
     candidates: list[tuple[str, SellSignal, list[Candle]]],
 ) -> tuple[str, SellSignal, list[Candle]] | None:
@@ -64,14 +89,12 @@ def evaluate_open_positions(
     hits: list[PatrolHit] = []
     for symbol, sym_positions in by_symbol.items():
         try:
-            mark = 0.0
             interval_candles: dict[str, list[Candle]] = {}
             for interval in intervals:
                 raw = rest.get_klines(symbol, interval, market="spot", limit=72)
                 candles = [Candle.from_kline(k) for k in raw]
                 if candles:
                     interval_candles[interval] = candles
-                    mark = max(mark, candles[-1].high, candles[-1].close)
 
             if not interval_candles:
                 continue
@@ -93,6 +116,11 @@ def evaluate_open_positions(
                     logger.warning("EMA patrol klines %s %s: %s", symbol, ema_interval, exc)
 
             for pos in sym_positions:
+                entry_ms = _entry_ms(pos.get("entry_time"))
+                mark = max(
+                    _peak_candidate(candles, entry_ms)
+                    for candles in interval_candles.values()
+                )
                 with db.session() as conn:
                     paper.update_peak(pos["id"], mark, conn)
                     pos["peak_price"] = paper._positions[pos["id"]]["peak_price"]
