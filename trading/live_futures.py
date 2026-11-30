@@ -290,6 +290,8 @@ class LiveFuturesExecutor:
         avg, filled, fee = self._parse_order(order)
         if filled <= 0 or avg <= 0:
             return None
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
         # 实际占用保证金 ≈ 名义 / 杠杆
         actual_margin = (filled * avg) / lev
         now = signal_time or datetime.now(timezone.utc)
@@ -315,6 +317,7 @@ class LiveFuturesExecutor:
                 "funding_paid_usdt": 0.0,
                 "trough_price": avg,
                 "open_fee_usdt": fee,
+                "exchange_order_id": exch_oid,
             },
         )
         self._positions[pos_id] = {
@@ -336,6 +339,7 @@ class LiveFuturesExecutor:
             "funding_paid_usdt": 0.0,
             "open_fee_usdt": fee,
             "run_id": self.run_id,
+            "exchange_order_id": exch_oid,
         }
         trade_side = "open_long" if side == "LONG" else "open_short"
         order_no = make_order_no(trade_side, symbol, now)
@@ -363,6 +367,8 @@ class LiveFuturesExecutor:
                 "position_id": pos_id,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
             },
         )
         return TradeRecord(
@@ -425,6 +431,8 @@ class LiveFuturesExecutor:
         avg, filled, fee = self._parse_order(order)
         if filled <= 0:
             return None
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
         # 用成交价算实现盈亏（交易所已扣费；fee 能拿到则并入）
         entry = float(pos["entry_price"])
         if side == "LONG":
@@ -484,6 +492,8 @@ class LiveFuturesExecutor:
                 "pnl_pct": pnl_pct,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
             },
         )
         return TradeRecord(

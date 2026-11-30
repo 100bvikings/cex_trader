@@ -10,6 +10,8 @@
 - 新增 `LiveSpotExecutor`、完善 `LiveFuturesExecutor`；本地 paper 钱包充提在 Demo 模式下禁用。
 - 密钥：`.env` 中 `BINANCE_DEMO_API_KEY` / `BINANCE_DEMO_API_SECRET`（勿提交）；compose 已注入。
 - Portfolio / 钱包余额在 Demo 模式下读交易所账户。
+- 切到交易所模式时自动清空本地纸面开单（`wipe_trading_data`）；成交写入 `exchange_order_id` / `client_order_id`。
+- 手动清库：`docker compose run --rm monitor wipe-trading`；强制再清：`WIPE_TRADING_DATA=1`。
 
 ---
 

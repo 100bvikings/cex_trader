@@ -1082,11 +1082,79 @@ class LiveMonitor:
             except Exception as exc:
                 logger.warning("Stale cleanup failed: %s", exc)
 
+    def _maybe_wipe_legacy_trading_data(self, conn) -> None:
+        """切换币安 Demo/实盘时，一次性清空本地纸面开单历史。
+
+        触发条件（任一）：
+        - 环境变量 WIPE_TRADING_DATA=1 / true / yes
+        - 交易所模式且尚未做过 trading_data_wiped_for_exchange
+        """
+        import os
+
+        forced = (os.environ.get("WIPE_TRADING_DATA") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        exchange = is_binance_demo(self.config) or trading_mode(self.config) == "live"
+        already = self.db.get_runtime_state(conn, "trading_data_wiped_for_exchange")
+        if not forced and not (exchange and not already):
+            return
+        counts = self.db.wipe_trading_data(conn, keep_alerts=True, keep_market_snapshots=True)
+        self.db.set_runtime_state(
+            conn,
+            "trading_data_wiped_for_exchange",
+            {
+                "wiped": True,
+                "mode": trading_mode(self.config),
+                "forced": forced,
+                "counts": counts,
+            },
+        )
+        logger.info("Wiped legacy trading data for exchange mode: %s", counts)
+
+    def _seed_exchange_balance_snapshots(self, conn) -> None:
+        """把交易所余额写入 account_snapshots，供资金曲线起点。"""
+        if not (is_binance_demo(self.config) or trading_mode(self.config) == "live"):
+            return
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        try:
+            spot = float(self.live_spot.get_balance())
+            self.db.insert_account_snapshot(
+                conn,
+                timestamp=now,
+                balance_usdt=spot,
+                event="exchange_sync",
+                run_id="live",
+                delta_usdt=0.0,
+                wallet="spot",
+            )
+        except Exception as exc:
+            logger.warning("Seed spot balance snapshot failed: %s", exc)
+        try:
+            fut = float(self.live_futures.get_wallet_balance())
+            self.db.insert_account_snapshot(
+                conn,
+                timestamp=now,
+                balance_usdt=fut,
+                event="exchange_sync",
+                run_id="live",
+                delta_usdt=0.0,
+                wallet="usdt_m",
+            )
+        except Exception as exc:
+            logger.warning("Seed futures balance snapshot failed: %s", exc)
+
     async def run(self) -> None:
         Path("logs").mkdir(exist_ok=True)
         with self.db.session() as conn:
+            self._maybe_wipe_legacy_trading_data(conn)
             self.paper.init_run(conn)
             self.futures_paper.restore_from_db(conn)
+            self._seed_exchange_balance_snapshots(conn)
 
         ws = BinanceWSClient(
             self.on_ticker,

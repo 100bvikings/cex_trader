@@ -231,6 +231,8 @@ class LiveSpotExecutor:
         if qty <= 0 or avg <= 0:
             return None
         cost = float(order.get("cummulativeQuoteQty") or (avg * qty))
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
         now = signal.signal_time or datetime.now(timezone.utc)
         pos_id = self.db.insert_position(
             conn,
@@ -243,6 +245,7 @@ class LiveSpotExecutor:
                 "peak_price": avg,
                 "entry_time": now.isoformat(),
                 "run_id": self.run_id,
+                "exchange_order_id": exch_oid,
             },
         )
         self._positions[pos_id] = {
@@ -256,6 +259,7 @@ class LiveSpotExecutor:
             "entry_time": now.isoformat(),
             "status": "open",
             "run_id": self.run_id,
+            "exchange_order_id": exch_oid,
         }
         self._strategy._positions = dict(self._positions)
         order_no = make_order_no("buy", signal.symbol, now)
@@ -285,6 +289,8 @@ class LiveSpotExecutor:
                 "position_id": pos_id,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
             },
         )
         bal = self.get_balance()
@@ -339,6 +345,8 @@ class LiveSpotExecutor:
         if qty <= 0:
             return None
         proceeds = float(order.get("cummulativeQuoteQty") or (avg * qty))
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
         entry_cost = float(pos["entry_cost_usdt"]) * (qty / float(pos["quantity"]))
         pnl_usdt = proceeds - entry_cost - fee
         pnl_pct = (pnl_usdt / entry_cost * 100) if entry_cost else 0.0
@@ -383,6 +391,8 @@ class LiveSpotExecutor:
                 "pnl_pct": pnl_pct,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
             },
         )
         return TradeRecord(

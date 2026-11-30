@@ -26,6 +26,10 @@ case "$1" in
     shift
     exec python -m analysis "$@"
     ;;
+  wipe-trading)
+    shift
+    exec python scripts/wipe_trading_data.py --yes "$@"
+    ;;
   *)
     exec "$@"
     ;;
