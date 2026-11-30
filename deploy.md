@@ -40,7 +40,6 @@ Event forward: monitor → POST api:8000/internal/events → WS 客户端
 push main → Actions SSH 到 VPS
          → git pull --ff-only origin main
          → ./deploy/remote_deploy.sh
-              （可选）scripts/migrate_config.py
               → docker compose build monitor api
               → docker compose up -d
               → 健康检查 monitor:8080 / api:8000
@@ -73,7 +72,8 @@ cat deploy_key.pub >> ~/.ssh/authorized_keys
 **③ VPS 前置条件：**
 
 - 项目目录是 git 仓库，能无交互 `git pull origin main`（已配 GitHub 凭据或 deploy key）
-- 当前跟踪 `main`；已有 `.env` 与 `config.yaml`
+- 当前跟踪 `main`；`config.yaml` 随仓库提供（无密钥）
+- `.env` 已填 `DASHBOARD_*` / `TELEGRAM_*` / `INTERNAL_API_SECRET`
 - 已安装 Docker Compose 插件
 
 ### 0.2 怎么触发
@@ -93,16 +93,14 @@ cat deploy_key.pub >> ~/.ssh/authorized_keys
 ```bash
 cd /path/to/money
 
-# 1. 环境变量（必须）
+# 1. 环境变量（必须；敏感项全部在这里）
 cp .env.example .env
-# 编辑 .env：TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID 等
+# 编辑 .env：
+#   DASHBOARD_USERNAME / DASHBOARD_PASSWORD
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
+#   INTERNAL_API_SECRET（生产：openssl rand -hex 32）
 
-# 2. 主配置（必须）
-cp config.example.yaml config.yaml
-# 编辑 config.yaml：
-#   dashboard.auth.username / password（勿用模板默认密码）
-#   runtime.api_mode: external
-#   runtime.internal_api_secret（生产务必修改）
+# 2. 策略配置已入库：直接使用仓库中的 config.yaml（无需再改密）
 
 # 3. 构建并启动
 docker compose up -d --build
@@ -116,24 +114,16 @@ curl -I http://localhost:3000                  # web（307 → 登录页正常�
 open http://localhost:3000
 ```
 
-### config.yaml 关键项（external 模式）
+### 敏感项 → 环境变量
 
-```yaml
-runtime:
-  api_mode: external
-  internal_api_port: 8081
-  monitor_internal_url: http://monitor:8081
-  event_forward_url: http://api:8000/internal/events
-  internal_api_secret: change-me-in-production   # 生产必改
+| 环境变量 | 用途 |
+|----------|------|
+| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | Dashboard Basic Auth |
+| `DASHBOARD_AUTH_ENABLED` | 是否启用登录（可选，默认 true） |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_ENABLED` | Telegram 告警 |
+| `INTERNAL_API_SECRET` | monitor ↔ api 内部通信 |
 
-dashboard:
-  auth:
-    enabled: true
-    username: admin
-    password: change_me_strong_password
-```
-
-本地单进程开发可改为 `api_mode: embedded`，由 `monitor.py` 内嵌 `:8000`，无需单独起 `api` 容器。
+`config.yaml` 中的 `runtime.api_mode: external` 等非敏感项保持入库即可。本地单进程开发可改为 `api_mode: embedded`，由 `monitor.py` 内嵌 `:8000`，无需单独起 `api` 容器。
 
 ---
 
@@ -228,7 +218,7 @@ docker push ${DOCKERHUB_USER}/binance-pump-web:latest
 |------|------|
 | 同时推 `latest` + 带日期/sha 的 tag | AWS 可钉死版本，回滚方便 |
 | 私有仓库 | 镜像含策略逻辑时更安全；主机需 `docker login` |
-| 勿把 `.env` / `config.yaml` 打进镜像 | 已由 `.dockerignore` 排除 `.env`；`config.yaml` 运行时挂载；策略模板见 `config.example.yaml` |
+| 勿把 `.env` 打进镜像 | 已由 `.dockerignore` 排除 `.env`；`config.yaml` 无密钥、可入库并挂载；密钥一律走 `.env` |
 | 始终 `--platform linux/amd64` | 与 Lightsail x86 一致；Mac ARM 上会走模拟构建，稍慢属正常 |
 
 ---
@@ -353,32 +343,14 @@ WEB_PORT=3000
 
 说明：浏览器请求走 Dashboard 同源代理；WebSocket 使用 **同 hostname + `API_PORT`（默认 8000）**。安全组需放行 3000 与 8000。若改了 `API_PORT`，需用对应 `NEXT_PUBLIC_WS_PORT` **重新 build 并推送** web 镜像。
 
-编辑 `config.yaml`（务必改密）：
+确认 `.env` 已填敏感项（无需再改 `config.yaml` 里的密码）：
 
 ```bash
-nano config.yaml
-```
-
-确认：
-
-```yaml
-runtime:
-  api_mode: external
-  monitor_internal_url: http://monitor:8081
-  event_forward_url: http://api:8000/internal/events
-  internal_api_secret: 换成足够长的随机串
-
-dashboard:
-  auth:
-    enabled: true
-    username: admin
-    password: 换成强密码
-```
-
-生成随机 secret 示例：
-
-```bash
-openssl rand -hex 32
+DASHBOARD_USERNAME=admin
+DASHBOARD_PASSWORD=换成强密码
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_CHAT_ID=...
+INTERNAL_API_SECRET=$(openssl rand -hex 32)
 ```
 
 ### 3.5 登录 Hub（私有镜像必做；公有可跳过）
@@ -422,7 +394,7 @@ curl -sI http://127.0.0.1:3000
 http://YOUR_EC2_PUBLIC_IP:3000
 ```
 
-用 `config.yaml` 里的 Dashboard 账号登录。
+用 `.env` 里的 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` 登录。
 
 ### 3.8 更新镜像（发新版本后）
 
@@ -455,9 +427,9 @@ docker compose -f docker-compose.prod.yml logs -f web
 |------------|------|
 | `~/money/data/trades.db` | 告警、交易、持仓 |
 | `~/money/logs/` | 运行日志 |
-| `~/money/config.yaml` | 策略与 Dashboard 配置 |
+| `~/money/config.yaml` | 策略配置（无密钥，可入库） |
 
-备份重点：`data/` + `config.yaml`（不要提交含密钥的文件到公开仓库）。
+备份重点：`data/` + `.env`（不要提交含密钥的 `.env`）。
 
 ---
 
@@ -465,9 +437,9 @@ docker compose -f docker-compose.prod.yml logs -f web
 
 - [ ] Docker Hub 两个镜像已 push，且 tag 明确
 - [ ] EC2 安全组仅对必要 IP 开放 22；3000/8000 按暴露策略收紧
-- [ ] `dashboard.auth.password` 已改强密码
-- [ ] `runtime.internal_api_secret` 已改随机串
-- [ ] `.env` / `config.yaml` 仅存在于主机，未提交 git
+- [ ] `.env` 中 `DASHBOARD_PASSWORD` 已改强密码
+- [ ] `.env` 中 `INTERNAL_API_SECRET` 已改随机串
+- [ ] `.env` 仅存在于主机，未提交 git（`config.yaml` 可入库）
 - [ ] 已验证 `/health`、`/api/health`、Dashboard 登录
 - [ ] Telegram `test-telegram`（可选）：
 
@@ -525,8 +497,8 @@ docker compose run --rm monitor analysis summary --mode paper
 | `data/trades.db` | 告警、交易、持仓、余额 |
 | `data/backtest_reports/` | 回测报告 |
 | `logs/` | 运行日志 |
-| `config.example.yaml` | 策略配置模板（可提交 git；复制为 `config.yaml` 后改密） |
-| `config.yaml` | 策略与 Dashboard 配置（本地/服务器，不提交 git） |
+| `config.yaml` | 策略配置（可提交 git；密钥走 `.env`） |
+| `config.example.yaml` | 与 `config.yaml` 同步的兼容副本 |
 
 容器重建不丢上述挂载内容。
 

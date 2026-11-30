@@ -10,6 +10,10 @@ services:
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-true}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_AUTH_ENABLED: ${DASHBOARD_AUTH_ENABLED:-}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
       MONITOR_ARGS: ${MONITOR_ARGS:-}
     volumes:
       - ./config.yaml:/app/config.yaml
@@ -32,6 +36,13 @@ services:
     image: binance-pump-monitor:latest
     container_name: binance-pump-api
     restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_AUTH_ENABLED: ${DASHBOARD_AUTH_ENABLED:-}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
     volumes:
       - ./config.yaml:/app/config.yaml
       - ./data:/app/data

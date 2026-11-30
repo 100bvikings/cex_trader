@@ -63,8 +63,7 @@ Desktop.ini
 .env
 .env.local
 .env.*.local
-config.yaml
-config.yml
+# config.yaml 已入库（不含密钥）；密钥一律放 .env
 *.pem
 *.key
 credentials.json

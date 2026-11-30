@@ -1,4 +1,4 @@
-"""Basic Auth — 用户名密码来自 config.yaml dashboard.auth。"""
+"""Basic Auth — 用户名密码优先来自环境变量 DASHBOARD_USERNAME / DASHBOARD_PASSWORD。"""
 
 from __future__ import annotations
 

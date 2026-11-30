@@ -21,14 +21,13 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 - 已安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（或 Docker Engine + Compose 插件）
 - 启动前确认 Docker daemon 正在运行
 
-> **首次启动必做**：仓库提供 `.env.example` 与 `config.example.yaml` 模板，**须复制为本地文件后再启动**：
+> **首次启动必做**：仓库已包含无密钥的 `config.yaml`；只需复制环境变量模板：
 >
 > ```bash
 > cp .env.example .env
-> cp config.example.yaml config.yaml
 > ```
 >
-> 然后编辑 `.env` 填入 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`；编辑 `config.yaml` 修改 `dashboard.auth` 密码等。`.env` 与 `config.yaml` 含密钥，已在 `.gitignore` 中忽略，不会提交到 GitHub。
+> 编辑 `.env` 填入 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`、`TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`、`INTERNAL_API_SECRET`。`.env` 含密钥，已在 `.gitignore` 中忽略；`config.yaml` 可直接提交与 pull。
 
 ---
 
@@ -39,27 +38,26 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 ```bash
 cd /path/to/money
 
-# 1. 复制环境变量模板（必须，否则无法启动）
+# 1. 复制环境变量模板（必须）
 cp .env.example .env
-# 编辑 .env 填入 TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID
+# 编辑 .env 填入：
+#   DASHBOARD_USERNAME / DASHBOARD_PASSWORD
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
+#   INTERNAL_API_SECRET（生产务必改成随机串）
 
-# 2. 复制策略配置模板并修改 Dashboard 登录
-cp config.example.yaml config.yaml
-# 编辑 config.yaml：dashboard.auth.username / password；生产环境修改 runtime.internal_api_secret
-
-# 3. VPS 公网访问：编辑 .env 中的 NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
+# 2. VPS 公网访问：编辑 .env 中的 NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
 #    例如 http://YOUR_VPS_IP:8000 和 ws://YOUR_VPS_IP:8000
 
-# 4. 构建并启动（监控 + API + Dashboard）
+# 3. 构建并启动（监控 + API + Dashboard）
 docker compose up -d --build
 
-# 5. 打开 Dashboard
+# 4. 打开 Dashboard
 #    http://localhost:3000  （VPS 则为 http://YOUR_VPS_IP:3000）
 
-# 6. 测试 Telegram
+# 5. 测试 Telegram
 docker compose run --rm monitor test-telegram
 
-# 7. 健康检查
+# 6. 健康检查
 curl http://localhost:8080/health          # monitor
 curl http://localhost:8000/api/health      # api（只读）
 ```
@@ -88,14 +86,11 @@ Binance 终端风格暗色 Dashboard，包含：
 
 ### 认证（Basic Auth）
 
-用户名密码配置在 `config.yaml`：
+用户名密码配置在 `.env`（优先于 `config.yaml`）：
 
-```yaml
-dashboard:
-  auth:
-    enabled: true
-    username: "admin"
-    password: "change_me_strong_password"
+```bash
+DASHBOARD_USERNAME=admin
+DASHBOARD_PASSWORD=your_strong_password
 ```
 
 浏览器访问 `http://<host>:3000` → 登录页输入上述账号。
@@ -246,10 +241,10 @@ curl -u admin:your_password http://localhost:8000/api/symbols/TUTUSDT
 docker compose up -d --build web
 ```
 
-修改 `config.yaml` 中 `dashboard.auth` 密码后，重启 monitor 与 api（web 无需 rebuild）：
+修改 `.env` 中 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` 后，重启 monitor 与 api（web 无需 rebuild）：
 
 ```bash
-docker compose restart monitor api
+docker compose up -d monitor api
 ```
 
 ### Telegram
@@ -320,9 +315,13 @@ tail -f logs/debug/c_signals.log
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
+| `DASHBOARD_USERNAME` | Dashboard 登录用户名 | `admin` |
+| `DASHBOARD_PASSWORD` | Dashboard 登录密码 | 强密码 |
+| `DASHBOARD_AUTH_ENABLED` | 是否启用登录（可选） | `true` |
 | `TELEGRAM_ENABLED` | 启用推送 | `true` |
 | `TELEGRAM_BOT_TOKEN` | Bot Token | 从 @BotFather 获取 |
 | `TELEGRAM_CHAT_ID` | 聊天 ID | 从 @userinfobot 获取 |
+| `INTERNAL_API_SECRET` | monitor↔api 内部通信密钥 | `openssl rand -hex 32` |
 | `MONITOR_ARGS` | Live 额外参数 | `--aggressive` |
 | `HEALTH_PORT` | 健康检查宿主机端口 | `8080` |
 | `API_PORT` | API 宿主机端口 | `8000` |

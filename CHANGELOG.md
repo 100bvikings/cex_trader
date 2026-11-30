@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-11-30 — 敏感配置迁入环境变量，`config.yaml` 可入库
+
+### 变更
+
+- Dashboard 登录、Telegram、内部 API secret **优先读环境变量**（覆盖 `config.yaml`）。
+- 仓库提交无密钥的 `config.yaml`（不再 gitignore）；首次部署只需 `cp .env.example .env` 填密。
+- `docker-compose.yml` / `docker-compose.prod.yml`：api 容器也加载 `.env` 与 Dashboard / INTERNAL_API_SECRET。
+
+### 环境变量
+
+| 变量 | 用途 |
+|------|------|
+| `DASHBOARD_USERNAME` | Dashboard 用户名 |
+| `DASHBOARD_PASSWORD` | Dashboard 密码 |
+| `DASHBOARD_AUTH_ENABLED` | 是否启用登录（可选） |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_ENABLED` | Telegram |
+| `INTERNAL_API_SECRET` | monitor↔api 内部密钥 |
+
+### 已有 VPS 迁移
+
+1. 把旧 `config.yaml` 里的账号密码 / Telegram / `internal_api_secret` 写入 `.env`
+2. `git pull`（采用仓库中的无密钥 `config.yaml`；若本地有改动的 `config.yaml` 先备份再覆盖）
+3. `docker compose up -d`（或走 CI 部署）
+
+---
+
 ## 2026-11-30 — 实盘亏损归因修正（移除 90 分豁免 / 僵尸单提前退出 / 巡检峰值）
 
 ### 背景
@@ -28,19 +54,14 @@
 
 ### 部署
 
+策略修正已写入仓库中的 `config.yaml`（含 `stagnant_exit`、形态分值等）。密钥走 `.env` 后：
+
 ```bash
 git pull
-
-# 一键迁移本地 config.yaml（自动备份；幂等，可重复执行）
-python3 scripts/migrate_config.py
-# 宿主机没有 python3+pyyaml 时，先 build 再在容器里跑：
-#   docker compose build monitor && \
-#   docker compose run --rm monitor sh -c "cd /app && python scripts/migrate_config.py"
-
 docker compose build monitor api && docker compose up -d
 ```
 
-`scripts/migrate_config.py` 对本地 `config.yaml` 做三件事：删除失效豁免键（`exclude_score_ranges` / `confirm_1h_exempt_min_score` / `rsi_exempt_min_score`）、`three_white_soldiers` 分值 → 10、在两处 `sell_risk` 下补 `stagnant_exit`（8h / +1%）。逐行编辑保留注释，改前备份 `config.yaml.bak-<时间戳>`，改后 YAML 校验失败自动回滚。豁免键即使不删也已失效（代码级移除），但 `stagnant_exit` 必须加到 `config.yaml` 才会启用。
+（或 merge 到 `main` 后由 CI 自动执行同等步骤。）
 
 ## 2026-08-11 — Live 切换为 1h 混合策略
 

@@ -1,5 +1,5 @@
 # 合并 / 推送到 main 时自动部署到 VPS：
-#   SSH → git pull →（可选）migrate_config.py → docker compose build → up -d → 健康检查
+#   SSH → git pull → docker compose build → up -d → 健康检查
 #
 # 需要的 Repository secrets（Settings → Secrets and variables → Actions）：
 #   VPS_HOST         VPS IP 或域名（如 realmanyu.com）

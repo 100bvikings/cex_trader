@@ -8,7 +8,8 @@
 # 环境变量（可选）：
 #   COMPOSE_FILE=docker-compose.yml   # 默认本机构建用的 compose
 #   BUILD_SERVICES="monitor api"      # 默认；需要前端时设为 "monitor api web"
-#   SKIP_MIGRATE=1                    # 跳过 config 迁移脚本
+#
+# 前置：config.yaml 随仓库提供（无密钥）；密钥写在 .env
 
 set -euo pipefail
 
@@ -18,7 +19,6 @@ cd "$ROOT"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
 BUILD_SERVICES="${BUILD_SERVICES:-monitor api}"
-SKIP_MIGRATE="${SKIP_MIGRATE:-0}"
 
 log() { printf '[remote-deploy] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -26,7 +26,7 @@ die() { log "ERROR: $*" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || die "docker 未安装"
 [[ -f "$COMPOSE_FILE" ]] || die "找不到 $COMPOSE_FILE"
 [[ -f "$ENV_FILE" ]] || die "找不到 $ENV_FILE（先 cp .env.example .env 并配置）"
-[[ -f config.yaml ]] || die "找不到 config.yaml"
+[[ -f config.yaml ]] || die "找不到 config.yaml（git pull 后应已存在；密钥请写在 .env）"
 
 compose() {
   docker compose -f "$COMPOSE_FILE" "$@"
@@ -53,16 +53,6 @@ wait_healthy() {
 set -a && source "$ENV_FILE" && set +a
 
 log "compose=$COMPOSE_FILE  build=[$BUILD_SERVICES]"
-
-if [[ "$SKIP_MIGRATE" != "1" && -f scripts/migrate_config.py ]]; then
-  log "迁移 config.yaml（幂等）..."
-  if command -v python3 >/dev/null 2>&1; then
-    python3 scripts/migrate_config.py || die "config.yaml 迁移失败"
-  else
-    compose run --rm --no-deps -v "$ROOT:/app" -w /app monitor \
-      sh -c "python scripts/migrate_config.py" || die "config.yaml 迁移失败"
-  fi
-fi
 
 log "构建镜像: $BUILD_SERVICES"
 # shellcheck disable=SC2086
