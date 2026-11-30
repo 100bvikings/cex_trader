@@ -75,7 +75,7 @@ cat deploy_key.pub >> ~/.ssh/authorized_keys     # 在 VPS 上执行
 
 - 项目目录是 git 仓库且 `git pull` 无需交互（已配好凭据），当前在 `main` 分支
 - `.env` 含 `DOCKERHUB_USER=<同 DOCKERHUB_USERNAME>`；私有镜像仓库时已 `docker login`
-- `config.yaml` 存在（迁移由 CI 自动跑，无需宿主机 Python）
+- `config.yaml` 随仓库提供（无密钥）；`.env` 已填 `DASHBOARD_*` / `TELEGRAM_*` / `INTERNAL_API_SECRET`
 
 ### 0.2 使用与验证
 
@@ -392,7 +392,7 @@ curl -sI http://127.0.0.1:3000
 http://YOUR_EC2_PUBLIC_IP:3000
 ```
 
-用 `config.yaml` 里的 Dashboard 账号登录。
+用 `.env` 里的 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` 登录。
 
 ### 3.8 更新镜像（发新版本后）
 
@@ -425,9 +425,9 @@ docker compose -f docker-compose.prod.yml logs -f web
 |------------|------|
 | `~/money/data/trades.db` | 告警、交易、持仓 |
 | `~/money/logs/` | 运行日志 |
-| `~/money/config.yaml` | 策略与 Dashboard 配置 |
+| `~/money/config.yaml` | 策略配置（无密钥，可入库） |
 
-备份重点：`data/` + `config.yaml`（不要提交含密钥的文件到公开仓库）。
+备份重点：`data/` + `.env`（不要提交含密钥的 `.env`）。
 
 ---
 

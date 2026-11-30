@@ -8,7 +8,7 @@
 # 前置：
 #   - .env 含 DOCKERHUB_USER（镜像命名空间）；IMAGE_TAG 由本脚本维护
 #   - 镜像为私有仓库时主机已 docker login
-#   - config.yaml 存在（迁移脚本会在容器内幂等更新它）
+#   - config.yaml 由 git 仓库提供（无密钥）；密钥在 .env
 
 set -euo pipefail
 
@@ -26,7 +26,7 @@ die() { log "ERROR: $*" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || die "docker 未安装"
 [[ -f "$COMPOSE_FILE" ]] || die "找不到 $COMPOSE_FILE"
 [[ -f "$ENV_FILE" ]] || die "找不到 $ENV_FILE（先 cp .env.example .env 并配置）"
-[[ -f config.yaml ]] || die "找不到 config.yaml（先 cp config.example.yaml config.yaml 并配置）"
+[[ -f config.yaml ]] || die "找不到 config.yaml（git pull 后应已存在；密钥请写在 .env）"
 
 # shellcheck disable=SC1090
 set -a && source "$ENV_FILE" && set +a
