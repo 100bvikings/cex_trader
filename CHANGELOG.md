@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-11-30 — 修复：CI 部署默认重建前端 web
+
+此前 Deploy 只 build `monitor api`，Dashboard 容器一直跑旧镜像，导致币种页「现货 / 永续」K 线 Tab 等 UI 上不了线。`remote_deploy.sh` 默认改为 `monitor api web`。
+
+---
+
 ## 2026-11-30 — F3–F6：funding / UI / 开空信号 / 实盘骨架
 
 ### F3

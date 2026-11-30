@@ -45,7 +45,7 @@ push main → Actions SSH 到 VPS
               → 健康检查 monitor:8080 / api:8000
 ```
 
-默认在 **VPS 本机 build**（`docker-compose.yml`），与你手动执行的命令一致。若也要重建前端，在 VPS 的 `.env` 加一行：`BUILD_SERVICES=monitor api web`。
+默认在 **VPS 本机 build**（`docker-compose.yml`）并重建 `monitor api web` 三个服务。若只要后端，可在 VPS `.env` 设：`BUILD_SERVICES=monitor api`。
 
 ### 0.1 一次性配置（配好后 merge 就会自动部署）
 
