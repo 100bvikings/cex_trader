@@ -7,7 +7,7 @@
 #
 # 环境变量（可选）：
 #   COMPOSE_FILE=docker-compose.yml   # 默认本机构建用的 compose
-#   BUILD_SERVICES="monitor api"      # 默认；需要前端时设为 "monitor api web"
+#   BUILD_SERVICES="monitor api web"  # 默认三者都重建；可在 .env 覆盖
 #
 # 前置：config.yaml 随仓库提供（无密钥）；密钥写在 .env
 
@@ -18,7 +18,8 @@ cd "$ROOT"
 
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
-BUILD_SERVICES="${BUILD_SERVICES:-monitor api}"
+# 默认包含 web：Dashboard UI 变更否则不会出现在线上
+BUILD_SERVICES="${BUILD_SERVICES:-monitor api web}"
 
 log() { printf '[remote-deploy] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
