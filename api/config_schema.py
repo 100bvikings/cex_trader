@@ -99,6 +99,20 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
             ),
             _f("scoring.sell_risk.max_hold_hours", "最长持仓小时", step=1, min=1),
             _f("scoring.sell_risk.hard_rules_override", "硬规则优先", type="boolean"),
+            _f("scoring.sell_risk.stagnant_exit.enabled", "僵尸单提前退出", type="boolean"),
+            _f(
+                "scoring.sell_risk.stagnant_exit.min_hold_hours",
+                "僵尸单判定小时",
+                step=1,
+                min=1,
+                hint="持仓满此小时数仍未达最低浮盈则提前平仓",
+            ),
+            _f(
+                "scoring.sell_risk.stagnant_exit.max_pnl_pct",
+                "僵尸单最低浮盈 %",
+                step=0.5,
+                hint="浮盈低于此值视为僵尸单",
+            ),
         ],
     },
     {

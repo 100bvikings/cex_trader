@@ -91,6 +91,11 @@ class SellDetector:
             )
             if trail_sig:
                 return trail_sig
+            stagnant_sig = self._check_stagnant_exit(
+                symbol, price, signal_time, pnl_pct, entry_price, entry_time
+            )
+            if stagnant_sig:
+                return stagnant_sig
             if signal_time - entry_time >= timedelta(hours=max_hold):
                 return self._make_hard(symbol, price, signal_time, "SELL_TIME_STOP", pnl_pct, entry_price)
 
@@ -150,6 +155,41 @@ class SellDetector:
                 f"峰值${peak_price:.6g} 峰值盈{peak_pnl_pct:+.1f}% "
                 f"回撤{dd:.1f}%≥{trail_pct:g}%"
             ),
+        )
+
+    def _check_stagnant_exit(
+        self,
+        symbol: str,
+        price: float,
+        signal_time: datetime,
+        pnl_pct: float,
+        entry_price: float,
+        entry_time: datetime,
+    ) -> SellSignal | None:
+        """僵尸单提前退出：持仓满 min_hold_hours 仍未达最低浮盈则平仓。
+
+        实盘归因（2026-08~11）：45% 的交易以 SELL_TIME_STOP 离场、合计 -850 U，
+        且亏损单持仓中位数 16h = max_hold 上限，而盈利单中位仅 4.7h。
+        行情没来就提前释放仓位槽，而不是躺满 max_hold 慢慢流血。
+        """
+        cfg = self.risk.get("stagnant_exit", {})
+        if not cfg.get("enabled"):
+            return None
+        min_hold = float(cfg.get("min_hold_hours", 8))
+        max_pnl = float(cfg.get("max_pnl_pct", 1.0))
+        held = signal_time - entry_time
+        if held < timedelta(hours=min_hold):
+            return None
+        if pnl_pct >= max_pnl:
+            return None
+        return self._make_hard(
+            symbol,
+            price,
+            signal_time,
+            "SELL_STAGNANT",
+            pnl_pct,
+            entry_price,
+            extra=f"持仓{held.total_seconds() / 3600:.1f}h 浮盈<{max_pnl:g}%",
         )
 
     def _check_ema_death_cross(

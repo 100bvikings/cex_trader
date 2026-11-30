@@ -5,33 +5,22 @@ from __future__ import annotations
 from core.models import PumpMetrics, ScoreBreakdown
 
 
-def _score_in_excluded_ranges(total: float, buy_triggers: dict) -> tuple[bool, str]:
-    for raw in buy_triggers.get("exclude_score_ranges") or []:
-        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
-            continue
-        lo, hi = float(raw[0]), float(raw[1])
-        if lo <= total < hi:
-            return True, f"score {total:.1f} in excluded range [{lo}, {hi})"
-    return False, ""
-
-
 def passes_buy_guards(
     metrics: PumpMetrics,
     score: ScoreBreakdown,
     buy_triggers: dict,
 ) -> tuple[bool, str]:
-    """返回 (是否允许买入, 拒绝原因)。"""
-    excluded, reason = _score_in_excluded_ranges(score.total, buy_triggers)
-    if excluded:
-        return False, reason
+    """返回 (是否允许买入, 拒绝原因)。
 
+    注意：max_rsi 对所有信号一视同仁，不设高分豁免。
+    2026-08~11 实盘数据显示评分 ≥90 的豁免单止损率 33.6%（其余 15.3%），
+    是最大单一亏损源，故移除 rsi_exempt_min_score / exclude_score_ranges 支持。
+    """
     max_rsi = buy_triggers.get("max_rsi")
     if max_rsi is not None:
         rsi_val = score.details.get("rsi")
         if rsi_val is not None and float(rsi_val) > float(max_rsi):
-            exempt = buy_triggers.get("rsi_exempt_min_score")
-            if exempt is None or score.total < float(exempt):
-                return False, f"RSI {float(rsi_val):.1f} > {max_rsi}"
+            return False, f"RSI {float(rsi_val):.1f} > {max_rsi}"
 
     max_5m = buy_triggers.get("max_change_5m_pct")
     if max_5m is not None and metrics.change_5m_pct > float(max_5m):
