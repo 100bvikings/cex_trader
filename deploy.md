@@ -32,6 +32,60 @@ Event forward: monitor → POST api:8000/internal/events → WS 客户端
 
 ---
 
+## 〇、CI/CD 自动部署（GitHub Actions）
+
+合并 / 推送到 `main` 后自动部署，流程（`.github/workflows/deploy.yml`）：
+
+```
+push main → Actions 构建 monitor+web 镜像（linux/amd64，tag=ci-<短sha> 与 latest）
+         → push Docker Hub
+         → SSH 到 VPS：git pull → deploy/remote_deploy.sh <tag>
+              拉镜像 → 容器内跑 scripts/migrate_config.py（幂等）
+              → compose up -d → 健康检查（monitor:8080 / api:8000，最长 60s）
+              → 失败自动回滚上一个 IMAGE_TAG
+```
+
+构建放在 GitHub Actions 而非 VPS：小内存主机 build Next.js 容易 OOM，且部署期间服务不受构建负载影响。每次部署的镜像 tag 为 `ci-<git短sha>`，`.env` 的 `IMAGE_TAG` 由脚本维护，回滚历史可查。
+
+### 0.1 一次性配置
+
+**① 生成专用部署密钥（本地或 VPS 上执行，不要复用你的个人密钥）：**
+
+```bash
+ssh-keygen -t ed25519 -f deploy_key -N "" -C "github-actions-deploy"
+# 公钥追加到 VPS：
+cat deploy_key.pub >> ~/.ssh/authorized_keys     # 在 VPS 上执行
+```
+
+**② GitHub 仓库 → Settings → Secrets and variables → Actions → New repository secret，逐个添加：**
+
+| Secret | 值 | 必填 |
+|--------|----|------|
+| `DOCKERHUB_USERNAME` | Docker Hub 用户名（如 `100bviking`） | ✅ |
+| `DOCKERHUB_TOKEN` | Docker Hub Access Token（Hub → Account Settings → Personal access tokens，Read & Write） | ✅ |
+| `VPS_HOST` | VPS IP 或域名（如 `realmanyu.com`） | ✅ |
+| `VPS_USER` | SSH 用户（如 `ubuntu`） | ✅ |
+| `VPS_SSH_KEY` | `deploy_key` **私钥文件全文**（含首尾 BEGIN/END 行） | ✅ |
+| `VPS_PORT` | SSH 端口 | 默认 22 |
+| `VPS_DEPLOY_DIR` | 项目目录 | 默认 `$HOME/money` |
+
+> 私钥只贴进 GitHub Secrets，不要发给任何人或贴到聊天/代码里。配好后本地的 `deploy_key` 私钥文件即可删除。
+
+**③ VPS 前置条件（现有部署一般已满足）：**
+
+- 项目目录是 git 仓库且 `git pull` 无需交互（已配好凭据），当前在 `main` 分支
+- `.env` 含 `DOCKERHUB_USER=<同 DOCKERHUB_USERNAME>`；私有镜像仓库时已 `docker login`
+- `config.yaml` 存在（迁移由 CI 自动跑，无需宿主机 Python）
+
+### 0.2 使用与验证
+
+- 合并 PR 到 `main` 即自动部署；也可在 GitHub → Actions → Deploy → **Run workflow** 手动触发。
+- 部署结果看 Actions 日志：`remote-deploy` 前缀的输出含拉镜像、迁移、健康检查、成败与回滚信息。
+- 手动回滚：VPS 上改 `.env` 的 `IMAGE_TAG` 为任一历史 `ci-<sha>`，`docker compose -f docker-compose.prod.yml up -d`。
+- 原 `deploy/aws-redeploy.sh`（主机构建 + 手动 bump tag）保留，可作为 CI 不可用时的后备。
+
+---
+
 ## 一、本地首次部署（本机构建）
 
 ```bash
