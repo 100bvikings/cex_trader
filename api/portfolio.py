@@ -13,6 +13,34 @@ from core.timezone_util import (
 )
 from trading.fees import spot_fee_rate, unrealized_pnl
 from trading.futures_fees import unrealized_pnl_futures
+from trading.mode_util import is_binance_demo, trading_mode
+
+
+def exchange_cash_overrides(monitor_ref: Any | None) -> tuple[float | None, float | None]:
+    """Demo/实盘时从 monitor 取交易所余额；否则 (None, None) 走本地快照。"""
+    if monitor_ref is None:
+        return None, None
+    cfg = getattr(monitor_ref, "config", None) or {}
+    if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
+        return None, None
+    if hasattr(monitor_ref, "exchange_wallets"):
+        snap = monitor_ref.exchange_wallets()
+        return float(snap.get("spot", 0)), float(snap.get("usdt_m", 0))
+    spot = None
+    fut = None
+    paper = getattr(monitor_ref, "paper", None)
+    if paper is not None and hasattr(paper, "get_balance"):
+        try:
+            spot = float(paper.get_balance())
+        except Exception:
+            spot = None
+    fut_ex = getattr(monitor_ref, "futures_paper", None)
+    if fut_ex is not None and hasattr(fut_ex, "get_wallet_balance"):
+        try:
+            fut = float(fut_ex.get_wallet_balance())
+        except Exception:
+            fut = None
+    return spot, fut
 
 
 def _snapshot_prices(
@@ -76,13 +104,24 @@ def build_portfolio(
     initial_balance: float = 100_000.0,
     fee_rate: float | None = None,
     config: dict[str, Any] | None = None,
+    spot_cash_override: float | None = None,
+    futures_cash_override: float | None = None,
 ) -> dict[str, Any]:
-    """模拟盘资产：现货现金 + 现货持仓 + 合约钱包 + 合约未实现盈亏。"""
+    """资产：现货现金 + 现货持仓 + 合约钱包 + 合约未实现盈亏。
+
+    币安 Demo/实盘可传入 spot_cash_override / futures_cash_override（交易所余额）。
+    """
     if fee_rate is None:
         fee_rate = spot_fee_rate(config or {})
 
-    spot_cash = _wallet_balance(conn, run_id=run_id, wallet="spot", default=initial_balance)
-    futures_cash = _wallet_balance(conn, run_id=run_id, wallet="usdt_m", default=0.0)
+    if spot_cash_override is not None:
+        spot_cash = float(spot_cash_override)
+    else:
+        spot_cash = _wallet_balance(conn, run_id=run_id, wallet="spot", default=initial_balance)
+    if futures_cash_override is not None:
+        futures_cash = float(futures_cash_override)
+    else:
+        futures_cash = _wallet_balance(conn, run_id=run_id, wallet="usdt_m", default=0.0)
 
     rows = conn.execute(
         "SELECT * FROM positions WHERE status='open' AND run_id=?",
@@ -255,7 +294,7 @@ def build_balance_curve(
     trades = conn.execute(
         """SELECT side, price, quantity, position_id, signal_time, market
            FROM trade_records
-           WHERE mode='paper' AND run_id=? AND market='spot'
+           WHERE mode IN ('paper', 'binance_demo', 'live') AND run_id=? AND market='spot'
            ORDER BY signal_time ASC, id ASC""",
         (run_id,),
     ).fetchall()
@@ -336,7 +375,7 @@ def build_month_stats(
         """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
                   SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
            FROM trade_records
-           WHERE mode='paper' AND side='sell' AND signal_time >= ?""",
+           WHERE mode IN ('paper', 'binance_demo', 'live') AND side='sell' AND signal_time >= ?""",
         (start,),
     ).fetchone()
     closed = int(row["n"] or 0)

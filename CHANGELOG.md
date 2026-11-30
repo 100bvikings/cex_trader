@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-11-30 — 现货/合约切换币安 Demo Trading
+
+- `trading.mode: binance_demo`（可用 `TRADING_MODE` 覆盖）：下单走 `demo-api` / `demo-fapi`，手续费与资金费由交易所结算。
+- 新增 `LiveSpotExecutor`、完善 `LiveFuturesExecutor`；本地 paper 钱包充提在 Demo 模式下禁用。
+- 密钥：`.env` 中 `BINANCE_DEMO_API_KEY` / `BINANCE_DEMO_API_SECRET`（勿提交）；compose 已注入。
+- Portfolio / 钱包余额在 Demo 模式下读交易所账户。
+
+---
+
 ## 2026-11-30 — 修复：CI 部署默认重建前端 web
 
 此前 Deploy 只 build `monitor api`，Dashboard 容器一直跑旧镜像，导致币种页「现货 / 永续」K 线 Tab 等 UI 上不了线。`remote_deploy.sh` 默认改为 `monitor api web`。

@@ -64,8 +64,10 @@ from core.futures_signals import (
 )
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
+from trading.live_spot import LiveSpotExecutor
 from trading.models import TradeSignal
 from trading.futures_paper import PaperFuturesExecutor
+from trading.mode_util import is_binance_demo, trading_mode
 from trading.paper import PaperTradingExecutor
 from trading.wallets import DualWalletLedger
 
@@ -102,13 +104,19 @@ class LiveMonitor:
             spot_initial=float(paper_cfg.get("initial_balance_usdt", 100000)),
             futures_initial=float(fut_cfg.get("initial_balance_usdt", 0)),
         )
-        self.paper = PaperTradingExecutor(
+        self._paper_local = PaperTradingExecutor(
             config, self.db, run_id="live", wallets=self.wallets
         )
-        self.futures_paper = PaperFuturesExecutor(
+        self._futures_paper_local = PaperFuturesExecutor(
             config, self.db, self.wallets, run_id="live"
         )
-        self.live_futures = LiveFuturesExecutor(config)
+        self.live_spot = LiveSpotExecutor(
+            config, self.db, run_id="live", wallets=self.wallets
+        )
+        self.live_futures = LiveFuturesExecutor(
+            config, self.db, self.wallets, run_id="live"
+        )
+        self._bind_executors(config)
         self.registry = SymbolRegistry()
         self.listing = ListingDetector(config)
         self.windows = RollingWindowStore()
@@ -157,6 +165,20 @@ class LiveMonitor:
                 serializable[sym] = row
             self.db.set_runtime_state(conn, "futures_pump_store", serializable)
 
+    def _bind_executors(self, config: dict) -> None:
+        """paper 本地模拟 vs 币安 Demo/实盘执行器切换。"""
+        if is_binance_demo(config) or trading_mode(config) == "live":
+            self.paper = self.live_spot
+            self.futures_paper = self.live_futures
+            logger.info(
+                "Trading executors: exchange mode=%s (spot+futures)",
+                trading_mode(config),
+            )
+        else:
+            self.paper = self._paper_local
+            self.futures_paper = self._futures_paper_local
+            logger.info("Trading executors: local paper mode")
+
     def apply_config(self, config: dict) -> None:
         """热加载：更新内存中的策略配置，不中断 WebSocket。"""
         self.config = config
@@ -164,9 +186,11 @@ class LiveMonitor:
         self.scoring.set_pump_config(config.get("pump", {}))
         self.sell_detector = SellDetector(config, self.scoring, aggressive=self.aggressive)
         self.alert_manager.update_from_config(config)
-        self.paper.reload_config(config)
-        self.futures_paper.reload_config(config)
+        self._paper_local.reload_config(config)
+        self._futures_paper_local.reload_config(config)
+        self.live_spot.reload_config(config)
         self.live_futures.reload_config(config)
+        self._bind_executors(config)
         rc = config.get("alerts", {}).get("resonance", {})
         self.resonance.window_seconds = rc.get("window_seconds", self.resonance.window_seconds)
         self.resonance.bonus_score = rc.get("bonus_score", self.resonance.bonus_score)
@@ -264,6 +288,14 @@ class LiveMonitor:
                 interval,
             )
 
+    def exchange_wallets(self) -> dict[str, float]:
+        """Demo/实盘：从交易所读余额；本地 paper：读 DualWalletLedger。"""
+        if is_binance_demo(self.config) or trading_mode(self.config) == "live":
+            spot = float(self.live_spot.get_balance())
+            fut = float(self.live_futures.get_wallet_balance())
+            return {"spot": round(spot, 2), "usdt_m": round(fut, 2)}
+        return self.wallets.snapshot()
+
     def health(self) -> dict:
         return {
             "status": "ok",
@@ -271,7 +303,8 @@ class LiveMonitor:
             "alerts": self._stats["alerts"],
             "started": self._stats["started"],
             "balance": self.paper.get_balance(),
-            "wallets": self.wallets.snapshot(),
+            "wallets": self.exchange_wallets(),
+            "trading_mode": trading_mode(self.config),
             "futures_open": len(self.futures_paper.get_open_positions()),
             "live_futures_enabled": self.live_futures.enabled,
             "config_last_reload": self.config_manager.last_reload_at,
@@ -731,6 +764,9 @@ class LiveMonitor:
                 pass
 
     async def _maybe_settle_funding(self) -> None:
+        # 币安 Demo/实盘由交易所结算资金费，跳过本地扣减
+        if is_binance_demo(self.config) or trading_mode(self.config) == "live":
+            return
         if not self.futures_paper.enabled or not self.futures_paper.funding_enabled:
             return
         positions = self.futures_paper.get_open_positions()
