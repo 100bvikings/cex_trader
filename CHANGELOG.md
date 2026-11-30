@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-11-30 — 敏感配置迁入环境变量，`config.yaml` 可入库
+
+### 变更
+
+- Dashboard 登录、Telegram、内部 API secret **优先读环境变量**（覆盖 `config.yaml`）。
+- 仓库提交无密钥的 `config.yaml`（不再 gitignore）；首次部署只需 `cp .env.example .env` 填密。
+- `docker-compose.yml` / `docker-compose.prod.yml`：api 容器也加载 `.env` 与 Dashboard / INTERNAL_API_SECRET。
+
+### 环境变量
+
+| 变量 | 用途 |
+|------|------|
+| `DASHBOARD_USERNAME` | Dashboard 用户名 |
+| `DASHBOARD_PASSWORD` | Dashboard 密码 |
+| `DASHBOARD_AUTH_ENABLED` | 是否启用登录（可选） |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_ENABLED` | Telegram |
+| `INTERNAL_API_SECRET` | monitor↔api 内部密钥 |
+
+### 已有 VPS 迁移
+
+1. 把旧 `config.yaml` 里的账号密码 / Telegram / `internal_api_secret` 写入 `.env`
+2. `git pull`（采用仓库中的无密钥 `config.yaml`；若本地有改动的 `config.yaml` 先备份再覆盖）
+3. `docker compose up -d`（或走 CI 部署）
+
+---
+
 ## 2026-11-30 — 实盘亏损归因修正（移除 90 分豁免 / 僵尸单提前退出 / 巡检峰值）
 
 ### 背景

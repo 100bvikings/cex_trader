@@ -68,7 +68,7 @@ export default function LoginPage() {
           </button>
         </form>
         <p className="mt-6 text-center text-xs text-bn-muted">
-          默认账号见 config.yaml → dashboard.auth
+          账号密码见 .env → DASHBOARD_USERNAME / DASHBOARD_PASSWORD
         </p>
       </div>
     </div>

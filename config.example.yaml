@@ -1,6 +1,9 @@
-# 策略配置模板（可提交 git）
-# 首次使用：cp config.example.yaml config.yaml
-# 然后编辑 config.yaml 填入 dashboard 密码等敏感项；config.yaml 已被 .gitignore 忽略。
+# 策略配置（可提交 git）
+# 敏感项已迁至环境变量，见 .env.example：
+#   DASHBOARD_USERNAME / DASHBOARD_PASSWORD / DASHBOARD_AUTH_ENABLED
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID / TELEGRAM_ENABLED
+#   INTERNAL_API_SECRET
+# 首次：cp .env.example .env 后填入上述变量即可启动，无需再改本文件中的密钥。
 
 binance:
   spot_base_url: "https://api.binance.com"
@@ -255,8 +258,7 @@ onchain:
 
 telegram:
   enabled: true
-  bot_token: ""
-  chat_id: ""
+  # bot_token / chat_id 请用环境变量 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
   notify_levels: [S, A, B]
 
 websocket:
@@ -301,7 +303,7 @@ runtime:
   internal_api_port: 8081
   monitor_internal_url: http://monitor:8081
   event_forward_url: http://api:8000/internal/events
-  internal_api_secret: change-me-in-production
+  # internal_api_secret 请用环境变量 INTERNAL_API_SECRET
 
 dashboard:
   enabled: true
@@ -311,8 +313,7 @@ dashboard:
   - "*"
   auth:
     enabled: true
-    username: admin
-    password: change_me_strong_password
+    # username / password 请用环境变量 DASHBOARD_USERNAME / DASHBOARD_PASSWORD
 
 analysis:
   db_path: "data/trades.db"

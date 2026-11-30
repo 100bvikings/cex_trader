@@ -1,0 +1,398 @@
+# 策略配置（可提交 git）
+# 敏感项已迁至环境变量，见 .env.example：
+#   DASHBOARD_USERNAME / DASHBOARD_PASSWORD / DASHBOARD_AUTH_ENABLED
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID / TELEGRAM_ENABLED
+#   INTERNAL_API_SECRET
+# 首次：cp .env.example .env 后填入上述变量即可启动，无需再改本文件中的密钥。
+
+binance:
+  spot_base_url: "https://api.binance.com"
+  futures_base_url: "https://fapi.binance.com"
+  request_delay: 0.05
+
+markets:
+  spot:
+    enabled: true
+  usdt_m:
+    enabled: true
+
+filters:
+  spot:
+    volume_filter_enabled: true
+    min_quote_volume_24h: 1000000
+    max_quote_volume_24h: 500000000
+    exclude_symbols: [USDCUSDT, FDUSDUSDT, TUSDUSDT]
+  usdt_m:
+    volume_filter_enabled: false
+    min_quote_volume_24h: 1000000
+    exclude_symbols: []
+
+pump:
+  spot:
+    rolling_1m:
+      min_price_change_pct: 2.0
+      min_volume_ratio: 1.8
+    rolling_5m:
+      min_price_change_pct: 4.0
+      min_volume_ratio: 1.8
+    kline_15m:
+      min_price_change_pct: 8.0
+      min_volume_ratio: 1.5
+    kline_1h:
+      min_price_change_pct: 18.0
+      min_volume_ratio: 1.5
+    kline_4h:
+      min_price_change_pct: 25.0
+      min_volume_ratio: 1.3
+    kline_24h:
+      min_price_change_pct: 100.0
+  usdt_m:
+    rolling_1m:
+      min_price_change_pct: 5.0
+      min_volume_ratio: 3.0
+    rolling_5m:
+      min_price_change_pct: 10.0
+      min_volume_ratio: 2.5
+    kline_15m:
+      min_price_change_pct: 20.0
+      min_volume_ratio: 2.0
+    kline_1h:
+      min_price_change_pct: 30.0
+      min_volume_ratio: 1.8
+    kline_24h:
+      min_price_change_pct: 60.0
+
+listing:
+  poll_interval_seconds: 180
+  new_listing_hours: 4
+  keywords:
+    en: ["Will List", "Listing", "Launch", "Seed Tag", "Open Trading"]
+    zh: ["上线", "开放交易", "种子标签", "上市", "即将上线"]
+
+indicators:
+  rsi_period: 14
+  macd: [12, 26, 9]
+  ema: [20, 50]
+
+scoring:
+  alert_min_score: 48
+  strong_alert_min_score: 62
+  momentum_min_for_a: 35
+  max_penalty_points: 25
+  debug_log_c_level: true
+
+  bonuses:
+    multi_window: 10
+    momentum_volume_sync: 8
+
+  weights:
+    spot:
+      momentum: 0.25
+      volume_price: 0.25
+      technical: 0.20
+      chip_leverage: 0.10
+      catalyst: 0.15
+      flow: 0.05
+    usdt_m:
+      momentum: 0.20
+      volume_price: 0.20
+      technical: 0.15
+      chip_leverage: 0.25
+      catalyst: 0.10
+      flow: 0.10
+
+  dimensions:
+    momentum:
+      max_scores:
+        rolling_1m: 40
+        rolling_5m: 30
+        kline_15m: 20
+        acceleration: 10
+      acceleration_ratio: 2.0
+    volume_price:
+      taker_buy_ratio_bullish: 0.52
+      taker_buy_ratio_bearish: 0.45
+      obv_lookback: 6
+      volume_ratio_tiers: [1.5, 2.0, 3.0, 5.0]
+      volume_ratio_scores: [10, 18, 28, 35]
+    technical:
+      penalty_rsi_above: 92
+      penalty_rsi_above_points: -15
+      patterns:
+        enabled: true
+        active:
+        - bullish_engulfing
+        - bearish_engulfing
+        - hammer
+        - shooting_star
+        - three_white_soldiers
+        - breakout_high
+        scores:
+          bullish_engulfing: 12
+          bearish_engulfing: -8
+          hammer: 8
+          shooting_star: -10
+          three_white_soldiers: 10
+          breakout_high: 10
+        params:
+          hammer:
+            min_lower_shadow_body_ratio: 2.0
+            max_upper_shadow_body_ratio: 0.5
+          shooting_star:
+            min_upper_shadow_body_ratio: 2.0
+            max_lower_shadow_body_ratio: 0.5
+          three_white_soldiers:
+            max_shadow_body_ratio: 0.25
+            max_body_size_ratio: 1.5
+          breakout_high:
+            lookback_bars: 5
+            min_close_position: 0.75
+    chip_leverage:
+      spot:
+        large_trade_usdt_threshold: 10000
+      usdt_m:
+        funding_rate_hot: 0.001
+        oi_change_1h_bullish: 0.15
+    catalyst:
+      s_grade_triggers: [LISTING_ANNOUNCE, LISTING_LIVE]
+      new_listing_bonus: 35
+      keyword_bonus: 15
+    flow:
+      gainer_rank_top: 10
+      gainer_rank_top3_bonus: 15
+
+  sell:
+    alert_min_score: 40
+    strong_alert_min_score: 55
+    weights:
+      spot:
+        momentum: 0.30
+        volume_price: 0.25
+        technical: 0.25
+        chip_leverage: 0.10
+        catalyst: 0.05
+        flow: 0.05
+
+  sell_risk:
+    take_profit_pct: 30
+    stop_loss_pct: 8
+    trailing_stop_pct: 5
+    min_peak_arm_pct: 3
+    max_hold_hours: 24
+    hard_rules_override: true
+    stagnant_exit:
+      enabled: true
+      min_hold_hours: 8
+      max_pnl_pct: 1.0
+    ema_death_cross:
+      enabled: true
+      interval: "1d"
+      fast_period: 20
+      slow_period: 50
+
+alerts:
+  cooldown_minutes: 30
+  debug_log_c_level: true
+  resonance:
+    enabled: true
+    window_seconds: 300
+    bonus_score: 15
+    min_score_each_side: 50
+    suppress_individual: true
+
+backtest:
+  default_interval: "5m"
+  max_candles_per_request: 1500
+  replay_speed: 0
+  report_dir: "data/backtest_reports"
+  sweep:
+    enabled: false
+    param_grid:
+      pump.spot.rolling_5m.min_price_change_pct: [6, 8, 10, 12]
+      scoring.alert_min_score: [40, 50, 60]
+    optimize_for: "win_rate"
+
+trading:
+  enabled: true
+  mode: "paper"
+  buy_triggers:
+    alert_levels: [A]
+    alert_types: [PUMP_SPOT, RESONANCE]
+    min_score: 58
+    s_grade_always_buy: false
+    s_grade_buy_types: []
+    require_1h_confirm: true
+    min_change_1h_pct: 5.0
+    max_rsi: 80
+    min_quote_volume_24h: 1000000
+    repeat_alert_hours: 12
+    repeat_pullback_4h_pct: 2.0
+  paper:
+    initial_balance_usdt: 1500
+    position_size_mode: "fixed_usdt"
+    fixed_usdt: 7.5
+    max_open_positions: 10
+    max_position_per_symbol: 1
+    fee_rate: 0.001
+  live:
+    enabled: false
+    api_key: ""
+    api_secret: ""
+    spot_enabled: false
+    usdt_m_enabled: false
+    require_env_confirm: "LIVE_TRADING_CONFIRM=YES"
+
+onchain:
+  enabled: false
+  provider: "the_graph"
+  timeout_seconds: 10
+  cache_ttl_seconds: 3600
+  the_graph:
+    endpoint: ""
+    api_key: ""
+  custom:
+    base_url: ""
+  scoring:
+    top100_pct_above_90: -15
+    top100_pct_above_95: -25
+
+telegram:
+  enabled: true
+  # bot_token / chat_id 请用环境变量 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
+  notify_levels: [S, A, B]
+
+websocket:
+  reconnect_delay_seconds: 5
+  spot_url: "wss://stream.binance.com:9443/ws/!miniTicker@arr"
+  futures_url: "wss://fstream.binance.com/ws/!ticker@arr"
+
+runtime:
+  db_path: "data/trades.db"
+  log_dir: "logs"
+  health_port: 8080
+  position_patrol_seconds: 15
+  buy_alert_kline_interval: "4h"
+  sell_alert_kline_interval: "1h"
+  position_patrol_kline_interval: "1h"
+  market_quotes_refresh_seconds: 15
+  market_stats_seconds: 600
+  market_stats_top_symbols: 150
+  market_display:
+    min_quote_volume_24h: 0
+  gainer_scan:
+    enabled: true
+    interval_seconds: 900
+    top_n: 20
+    min_quote_volume_24h: 1000000
+    min_change_24h_pct: 5.0
+    rescan_cooldown_minutes: 30
+  stale_position_cleanup:
+    enabled: false
+    shanghai_hour: 0
+    shanghai_minute: 5
+    trigger_min_open: 10
+    target_max_open: 8
+    protect_min_profit_pct: 5.0
+    deep_loss_pct: -12.0
+    zombie_hours: 24.0
+    zombie_max_profit_pct: 3.0
+    momentum_hours: 12.0
+    momentum_max_change_4h_pct: 0.0
+  chart_cache_seconds: 120
+  api_mode: external
+  internal_api_port: 8081
+  monitor_internal_url: http://monitor:8081
+  event_forward_url: http://api:8000/internal/events
+  # internal_api_secret 请用环境变量 INTERNAL_API_SECRET
+
+dashboard:
+  enabled: true
+  api_host: "0.0.0.0"
+  api_port: 8000
+  cors_origins:
+  - "*"
+  auth:
+    enabled: true
+    # username / password 请用环境变量 DASHBOARD_USERNAME / DASHBOARD_PASSWORD
+
+analysis:
+  db_path: "data/trades.db"
+  alert_log_enabled: true
+  alert_log_include_c_level: false
+
+aggressive_mode:
+  enabled: false
+  pump:
+    spot:
+      rolling_1m:
+        min_price_change_pct: 1.5
+        min_volume_ratio: 1.5
+      rolling_5m:
+        min_price_change_pct: 3.0
+        min_volume_ratio: 1.5
+      kline_15m:
+        min_price_change_pct: 6.0
+        min_volume_ratio: 1.3
+      kline_1h:
+        min_price_change_pct: 12.0
+        min_volume_ratio: 1.3
+      kline_4h:
+        min_price_change_pct: 18.0
+        min_volume_ratio: 1.2
+      kline_24h:
+        min_price_change_pct: 200.0
+  scoring:
+    alert_min_score: 42
+    strong_alert_min_score: 52
+    momentum_min_for_a: 28
+    bonuses:
+      multi_window: 12
+      momentum_volume_sync: 10
+    sell:
+      alert_min_score: 40
+      strong_alert_min_score: 55
+  trading:
+    buy_triggers:
+      alert_levels: [A]
+      alert_types: [PUMP_SPOT, RESONANCE]
+      min_score: 58
+      require_1h_confirm: true
+      min_change_1h_pct: 5.0
+      max_rsi: 80
+      min_quote_volume_24h: 1000000
+      repeat_alert_hours: 12
+      repeat_pullback_4h_pct: 2.0
+    position_by_level:
+      S: 0.05
+      A: 0.05
+    max_position_pct_equity: 0.15
+    max_position_per_symbol: 1
+    max_open_positions: 10
+    stop_buy_after_loss:
+      enabled: true
+      cooldown_hours: 24
+      min_loss_pct: -5
+      scope: symbol
+    stop_buy_after_win:
+      enabled: false
+      min_pnl_pct: 200
+      scope: session
+  sell_risk:
+    take_profit_pct: 12
+    trailing_stop_pct: 4
+    min_peak_arm_pct: 3
+    stop_loss_pct: 10
+    max_hold_hours: 16
+    disable_soft_sell: false
+    hard_rules_override: true
+    stagnant_exit:
+      enabled: true
+      min_hold_hours: 8
+      max_pnl_pct: 1.0
+    ema_death_cross:
+      enabled: true
+      interval: "1d"
+      fast_period: 20
+      slow_period: 50
+  alerts:
+    cooldown_minutes: 30

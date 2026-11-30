@@ -23,8 +23,23 @@ def _load_dotenv() -> None:
             os.environ[key] = value
 
 
+def _env_bool(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
 def apply_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
-    """环境变量覆盖敏感配置（优先于 config.yaml）。"""
+    """环境变量覆盖敏感配置（优先于 config.yaml）。
+
+    支持的变量见仓库根目录 `.env.example`。
+    """
     tg = cfg.setdefault("telegram", {})
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -32,8 +47,25 @@ def apply_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
         tg["bot_token"] = token
     if chat_id:
         tg["chat_id"] = chat_id
-    if os.environ.get("TELEGRAM_ENABLED", "").lower() in ("1", "true", "yes"):
-        tg["enabled"] = True
+    tg_enabled = _env_bool("TELEGRAM_ENABLED")
+    if tg_enabled is not None:
+        tg["enabled"] = tg_enabled
+
+    auth = cfg.setdefault("dashboard", {}).setdefault("auth", {})
+    username = os.environ.get("DASHBOARD_USERNAME", "").strip()
+    password = os.environ.get("DASHBOARD_PASSWORD", "").strip()
+    if username:
+        auth["username"] = username
+    if password:
+        auth["password"] = password
+    auth_enabled = _env_bool("DASHBOARD_AUTH_ENABLED")
+    if auth_enabled is not None:
+        auth["enabled"] = auth_enabled
+
+    secret = os.environ.get("INTERNAL_API_SECRET", "").strip()
+    if secret:
+        cfg.setdefault("runtime", {})["internal_api_secret"] = secret
+
     return cfg
 
 
