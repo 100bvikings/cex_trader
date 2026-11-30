@@ -1,0 +1,143 @@
+"""合约持仓巡检 — 多空对称止盈止损（空头用 trough）。"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from binance.rest_client import BinanceRestClient
+from core.models import AlertLevel, Candle, Market, ScoreBreakdown
+from core.sell_detector import SellSignal
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class FuturesPatrolHit:
+    sell: SellSignal
+    position: dict[str, Any]
+    mark_price: float
+
+
+def _parse_entry(entry_time: Any) -> datetime:
+    try:
+        dt = datetime.fromisoformat(str(entry_time).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc)
+
+
+def _pnl_pct(side: str, entry: float, mark: float) -> float:
+    if entry <= 0:
+        return 0.0
+    if side == "SHORT":
+        return (entry - mark) / entry * 100
+    return (mark - entry) / entry * 100
+
+
+def evaluate_futures_positions(
+    *,
+    positions: list[dict[str, Any]],
+    rest: BinanceRestClient,
+    risk: dict[str, Any],
+    db: Any,
+    signal_time: datetime | None = None,
+) -> list[FuturesPatrolHit]:
+    """对 USDT-M 持仓做硬规则平仓检测，并更新 peak/trough。"""
+    if not positions:
+        return []
+    now = signal_time or datetime.now(timezone.utc)
+    hits: list[FuturesPatrolHit] = []
+    hard = bool(risk.get("hard_rules_override", True))
+    tp = risk.get("take_profit_pct")
+    sl = float(risk.get("stop_loss_pct", 8))
+    trail = float(risk.get("trailing_stop_pct", 12))
+    max_hold = float(risk.get("max_hold_hours", 48))
+    min_peak_arm = float(risk.get("min_peak_arm_pct") or risk.get("min_trail_profit_pct") or 0)
+
+    symbols = sorted({p["symbol"] for p in positions})
+    marks = rest.get_futures_prices(symbols)
+
+    for pos in positions:
+        symbol = pos["symbol"]
+        mark = float(marks.get(symbol) or 0)
+        if mark <= 0:
+            continue
+        side = str(pos.get("position_side") or "LONG").upper()
+        if side not in ("LONG", "SHORT"):
+            side = "LONG"
+        entry = float(pos["entry_price"])
+        pnl = _pnl_pct(side, entry, mark)
+        peak = float(pos.get("peak_price") or entry)
+        trough = float(pos.get("trough_price") or entry)
+
+        # 更新极值（持久化由 monitor.update_extremes 负责）
+        if mark > peak:
+            peak = mark
+            pos["peak_price"] = peak
+        if mark < trough:
+            trough = mark
+            pos["trough_price"] = trough
+
+        entry_dt = _parse_entry(pos.get("entry_time"))
+        reason: str | None = None
+        alert_type = "SELL_SOFT"
+
+        if hard:
+            if tp is not None and float(tp) < 9000 and pnl >= float(tp):
+                reason = f"合约止盈 {pnl:+.1f}%"
+                alert_type = "FUT_TAKE_PROFIT"
+            elif pnl <= -sl:
+                reason = f"合约止损 {pnl:+.1f}%"
+                alert_type = "FUT_STOP_LOSS"
+            else:
+                # 移动止盈：多头看峰值回撤；空头看谷值反弹
+                if side == "LONG" and peak > entry:
+                    peak_pnl = (peak - entry) / entry * 100
+                    if peak_pnl >= min_peak_arm:
+                        dd = (peak - mark) / peak * 100
+                        if trail < 9000 and dd >= trail:
+                            reason = f"合约移动止盈 峰值回撤{dd:.1f}%"
+                            alert_type = "FUT_TRAILING_STOP"
+                elif side == "SHORT" and trough < entry:
+                    trough_pnl = (entry - trough) / entry * 100
+                    if trough_pnl >= min_peak_arm:
+                        bounce = (mark - trough) / trough * 100 if trough > 0 else 0
+                        if trail < 9000 and bounce >= trail:
+                            reason = f"合约移动止盈 谷值反弹{bounce:.1f}%"
+                            alert_type = "FUT_TRAILING_STOP"
+            if reason is None and now - entry_dt >= timedelta(hours=max_hold):
+                reason = f"合约超时平仓 {pnl:+.1f}%"
+                alert_type = "FUT_TIME_STOP"
+
+        if not reason:
+            continue
+
+        sell = SellSignal(
+            symbol=symbol,
+            market=Market.USDT_M,
+            alert_type=alert_type,
+            level=AlertLevel.A,
+            score=ScoreBreakdown(
+                total=100.0,
+                details={"hard_rule": True, "pnl_pct": round(pnl, 2), "side": side},
+            ),
+            price=mark,
+            reason=reason,
+            signal_time=now,
+            hard_rule=True,
+        )
+        hits.append(FuturesPatrolHit(sell=sell, position=pos, mark_price=mark))
+
+    return hits
+
+
+def fetch_futures_candles(
+    rest: BinanceRestClient, symbol: str, interval: str = "5m", limit: int = 72
+) -> list[Candle]:
+    raw = rest.get_klines(symbol, interval, market="usdt_m", limit=limit)
+    return [Candle.from_kline(k) for k in raw]

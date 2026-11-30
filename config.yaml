@@ -242,7 +242,30 @@ trading:
     fixed_margin_usdt: 50
     max_open_positions: 20
     fee_rate: 0.0004
+    maker_fee_rate: 0.0002
+    taker_fee_rate: 0.0004
     maintenance_margin_rate: 0.004
+    funding_enabled: true
+    funding_check_seconds: 60
+    open_triggers:
+      long:
+        enabled: false
+        alert_types: [PUMP_USDT_M, RESONANCE]
+        alert_levels: [A, S]
+        min_score: 60
+      short:
+        enabled: true
+        mode: exhaustion
+        pump_alert_types: [PUMP_USDT_M, RESONANCE]
+        pump_lookback_hours: 6
+        min_pump_score: 55
+        pullback_pct: 8
+    risk:
+      stop_loss_pct: 8
+      take_profit_pct: 9000
+      trailing_stop_pct: 12
+      min_peak_arm_pct: 5
+      max_hold_hours: 48
   live:
     enabled: false
     api_key: ""

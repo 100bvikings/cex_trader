@@ -67,6 +67,7 @@ export default function SymbolPage() {
   const [chartLoading, setChartLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(true);
   const [interval, setInterval_] = useState("5m");
+  const [market, setMarket] = useState<"spot" | "usdt_m">("spot");
   const [focusTime, setFocusTime] = useState<number | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -98,13 +99,13 @@ export default function SymbolPage() {
   }, [symbol]);
 
   const loadChart = useCallback(
-    (iv: string) => {
+    (iv: string, mkt: "spot" | "usdt_m") => {
       if (!symbol) return;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
 
-      const cached = getCachedChart(symbol, iv);
+      const cached = getCachedChart(symbol, iv, mkt);
       if (cached) {
         setChart(cached);
         setChartLoading(false);
@@ -121,7 +122,8 @@ export default function SymbolPage() {
             setChartLoading(false);
           }
         },
-        ac.signal
+        ac.signal,
+        mkt
       )
         .then((data) => {
           if (!ac.signal.aborted) setChart(data);
@@ -137,16 +139,16 @@ export default function SymbolPage() {
   );
 
   useEffect(() => {
-    loadChart(interval);
+    loadChart(interval, market);
     return () => abortRef.current?.abort();
-  }, [symbol, interval, loadChart]);
+  }, [symbol, interval, market, loadChart]);
 
   useEffect(() => {
     if (!symbol) return;
     CHART_INTERVALS.forEach((iv) => {
-      if (iv !== interval) prefetchChart(symbol, iv);
+      if (iv !== interval) prefetchChart(symbol, iv, market);
     });
-  }, [symbol, interval]);
+  }, [symbol, interval, market]);
 
   const handleFocusAlert = (alert: AlertItem) => {
     setSelectedAlertId(alert.id ?? null);
@@ -188,19 +190,40 @@ export default function SymbolPage() {
             {ticker ? " · 价格每 5s 刷新" : ""}
           </p>
         </div>
-        <div className="flex gap-2">
-          {CHART_INTERVALS.map((iv) => (
-            <button
-              key={iv}
-              onMouseEnter={() => symbol && prefetchChart(symbol, iv)}
-              onClick={() => setInterval_(iv)}
-              className={`rounded px-3 py-1 text-sm ${
-                interval === iv ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
-              }`}
-            >
-              {iv}
-            </button>
-          ))}
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex gap-2">
+            {(
+              [
+                ["spot", "现货"],
+                ["usdt_m", "永续"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMarket(id)}
+                className={`rounded px-3 py-1 text-sm ${
+                  market === id ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            {CHART_INTERVALS.map((iv) => (
+              <button
+                key={iv}
+                onMouseEnter={() => symbol && prefetchChart(symbol, iv, market)}
+                onClick={() => setInterval_(iv)}
+                className={`rounded px-3 py-1 text-sm ${
+                  interval === iv ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
+                }`}
+              >
+                {iv}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

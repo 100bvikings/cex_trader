@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-11-30 — F3–F6：funding / UI / 开空信号 / 实盘骨架
+
+### F3
+- 纸面资金费 8h 结算（`premiumIndex.lastFundingRate`）；`maker/taker` 手续费档位。
+- monitor `funding_settle_loop`；仓位累计 `funding_paid_usdt`。
+
+### F4
+- 总览双钱包/合约权益；币种页现货/永续 K 线 Tab；交易记录市场筛选与开平多空文案。
+
+### F5
+- 泵后衰竭开空（`open_triggers.short`）；合约巡检止盈止损（空头 trough 对称）。
+- 合约跟多默认关（`open_triggers.long.enabled: false`）。
+
+### F6
+- `LiveFuturesExecutor` fapi 骨架（杠杆/保证金/市价开平），默认关，需 `LIVE_TRADING_CONFIRM`。
+
+---
+
 ## 2026-11-30 — F1+F2：现货/合约双钱包 + USDT-M 纸面多空
 
 ### 能力

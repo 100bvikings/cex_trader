@@ -55,6 +55,15 @@ from runtime.state_store import (
     save_monitor_stats,
     save_resonance,
 )
+from core.futures_patrol import evaluate_futures_positions
+from core.futures_signals import (
+    check_short_exhaustion,
+    note_pump_for_short,
+    should_open_long_on_alert,
+    update_pump_peak,
+)
+from trading.funding import parse_premium_index, should_settle_slot
+from trading.live_futures import LiveFuturesExecutor
 from trading.models import TradeSignal
 from trading.futures_paper import PaperFuturesExecutor
 from trading.paper import PaperTradingExecutor
@@ -99,6 +108,7 @@ class LiveMonitor:
         self.futures_paper = PaperFuturesExecutor(
             config, self.db, self.wallets, run_id="live"
         )
+        self.live_futures = LiveFuturesExecutor(config)
         self.registry = SymbolRegistry()
         self.listing = ListingDetector(config)
         self.windows = RollingWindowStore()
@@ -108,6 +118,8 @@ class LiveMonitor:
         self._volume_cache: dict[str, float] = {}
         self._gainer_scan_ts: dict[str, datetime] = {}
         self._symbol_pump_alerts: dict[str, dict] = {}
+        self._futures_pump_store: dict[str, dict] = {}
+        self._funding_last_slot: str | None = None
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
 
@@ -121,11 +133,29 @@ class LiveMonitor:
             if stats:
                 self._stats.update({k: stats[k] for k in ("tickers", "alerts") if k in stats})
             load_resonance(self.db, conn, self.resonance)
+            funding = self.db.get_runtime_state(conn, "futures_funding")
+            if isinstance(funding, dict):
+                self._funding_last_slot = funding.get("last_slot")
+            pumps = self.db.get_runtime_state(conn, "futures_pump_store")
+            if isinstance(pumps, dict):
+                self._futures_pump_store = pumps
 
     def _persist_runtime_state(self) -> None:
         with self.db.session() as conn:
             save_resonance(self.db, conn, self.resonance)
             save_monitor_stats(self.db, conn, self._stats)
+            self.db.set_runtime_state(
+                conn, "futures_funding", {"last_slot": self._funding_last_slot}
+            )
+            # 序列化 datetime
+            serializable = {}
+            for sym, meta in self._futures_pump_store.items():
+                row = dict(meta)
+                t = row.get("time")
+                if isinstance(t, datetime):
+                    row["time"] = t.isoformat()
+                serializable[sym] = row
+            self.db.set_runtime_state(conn, "futures_pump_store", serializable)
 
     def apply_config(self, config: dict) -> None:
         """热加载：更新内存中的策略配置，不中断 WebSocket。"""
@@ -136,6 +166,7 @@ class LiveMonitor:
         self.alert_manager.update_from_config(config)
         self.paper.reload_config(config)
         self.futures_paper.reload_config(config)
+        self.live_futures.reload_config(config)
         rc = config.get("alerts", {}).get("resonance", {})
         self.resonance.window_seconds = rc.get("window_seconds", self.resonance.window_seconds)
         self.resonance.bonus_score = rc.get("bonus_score", self.resonance.bonus_score)
@@ -240,6 +271,9 @@ class LiveMonitor:
             "alerts": self._stats["alerts"],
             "started": self._stats["started"],
             "balance": self.paper.get_balance(),
+            "wallets": self.wallets.snapshot(),
+            "futures_open": len(self.futures_paper.get_open_positions()),
+            "live_futures_enabled": self.live_futures.enabled,
             "config_last_reload": self.config_manager.last_reload_at,
             "aggressive_mode": self.aggressive,
         }
@@ -304,6 +338,11 @@ class LiveMonitor:
         sym = ticker.get("s", "")
         if not sym.endswith("USDT"):
             return
+        price = float(ticker.get("c", 0) or 0)
+        # 衰竭开空：即使未达泵阈值，也跟踪已记录的泵币价格
+        if market == "usdt_m" and sym in self._futures_pump_store and price > 0:
+            await self._maybe_open_short_exhaustion(sym, price)
+
         w = self.windows.update_from_ticker(ticker)
         mkt = Market.SPOT if market == "spot" else Market.USDT_M
         pump_cfg = self.config.get("pump", {}).get(mkt.value, {})
@@ -321,7 +360,7 @@ class LiveMonitor:
         except (TypeError, ValueError):
             pass
 
-        await self._analyze_symbol(sym, mkt, float(ticker.get("c", 0)), quote_volume_24h=self._volume_cache.get(sym))
+        await self._analyze_symbol(sym, mkt, price, quote_volume_24h=self._volume_cache.get(sym))
 
     async def _analyze_symbol(
         self,
@@ -419,9 +458,130 @@ class LiveMonitor:
                     interval=interval,
                     quote_volume_24h=quote_volume_24h,
                 )
+                await self._emit_futures_from_alert(
+                    conn,
+                    symbol=symbol,
+                    market=market,
+                    alert_type=alert_type,
+                    level=level,
+                    score=score,
+                    price=price,
+                    signal_time=signal_time,
+                    alert_id=alert_id,
+                )
 
         except Exception as exc:
             logger.debug("Analyze %s failed: %s", symbol, exc)
+
+    async def _emit_futures_from_alert(
+        self,
+        conn,
+        *,
+        symbol: str,
+        market: Market,
+        alert_type: str,
+        level: AlertLevel,
+        score: ScoreBreakdown,
+        price: float,
+        signal_time: datetime,
+        alert_id: int | None,
+    ) -> None:
+        """合约开仓：可选跟多；泵告警记入衰竭开空候选。"""
+        if not self.futures_paper.enabled:
+            return
+        # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
+        is_fut_alert = alert_type in ("PUMP_USDT_M", "RESONANCE") or market == Market.USDT_M
+        if is_fut_alert:
+            note_pump_for_short(
+                self._futures_pump_store,
+                symbol=symbol,
+                price=price,
+                score=score.total,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                config=self.config,
+            )
+        if should_open_long_on_alert(
+            self.config,
+            alert_type=alert_type,
+            alert_level=level.value,
+            score=score.total,
+        ):
+            try:
+                rec = self.futures_paper.open_position(
+                    conn,
+                    symbol=symbol,
+                    side="LONG",
+                    price=price,
+                    signal_time=signal_time,
+                    alert_type=alert_type,
+                    alert_level=level.value,
+                    score=score.total,
+                )
+                if rec:
+                    if alert_id:
+                        self.db.link_alert_trade(conn, alert_id, rec.order_no)
+                    logger.info(
+                        "Paper FUT OPEN LONG %s @ %s margin=%s [%s]",
+                        symbol,
+                        price,
+                        rec.cost_usdt,
+                        rec.order_no,
+                    )
+            except ValueError as exc:
+                logger.info("Skip futures long %s: %s", symbol, exc)
+
+    async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
+        if not self.futures_paper.enabled or price <= 0:
+            return
+        now = datetime.now(timezone.utc)
+        update_pump_peak(self._futures_pump_store, symbol, price)
+        intent = check_short_exhaustion(
+            self._futures_pump_store,
+            symbol=symbol,
+            price=price,
+            now=now,
+            config=self.config,
+        )
+        if not intent:
+            return
+        with self.db.session() as conn:
+            try:
+                rec = self.futures_paper.open_position(
+                    conn,
+                    symbol=symbol,
+                    side="SHORT",
+                    price=price,
+                    signal_time=now,
+                    alert_type=intent.alert_type,
+                    alert_level="A",
+                    score=0.0,
+                )
+            except ValueError as exc:
+                logger.info("Skip futures short %s: %s", symbol, exc)
+                return
+            if not rec:
+                return
+            logger.info(
+                "Paper FUT OPEN SHORT %s @ %s margin=%s [%s] (%s)",
+                symbol,
+                price,
+                rec.cost_usdt,
+                rec.order_no,
+                intent.reason,
+            )
+            self._push_dashboard_event(
+                {
+                    "type": "trade",
+                    "data": {
+                        "side": "open_short",
+                        "symbol": symbol,
+                        "price": price,
+                        "balance": rec.balance_after,
+                        "order_no": rec.order_no,
+                    },
+                }
+            )
 
     async def _emit_sell_alert(self, hit: PatrolHit) -> None:
         """卖出告警 → 记录 / 推送 / 模拟盘平仓（与买入告警触发买入对称）。"""
@@ -492,20 +652,116 @@ class LiveMonitor:
 
     async def _run_position_patrol(self) -> None:
         positions = self.paper.get_open_positions()
+        if positions:
+            patrol_intervals = sell_patrol_kline_intervals(self.config)
+            hits = evaluate_open_positions(
+                positions=list(positions),
+                rest=self.rest,
+                sell_detector=self.sell_detector,
+                paper=self.paper,
+                db=self.db,
+                patrol_kline_interval=patrol_intervals[0],
+                patrol_kline_intervals=patrol_intervals,
+            )
+            for hit in hits:
+                await self._emit_sell_alert(hit)
+        await self._run_futures_patrol()
+
+    async def _run_futures_patrol(self) -> None:
+        positions = self.futures_paper.get_open_positions()
         if not positions:
             return
-        patrol_intervals = sell_patrol_kline_intervals(self.config)
-        hits = evaluate_open_positions(
-            positions=list(positions),
-            rest=self.rest,
-            sell_detector=self.sell_detector,
-            paper=self.paper,
-            db=self.db,
-            patrol_kline_interval=patrol_intervals[0],
-            patrol_kline_intervals=patrol_intervals,
+        risk = self.config.get("scoring", {}).get("sell_risk", {})
+        fut_risk = {
+            **risk,
+            **(self.config.get("trading", {}).get("futures_paper", {}).get("risk") or {}),
+        }
+        with self.db.session() as conn:
+            # 先刷新极值
+            marks = self.rest.get_futures_prices(sorted({p["symbol"] for p in positions}))
+            for pos in positions:
+                px = marks.get(pos["symbol"])
+                if px:
+                    self.futures_paper.update_extremes(conn, int(pos["id"]), mark_price=px)
+            hits = evaluate_futures_positions(
+                positions=list(self.futures_paper.get_open_positions()),
+                rest=self.rest,
+                risk=fut_risk,
+                db=self.db,
+            )
+            for hit in hits:
+                pos = hit.position
+                rec = self.futures_paper.close_position(
+                    conn,
+                    int(pos["id"]),
+                    price=hit.mark_price,
+                    pct=100.0,
+                    alert_type=hit.sell.alert_type,
+                )
+                if rec:
+                    logger.info(
+                        "Paper FUT CLOSE %s %s @ %s pnl=%+.1f%% [%s] (%s)",
+                        pos.get("position_side"),
+                        pos["symbol"],
+                        hit.mark_price,
+                        rec.pnl_pct or 0,
+                        rec.order_no,
+                        hit.sell.alert_type,
+                    )
+
+    async def funding_settle_loop(self, stop: asyncio.Event) -> None:
+        """按标准 8h 档位结算资金费（纸面）。"""
+        interval = float(
+            self.config.get("trading", {}).get("futures_paper", {}).get("funding_check_seconds", 60)
         )
-        for hit in hits:
-            await self._emit_sell_alert(hit)
+        logger.info("Funding settle loop started (every %.0fs)", interval)
+        while not stop.is_set():
+            try:
+                await self._maybe_settle_funding()
+            except Exception as exc:
+                logger.warning("Funding settle error: %s", exc)
+            interval = float(
+                self.config.get("trading", {})
+                .get("futures_paper", {})
+                .get("funding_check_seconds", 60)
+            )
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _maybe_settle_funding(self) -> None:
+        if not self.futures_paper.enabled or not self.futures_paper.funding_enabled:
+            return
+        positions = self.futures_paper.get_open_positions()
+        if not positions:
+            return
+        now = datetime.now(timezone.utc)
+        ok, slot_key = should_settle_slot(now=now, last_settled_key=self._funding_last_slot)
+        if not ok:
+            return
+        symbols = sorted({p["symbol"] for p in positions})
+        rates: dict[str, float] = {}
+        marks: dict[str, float] = {}
+        for sym in symbols:
+            try:
+                raw = self.rest.get_premium_index(sym)
+                if isinstance(raw, list):
+                    raw = raw[0] if raw else {}
+                info = parse_premium_index(raw)
+                rates[sym] = float(info["last_funding_rate"])
+                marks[sym] = float(info["mark_price"])
+            except Exception as exc:
+                logger.debug("premiumIndex %s failed: %s", sym, exc)
+        if not rates:
+            return
+        with self.db.session() as conn:
+            settled = self.futures_paper.settle_funding(
+                conn, rates=rates, mark_prices=marks, timestamp=now, slot_key=slot_key
+            )
+        self._funding_last_slot = slot_key
+        if settled:
+            logger.info("Funding slot %s settled %d position(s)", slot_key, len(settled))
 
     async def position_patrol_loop(self, stop: asyncio.Event) -> None:
         runtime = self.config.get("runtime", {})
@@ -839,6 +1095,7 @@ class LiveMonitor:
             run_health_server(health_port, self.health, stop_event=stop),
             persist_loop(),
             self.position_patrol_loop(stop),
+            self.funding_settle_loop(stop),
             self.config_watch_loop(stop),
             self.market_stats_loop(stop),
             self.market_quotes_refresh_loop(stop),

@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from trading.funding import funding_payment_usdt
 from trading.futures_fees import (
     PositionSide,
     close_realized_pnl,
@@ -47,12 +48,14 @@ class PaperFuturesExecutor:
         self.config = config
         fut = config.get("trading", {}).get("futures_paper", {})
         self.enabled = bool(fut.get("enabled", True))
-        self.fee_rate = futures_fee_rate(config)
+        self.fee_rate = futures_fee_rate(config, role="taker")
+        self.maker_fee_rate = futures_fee_rate(config, role="maker")
         self.default_leverage = default_leverage(config)
         self.margin_type = str(fut.get("margin_type", "ISOLATED")).upper()
         self.mmr = maintenance_margin_rate(config)
         self.max_open = int(fut.get("max_open_positions", 20))
         self.fixed_margin_usdt = float(fut.get("fixed_margin_usdt", 50))
+        self.funding_enabled = bool(fut.get("funding_enabled", True))
 
     def restore_from_db(self, conn: Any) -> None:
         rows = self.db.get_open_positions(conn, self.run_id, market="usdt_m")
@@ -364,3 +367,103 @@ class PaperFuturesExecutor:
         out["pnl_usdt"] = round(pnl_usdt, 2)
         out["pnl_pct"] = round(pnl_pct, 2)
         return out
+
+    def update_extremes(
+        self,
+        conn: Any,
+        position_id: int,
+        *,
+        mark_price: float,
+    ) -> None:
+        pos = self._positions.get(position_id)
+        if not pos or pos.get("status") != "open":
+            return
+        mark = float(mark_price)
+        peak = float(pos.get("peak_price") or pos["entry_price"])
+        trough = float(pos.get("trough_price") or pos["entry_price"])
+        changed = False
+        if mark > peak:
+            pos["peak_price"] = mark
+            self.db.update_position_peak(conn, position_id, mark)
+            changed = True
+        if mark < trough:
+            pos["trough_price"] = mark
+            self.db.update_position_trough(conn, position_id, mark)
+            changed = True
+        if changed:
+            logger.debug("Updated extremes pos=%s peak=%s trough=%s", position_id, pos.get("peak_price"), pos.get("trough_price"))
+
+    def settle_funding(
+        self,
+        conn: Any,
+        *,
+        rates: dict[str, float],
+        mark_prices: dict[str, float],
+        timestamp: datetime | None = None,
+        slot_key: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按标记价名义对本结算资金费；rates 为 symbol→funding_rate。"""
+        if not self.funding_enabled:
+            return []
+        now = timestamp or datetime.now(timezone.utc)
+        results: list[dict[str, Any]] = []
+        for pos in list(self.get_open_positions()):
+            sym = pos["symbol"]
+            rate = rates.get(sym)
+            mark = mark_prices.get(sym)
+            if rate is None or mark is None or mark <= 0:
+                continue
+            side = str(pos.get("position_side") or "LONG").upper()
+            if side not in ("LONG", "SHORT"):
+                side = "LONG"
+            payment = funding_payment_usdt(
+                side=side,  # type: ignore[arg-type]
+                quantity=float(pos["quantity"]),
+                mark_price=float(mark),
+                funding_rate=float(rate),
+            )
+            if abs(payment) < 1e-12:
+                continue
+            # 从钱包扣/发；同时累加 funding_paid_usdt
+            try:
+                self.wallets.apply_delta(
+                    conn,
+                    "usdt_m",
+                    -payment,
+                    event="funding",
+                    timestamp=now,
+                )
+            except ValueError:
+                # 余额不足时仍记负债式扣减到 0，并强制记录
+                bal = self.wallets.get("usdt_m")
+                if bal > 0 and payment > 0:
+                    self.wallets.apply_delta(
+                        conn, "usdt_m", -bal, event="funding", timestamp=now
+                    )
+                    payment = bal
+                else:
+                    continue
+            paid = float(pos.get("funding_paid_usdt") or 0) + payment
+            pos["funding_paid_usdt"] = paid
+            self.db.update_position_futures_fields(
+                conn, int(pos["id"]), funding_paid_usdt=paid
+            )
+            results.append(
+                {
+                    "position_id": int(pos["id"]),
+                    "symbol": sym,
+                    "side": side,
+                    "funding_rate": float(rate),
+                    "payment_usdt": round(payment, 8),
+                    "slot": slot_key,
+                }
+            )
+            logger.info(
+                "Funding settle %s %s rate=%s payment=%+.6f slot=%s",
+                sym,
+                side,
+                rate,
+                payment,
+                slot_key,
+            )
+        return results

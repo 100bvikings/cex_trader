@@ -115,8 +115,29 @@ class BinanceRestClient:
         return float(data["price"])
 
     def get_futures_mark_price(self, symbol: str) -> float:
-        data = self._get(self.futures_base_url, "/fapi/v1/premiumIndex", {"symbol": symbol})
+        data = self.get_premium_index(symbol)
         return float(data["markPrice"])
+
+    def get_premium_index(self, symbol: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
+        params = {"symbol": symbol} if symbol else None
+        data = self._get(self.futures_base_url, "/fapi/v1/premiumIndex", params)
+        return data
+
+    def get_funding_rate_history(
+        self,
+        symbol: str,
+        *,
+        limit: int = 2,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"symbol": symbol, "limit": limit}
+        if start_ms is not None:
+            params["startTime"] = start_ms
+        if end_ms is not None:
+            params["endTime"] = end_ms
+        data = self._get(self.futures_base_url, "/fapi/v1/fundingRate", params)
+        return data if isinstance(data, list) else [data]
 
     def get_futures_prices(self, symbols: list[str]) -> dict[str, float]:
         prices: dict[str, float] = {}
