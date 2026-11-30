@@ -234,6 +234,15 @@ trading:
     max_open_positions: 10
     max_position_per_symbol: 1
     fee_rate: 0.001
+  futures_paper:
+    enabled: true
+    initial_balance_usdt: 0
+    default_leverage: 5
+    margin_type: "ISOLATED"
+    fixed_margin_usdt: 50
+    max_open_positions: 20
+    fee_rate: 0.0004
+    maintenance_margin_rate: 0.004
   live:
     enabled: false
     api_key: ""

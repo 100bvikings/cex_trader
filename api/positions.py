@@ -1,4 +1,4 @@
-"""持仓手动平仓 API。"""
+"""持仓手动平仓 API（现货 + USDT-M）。"""
 
 from __future__ import annotations
 
@@ -15,10 +15,20 @@ def _paper_executor(monitor_ref: Any):
     return monitor_ref.paper
 
 
+def _futures_executor(monitor_ref: Any):
+    if monitor_ref is None or not hasattr(monitor_ref, "futures_paper"):
+        raise RuntimeError("Futures paper executor not available")
+    fut = monitor_ref.futures_paper
+    if fut is None:
+        raise RuntimeError("Futures paper executor not available")
+    return fut
+
+
 def _trade_payload(rec: Any) -> dict[str, Any]:
     return {
         "trade_id": rec.id,
         "symbol": rec.symbol,
+        "side": rec.side,
         "price": rec.price,
         "quantity": rec.quantity,
         "cost_usdt": round(rec.cost_usdt, 2),
@@ -39,11 +49,11 @@ def close_position_manual(
     price: float | None = None,
     pct: float = 100.0,
 ) -> dict[str, Any]:
-    paper = _paper_executor(monitor_ref)
     with db.session() as conn:
         row = db.get_position_by_id(conn, position_id)
         if not row or row["status"] != "open":
             raise ValueError("Position not found or already closed")
+        market = str(row["market"] or "spot")
         symbol = str(row["symbol"])
         if price_mode == "market" or price is None:
             marks = resolve_mark_prices(
@@ -51,6 +61,7 @@ def close_position_manual(
                 [symbol],
                 rest,
                 {symbol: float(row["entry_price"])},
+                market=market if market in ("spot", "usdt_m") else "spot",
             )
             sell_price = float(marks.get(symbol, row["entry_price"]))
         else:
@@ -58,13 +69,19 @@ def close_position_manual(
             if sell_price <= 0:
                 raise ValueError("Invalid price")
 
-        rec = paper.manual_close(conn, position_id, price=sell_price, pct=pct)
+        if market == "usdt_m":
+            fut = _futures_executor(monitor_ref)
+            rec = fut.close_position(conn, position_id, price=sell_price, pct=pct)
+        else:
+            paper = _paper_executor(monitor_ref)
+            rec = paper.manual_close(conn, position_id, price=sell_price, pct=pct)
         if not rec:
             raise ValueError("Close failed")
 
     return {
         "ok": True,
         "position_id": position_id,
+        "market": market,
         "price_mode": price_mode,
         "price_used": sell_price,
         "pct": pct,
@@ -76,32 +93,109 @@ def close_all_positions_manual(
     db: Any,
     rest: BinanceRestClient,
     monitor_ref: Any,
+    *,
+    market: str = "spot",
 ) -> dict[str, Any]:
-    paper = _paper_executor(monitor_ref)
+    market = (market or "spot").lower()
     with db.session() as conn:
-        rows = db.get_open_positions(conn, run_id="live")
+        rows = db.get_open_positions(conn, run_id="live", market=market)
         if not rows:
-            return {"ok": True, "closed": [], "failed": []}
+            return {"ok": True, "market": market, "closed": [], "failed": []}
         positions = [dict(r) for r in rows]
         symbols = sorted({p["symbol"] for p in positions})
         fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
-        prices = resolve_mark_prices(conn, symbols, rest, fallbacks)
+        prices = resolve_mark_prices(
+            conn, symbols, rest, fallbacks, market=market if market in ("spot", "usdt_m") else "spot"
+        )
 
         now = datetime.now(timezone.utc)
         closed: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []
 
-        for pos in positions:
-            sym = pos["symbol"]
-            pid = int(pos["id"])
-            sell_price = prices.get(sym)
-            if not sell_price or sell_price <= 0:
-                failed.append({"position_id": pid, "symbol": sym, "error": "no price"})
-                continue
-            rec = paper.manual_close(conn, pid, price=float(sell_price), pct=100.0, signal_time=now)
-            if rec:
-                closed.append(_trade_payload(rec))
-            else:
-                failed.append({"position_id": pid, "symbol": sym, "error": "close failed"})
+        if market == "usdt_m":
+            fut = _futures_executor(monitor_ref)
+            # 优先走 executor.close_all，保证内存仓同步
+            records = fut.close_all(conn, prices, signal_time=now)
+            closed = [_trade_payload(rec) for rec in records]
+            closed_ids = {r.position_id for r in records}
+            for pos in positions:
+                if int(pos["id"]) not in closed_ids:
+                    failed.append(
+                        {
+                            "position_id": int(pos["id"]),
+                            "symbol": pos["symbol"],
+                            "error": "no price" if pos["symbol"] not in prices else "close failed",
+                        }
+                    )
+        else:
+            paper = _paper_executor(monitor_ref)
+            for pos in positions:
+                sym = pos["symbol"]
+                pid = int(pos["id"])
+                sell_price = prices.get(sym)
+                if not sell_price or sell_price <= 0:
+                    failed.append({"position_id": pid, "symbol": sym, "error": "no price"})
+                    continue
+                rec = paper.manual_close(
+                    conn, pid, price=float(sell_price), pct=100.0, signal_time=now
+                )
+                if rec:
+                    closed.append(_trade_payload(rec))
+                else:
+                    failed.append({"position_id": pid, "symbol": sym, "error": "close failed"})
 
-    return {"ok": True, "closed": closed, "failed": failed}
+    return {"ok": True, "market": market, "closed": closed, "failed": failed}
+
+
+def open_futures_manual(
+    db: Any,
+    rest: BinanceRestClient,
+    monitor_ref: Any,
+    *,
+    symbol: str,
+    side: str,
+    margin_usdt: float | None = None,
+    leverage: int | None = None,
+    price_mode: str = "market",
+    price: float | None = None,
+) -> dict[str, Any]:
+    fut = _futures_executor(monitor_ref)
+    side_u = str(side).upper()
+    if side_u not in ("LONG", "SHORT"):
+        raise ValueError("side must be LONG or SHORT")
+    symbol = symbol.upper().strip()
+    if not symbol.endswith("USDT"):
+        raise ValueError("symbol must be USDT-quoted")
+
+    with db.session() as conn:
+        if price_mode == "market" or price is None:
+            marks = resolve_mark_prices(conn, [symbol], rest, {}, market="usdt_m")
+            if symbol not in marks and rest:
+                try:
+                    marks[symbol] = rest.get_futures_mark_price(symbol)
+                except Exception:
+                    marks[symbol] = rest.get_futures_price(symbol)
+            open_price = float(marks.get(symbol) or 0)
+        else:
+            open_price = float(price)
+        if open_price <= 0:
+            raise ValueError("Unable to resolve futures price")
+
+        rec = fut.open_position(
+            conn,
+            symbol=symbol,
+            side=side_u,  # type: ignore[arg-type]
+            price=open_price,
+            margin_usdt=margin_usdt,
+            leverage=leverage,
+        )
+        if not rec:
+            raise ValueError("Open failed (disabled, duplicate, or max positions)")
+
+    return {
+        "ok": True,
+        "market": "usdt_m",
+        "side": side_u,
+        "price_used": open_price,
+        "trade": _trade_payload(rec),
+    }

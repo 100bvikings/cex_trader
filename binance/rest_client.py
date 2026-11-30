@@ -109,6 +109,27 @@ class BinanceRestClient:
                 continue
         return prices
 
+    def get_futures_price(self, symbol: str) -> float:
+        """USDT-M 最新价（近似标记价）。"""
+        data = self._get(self.futures_base_url, "/fapi/v1/ticker/price", {"symbol": symbol})
+        return float(data["price"])
+
+    def get_futures_mark_price(self, symbol: str) -> float:
+        data = self._get(self.futures_base_url, "/fapi/v1/premiumIndex", {"symbol": symbol})
+        return float(data["markPrice"])
+
+    def get_futures_prices(self, symbols: list[str]) -> dict[str, float]:
+        prices: dict[str, float] = {}
+        for symbol in symbols:
+            try:
+                prices[symbol] = self.get_futures_mark_price(symbol)
+            except httpx.HTTPError:
+                try:
+                    prices[symbol] = self.get_futures_price(symbol)
+                except httpx.HTTPError:
+                    continue
+        return prices
+
     def fetch_klines_range(
         self,
         symbol: str,

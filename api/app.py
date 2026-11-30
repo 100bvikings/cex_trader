@@ -16,14 +16,14 @@ from analysis.db import Database
 from api.config_schema import STRATEGY_CONFIG_GROUPS, all_schema_keys
 from core.timezone_util import shanghai_today
 from api.auth import parse_ws_auth, verify_credentials
-from api.account import deposit_cash, withdraw_cash
+from api.account import deposit_cash, list_wallets, transfer_wallets, withdraw_cash
 from api.chart_analysis import fetch_chart_klines_phase, fetch_chart_payload
 from api.proxy_writes import is_write_route, proxy_write_request
 from core.chart_cache import configure_chart_cache, get_chart_payload, get_symbol_meta, set_chart_payload, set_symbol_meta
 from api.market_quotes import fetch_market_quotes_all, fetch_market_quotes_paged
 from api.bootstrap import build_dashboard_bootstrap, build_dashboard_summary
 from api.portfolio import build_balance_curve, build_portfolio, resolve_mark_prices
-from api.positions import close_all_positions_manual, close_position_manual
+from api.positions import close_all_positions_manual, close_position_manual, open_futures_manual
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
@@ -33,6 +33,7 @@ from core.config_manager import ConfigManager
 from core.market_display import gainer_min_quote_volume_24h
 from runtime.event_bus import bus
 from trading.fees import spot_fee_rate, unrealized_pnl
+from trading.futures_fees import unrealized_pnl_futures
 
 logger = logging.getLogger(__name__)
 
@@ -212,24 +213,48 @@ def create_app(
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 
     @app.get("/api/positions/open")
-    async def open_positions():
+    async def open_positions(market: str | None = Query(None)):
         assert _db
         with _db.session() as conn:
-            rows = _db.get_open_positions(conn, run_id="live")
+            market_filter = market if market in ("spot", "usdt_m") else None
+            rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
             positions = [dict(r) for r in rows]
-            symbols = sorted({p["symbol"] for p in positions})
-            fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
-            mark_prices = resolve_mark_prices(conn, symbols, _rest, fallbacks)
             fee_rate = spot_fee_rate(_config)
+            by_market: dict[str, list[dict[str, Any]]] = {"spot": [], "usdt_m": []}
             for p in positions:
-                price = mark_prices.get(p["symbol"], float(p["entry_price"]))
-                value = float(p["quantity"]) * price
-                entry = float(p["entry_cost_usdt"])
-                pnl_usdt, pnl_pct = unrealized_pnl(entry, float(p["quantity"]), price, fee_rate)
-                p["mark_price"] = price
-                p["value_usdt"] = round(value, 2)
-                p["pnl_usdt"] = round(pnl_usdt, 2)
-                p["pnl_pct"] = round(pnl_pct, 2)
+                mkt = str(p.get("market") or "spot")
+                by_market.setdefault(mkt, []).append(p)
+
+            for mkt, group in by_market.items():
+                if not group:
+                    continue
+                symbols = sorted({p["symbol"] for p in group})
+                fallbacks = {p["symbol"]: float(p["entry_price"]) for p in group}
+                mark_prices = resolve_mark_prices(
+                    conn, symbols, _rest, fallbacks, market=mkt if mkt in ("spot", "usdt_m") else "spot"
+                )
+                for p in group:
+                    price = mark_prices.get(p["symbol"], float(p["entry_price"]))
+                    qty = float(p["quantity"])
+                    if mkt == "usdt_m":
+                        side = str(p.get("position_side") or "LONG").upper()
+                        if side not in ("LONG", "SHORT"):
+                            side = "LONG"
+                        pnl_usdt, pnl_pct = unrealized_pnl_futures(
+                            side=side,  # type: ignore[arg-type]
+                            entry_price=float(p["entry_price"]),
+                            mark_price=price,
+                            quantity=qty,
+                        )
+                        value = abs(qty * price)
+                    else:
+                        entry = float(p["entry_cost_usdt"])
+                        pnl_usdt, pnl_pct = unrealized_pnl(entry, qty, price, fee_rate)
+                        value = qty * price
+                    p["mark_price"] = price
+                    p["value_usdt"] = round(value, 2)
+                    p["pnl_usdt"] = round(pnl_usdt, 2)
+                    p["pnl_pct"] = round(pnl_pct, 2)
         return positions
 
     @app.post("/api/positions/{position_id}/close")
@@ -261,12 +286,48 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/positions/close-all")
-    async def close_all_positions():
+    async def close_all_positions(request: Request):
         assert _db and _rest
         try:
-            return close_all_positions_manual(_db, _rest, _monitor_ref)
+            body = await request.json()
+        except Exception:
+            body = {}
+        market = str((body or {}).get("market", "spot")).lower()
+        if market not in ("spot", "usdt_m"):
+            raise HTTPException(status_code=400, detail="market must be spot or usdt_m")
+        try:
+            return close_all_positions_manual(_db, _rest, _monitor_ref, market=market)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/futures/open")
+    async def futures_open(request: Request):
+        assert _db and _rest
+        body = await request.json()
+        symbol = str(body.get("symbol", "")).upper().strip()
+        side = str(body.get("side", "")).upper().strip()
+        margin = body.get("margin_usdt")
+        leverage = body.get("leverage")
+        price_mode = str(body.get("price_mode", "market"))
+        price = body.get("price")
+        if not symbol or side not in ("LONG", "SHORT"):
+            raise HTTPException(status_code=400, detail="symbol and side(LONG|SHORT) required")
+        try:
+            return open_futures_manual(
+                _db,
+                _rest,
+                _monitor_ref,
+                symbol=symbol,
+                side=side,
+                margin_usdt=float(margin) if margin is not None else None,
+                leverage=int(leverage) if leverage is not None else None,
+                price_mode=price_mode,
+                price=float(price) if price is not None else None,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/account/deposit")
     async def account_deposit(request: Request):
@@ -291,6 +352,54 @@ def create_app(
             raise HTTPException(status_code=400, detail="amount must be positive")
         try:
             return withdraw_cash(_db, _monitor_ref, amount=amount)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/account/wallets")
+    async def account_wallets():
+        try:
+            return list_wallets(_monitor_ref)
+        except RuntimeError:
+            # 只读 API 进程：从 DB 读余额
+            assert _db
+            initial = float(
+                _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
+            )
+
+            def _load() -> dict[str, Any]:
+                with _db.session() as conn:
+                    port = build_portfolio(
+                        conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
+                    )
+                return {
+                    "ok": True,
+                    "wallets": port.get("wallets", {"spot": port["cash_usdt"], "usdt_m": 0.0}),
+                    "cash_usdt": port["cash_usdt"],
+                }
+
+            return await asyncio.to_thread(_load)
+
+    @app.post("/api/account/transfer")
+    async def account_transfer(request: Request):
+        assert _db
+        body = await request.json()
+        from_wallet = str(body.get("from_wallet", "")).lower()
+        to_wallet = str(body.get("to_wallet", "")).lower()
+        amount = float(body.get("amount", 0))
+        if from_wallet not in ("spot", "usdt_m") or to_wallet not in ("spot", "usdt_m"):
+            raise HTTPException(status_code=400, detail="wallets must be spot or usdt_m")
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="amount must be positive")
+        try:
+            return transfer_wallets(
+                _db,
+                _monitor_ref,
+                from_wallet=from_wallet,
+                to_wallet=to_wallet,
+                amount=amount,
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:

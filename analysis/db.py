@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS account_snapshots (
     event TEXT NOT NULL,
     trade_id INTEGER,
     run_id TEXT,
-    delta_usdt REAL
+    delta_usdt REAL,
+    wallet TEXT NOT NULL DEFAULT 'spot'
 );
 
 CREATE TABLE IF NOT EXISTS positions (
@@ -32,6 +33,23 @@ CREATE TABLE IF NOT EXISTS positions (
     status TEXT NOT NULL DEFAULT 'open',
     entry_time TEXT NOT NULL,
     exit_time TEXT,
+    run_id TEXT,
+    position_side TEXT,
+    leverage INTEGER,
+    margin_type TEXT,
+    margin_usdt REAL,
+    liquidation_price REAL,
+    funding_paid_usdt REAL DEFAULT 0,
+    trough_price REAL,
+    open_fee_usdt REAL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS wallet_transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_wallet TEXT NOT NULL,
+    to_wallet TEXT NOT NULL,
+    amount_usdt REAL NOT NULL,
+    timestamp TEXT NOT NULL,
     run_id TEXT
 );
 
@@ -222,6 +240,46 @@ class Database:
         snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(account_snapshots)")}
         if "delta_usdt" not in snap_cols:
             conn.execute("ALTER TABLE account_snapshots ADD COLUMN delta_usdt REAL")
+        if "wallet" not in snap_cols:
+            conn.execute(
+                "ALTER TABLE account_snapshots ADD COLUMN wallet TEXT NOT NULL DEFAULT 'spot'"
+            )
+            conn.execute(
+                "UPDATE account_snapshots SET wallet='spot' WHERE wallet IS NULL OR wallet=''"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_account_snapshots_run_wallet "
+            "ON account_snapshots(run_id, wallet, id DESC)"
+        )
+
+        pos_cols = {row[1] for row in conn.execute("PRAGMA table_info(positions)")}
+        for col, decl in (
+            ("position_side", "TEXT"),
+            ("leverage", "INTEGER"),
+            ("margin_type", "TEXT"),
+            ("margin_usdt", "REAL"),
+            ("liquidation_price", "REAL"),
+            ("funding_paid_usdt", "REAL DEFAULT 0"),
+            ("trough_price", "REAL"),
+            ("open_fee_usdt", "REAL DEFAULT 0"),
+        ):
+            if col not in pos_cols:
+                conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {decl}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_positions_open_market "
+            "ON positions(status, market, run_id)"
+        )
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS wallet_transfers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_wallet TEXT NOT NULL,
+                to_wallet TEXT NOT NULL,
+                amount_usdt REAL NOT NULL,
+                timestamp TEXT NOT NULL,
+                run_id TEXT
+            )"""
+        )
         self._backfill_order_numbers(conn)
         self._backfill_alert_numbers(conn)
 
@@ -288,13 +346,50 @@ class Database:
         trade_id: int | None = None,
         run_id: str | None = None,
         delta_usdt: float | None = None,
+        wallet: str = "spot",
     ) -> None:
         conn.execute(
             """INSERT INTO account_snapshots
-               (timestamp, balance_usdt, event, trade_id, run_id, delta_usdt)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (timestamp.isoformat(), balance_usdt, event, trade_id, run_id, delta_usdt),
+               (timestamp, balance_usdt, event, trade_id, run_id, delta_usdt, wallet)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                timestamp.isoformat(),
+                balance_usdt,
+                event,
+                trade_id,
+                run_id,
+                delta_usdt,
+                wallet or "spot",
+            ),
         )
+
+    def insert_transfer(self, conn: sqlite3.Connection, record: dict[str, Any]) -> int:
+        cur = conn.execute(
+            """INSERT INTO wallet_transfers
+               (from_wallet, to_wallet, amount_usdt, timestamp, run_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                record["from_wallet"],
+                record["to_wallet"],
+                record["amount_usdt"],
+                record["timestamp"],
+                record.get("run_id"),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def get_transfers(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        run_id: str = "live",
+        limit: int = 50,
+    ) -> list[sqlite3.Row]:
+        return conn.execute(
+            """SELECT * FROM wallet_transfers
+               WHERE run_id=? ORDER BY id DESC LIMIT ?""",
+            (run_id, limit),
+        ).fetchall()
 
     def sum_cash_adjustments(
         self,
@@ -302,11 +397,13 @@ class Database:
         *,
         run_id: str = "live",
         since: str | None = None,
+        wallet: str = "spot",
     ) -> float:
         sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
                  FROM account_snapshots
-                 WHERE run_id=? AND event IN ('deposit', 'withdraw')"""
-        params: list[Any] = [run_id]
+                 WHERE run_id=? AND event IN ('deposit', 'withdraw')
+                   AND COALESCE(wallet, 'spot')=?"""
+        params: list[Any] = [run_id, wallet or "spot"]
         if since:
             sql += " AND timestamp >= ?"
             params.append(since)
@@ -352,8 +449,9 @@ class Database:
         cur = conn.execute(
             """INSERT INTO positions
                (symbol, market, entry_price, entry_cost_usdt, quantity, peak_price,
-                status, entry_time, run_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                status, entry_time, run_id, position_side, leverage, margin_type,
+                margin_usdt, liquidation_price, funding_paid_usdt, trough_price, open_fee_usdt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 pos["symbol"],
                 pos.get("market", "spot"),
@@ -364,6 +462,14 @@ class Database:
                 pos.get("status", "open"),
                 pos["entry_time"],
                 pos.get("run_id"),
+                pos.get("position_side"),
+                pos.get("leverage"),
+                pos.get("margin_type"),
+                pos.get("margin_usdt"),
+                pos.get("liquidation_price"),
+                pos.get("funding_paid_usdt", 0.0),
+                pos.get("trough_price"),
+                pos.get("open_fee_usdt", 0.0),
             ),
         )
         return int(cur.lastrowid)
@@ -441,21 +547,36 @@ class Database:
             (order_no, alert_id),
         )
 
-    def get_open_positions(self, conn: sqlite3.Connection, run_id: str | None = None) -> list[sqlite3.Row]:
+    def get_open_positions(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str | None = None,
+        *,
+        market: str | None = None,
+    ) -> list[sqlite3.Row]:
+        sql = "SELECT * FROM positions WHERE status='open'"
+        params: list[Any] = []
         if run_id:
-            cur = conn.execute(
-                "SELECT * FROM positions WHERE status='open' AND run_id=?",
-                (run_id,),
-            )
-        else:
-            cur = conn.execute("SELECT * FROM positions WHERE status='open'")
-        return cur.fetchall()
+            sql += " AND run_id=?"
+            params.append(run_id)
+        if market:
+            sql += " AND market=?"
+            params.append(market)
+        return conn.execute(sql, params).fetchall()
 
-    def get_balance_from_snapshots(self, conn: sqlite3.Connection, run_id: str) -> float | None:
+    def get_balance_from_snapshots(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str,
+        *,
+        wallet: str = "spot",
+    ) -> float | None:
+        w = wallet or "spot"
         cur = conn.execute(
             """SELECT balance_usdt FROM account_snapshots
-               WHERE run_id=? ORDER BY id DESC LIMIT 1""",
-            (run_id,),
+               WHERE run_id=? AND COALESCE(wallet, 'spot')=?
+               ORDER BY id DESC LIMIT 1""",
+            (run_id, w),
         )
         row = cur.fetchone()
         return float(row["balance_usdt"]) if row else None
@@ -813,6 +934,41 @@ class Database:
         conn.execute(
             "UPDATE positions SET peak_price=? WHERE id=? AND status='open'",
             (peak_price, position_id),
+        )
+
+    def update_position_trough(
+        self, conn: sqlite3.Connection, position_id: int, trough_price: float
+    ) -> None:
+        conn.execute(
+            "UPDATE positions SET trough_price=? WHERE id=? AND status='open'",
+            (trough_price, position_id),
+        )
+
+    def update_position_futures_fields(
+        self,
+        conn: sqlite3.Connection,
+        position_id: int,
+        **fields: Any,
+    ) -> None:
+        allowed = {
+            "margin_usdt",
+            "open_fee_usdt",
+            "funding_paid_usdt",
+            "liquidation_price",
+            "leverage",
+            "margin_type",
+            "position_side",
+            "trough_price",
+            "peak_price",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if not updates:
+            return
+        sets = ", ".join(f"{k}=?" for k in updates)
+        values = list(updates.values()) + [position_id]
+        conn.execute(
+            f"UPDATE positions SET {sets} WHERE id=? AND status='open'",
+            values,
         )
 
     def count_alerts(

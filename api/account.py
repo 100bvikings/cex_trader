@@ -1,4 +1,4 @@
-"""模拟盘充值 / 提现 — 不计入交易盈亏。"""
+"""模拟盘充值 / 提现 / 钱包划转 — 充提不计入交易盈亏。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,15 @@ def _paper_executor(monitor_ref: Any):
     return monitor_ref.paper
 
 
+def _wallets(monitor_ref: Any):
+    if monitor_ref is None or not hasattr(monitor_ref, "wallets"):
+        raise RuntimeError("Monitor not running")
+    wallets = monitor_ref.wallets
+    if wallets is None:
+        raise RuntimeError("Wallets not available")
+    return wallets
+
+
 def deposit_cash(db: Any, monitor_ref: Any, *, amount: float) -> dict[str, Any]:
     paper = _paper_executor(monitor_ref)
     with db.session() as conn:
@@ -20,6 +29,9 @@ def deposit_cash(db: Any, monitor_ref: Any, *, amount: float) -> dict[str, Any]:
         "event": "deposit",
         "amount": round(amount, 2),
         "cash_usdt": round(balance_after, 2),
+        "wallets": getattr(monitor_ref, "wallets", None).snapshot()
+        if getattr(monitor_ref, "wallets", None)
+        else {"spot": round(balance_after, 2), "usdt_m": 0.0},
     }
 
 
@@ -32,4 +44,35 @@ def withdraw_cash(db: Any, monitor_ref: Any, *, amount: float) -> dict[str, Any]
         "event": "withdraw",
         "amount": round(amount, 2),
         "cash_usdt": round(balance_after, 2),
+        "wallets": getattr(monitor_ref, "wallets", None).snapshot()
+        if getattr(monitor_ref, "wallets", None)
+        else {"spot": round(balance_after, 2), "usdt_m": 0.0},
     }
+
+
+def transfer_wallets(
+    db: Any,
+    monitor_ref: Any,
+    *,
+    from_wallet: str,
+    to_wallet: str,
+    amount: float,
+) -> dict[str, Any]:
+    wallets = _wallets(monitor_ref)
+    with db.session() as conn:
+        result = wallets.transfer(
+            conn,
+            from_wallet=from_wallet,
+            to_wallet=to_wallet,
+            amount=amount,
+        )
+    paper = getattr(monitor_ref, "paper", None)
+    if paper is not None and hasattr(paper, "sync_spot_balance"):
+        paper.sync_spot_balance(wallets.get("spot"))
+    return result
+
+
+def list_wallets(monitor_ref: Any) -> dict[str, Any]:
+    wallets = _wallets(monitor_ref)
+    snap = wallets.snapshot()
+    return {"ok": True, "wallets": snap, "cash_usdt": snap["spot"]}

@@ -14,6 +14,8 @@ WRITE_ROUTES = frozenset(
         ("POST", "/api/positions/close-all"),
         ("POST", "/api/account/deposit"),
         ("POST", "/api/account/withdraw"),
+        ("POST", "/api/account/transfer"),
+        ("POST", "/api/futures/open"),
         ("PATCH", "/api/strategy/config"),
     }
 )

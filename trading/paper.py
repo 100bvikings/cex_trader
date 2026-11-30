@@ -31,6 +31,7 @@ class PaperTradingExecutor:
         db: Database,
         *,
         run_id: str | None = None,
+        wallets: Any | None = None,
     ) -> None:
         self.cfg = config.get("trading", {})
         self.aggressive = config.get("aggressive_mode", {}).get("enabled", False)
@@ -56,6 +57,7 @@ class PaperTradingExecutor:
         self.loss_cooldown_scope = loss_cfg.get("scope", "global")
         self.db = db
         self.run_id = run_id
+        self.wallets = wallets
         self._balance = self.initial_balance
         self._positions: dict[int, dict[str, Any]] = {}
         self._buy_locked: set[str] = set()
@@ -125,11 +127,17 @@ class PaperTradingExecutor:
         from runtime.state_store import load_paper_locks
 
         if self.run_id:
-            bal = self.db.get_balance_from_snapshots(conn, self.run_id)
-            if bal is not None:
-                self._balance = bal
-                self._restored = True
-            rows = self.db.get_open_positions(conn, self.run_id)
+            if self.wallets is not None:
+                self.wallets.restore_from_db(conn)
+                self._balance = self.wallets.get("spot")
+                if self.db.get_balance_from_snapshots(conn, self.run_id, wallet="spot") is not None:
+                    self._restored = True
+            else:
+                bal = self.db.get_balance_from_snapshots(conn, self.run_id, wallet="spot")
+                if bal is not None:
+                    self._balance = bal
+                    self._restored = True
+            rows = self.db.get_open_positions(conn, self.run_id, market="spot")
             for row in rows:
                 self._positions[row["id"]] = dict(row)
                 self._restored = True
@@ -144,6 +152,50 @@ class PaperTradingExecutor:
             dt = self._parse_iso(iso)
             if dt is not None:
                 self._symbol_cooldown[sym] = dt
+
+    def sync_spot_balance(self, balance: float | None = None) -> None:
+        """划转等外部变更后同步现货余额缓存。"""
+        if balance is not None:
+            self._balance = float(balance)
+        elif self.wallets is not None:
+            self._balance = self.wallets.get("spot")
+
+    def _apply_spot_delta(
+        self,
+        conn: Any,
+        delta: float,
+        *,
+        event: str,
+        trade_id: int | None = None,
+        timestamp: datetime | None = None,
+    ) -> float:
+        ts = timestamp or datetime.now(timezone.utc)
+        if self.wallets is not None:
+            bal = self.wallets.apply_delta(
+                conn,
+                "spot",
+                delta,
+                event=event,
+                trade_id=trade_id,
+                timestamp=ts,
+            )
+            self._balance = bal
+            return bal
+        self._balance += float(delta)
+        if self._balance < -1e-9:
+            raise ValueError("insufficient balance")
+        self._balance = max(0.0, self._balance)
+        self.db.insert_account_snapshot(
+            conn,
+            timestamp=ts,
+            balance_usdt=self._balance,
+            event=event,
+            trade_id=trade_id,
+            run_id=self.run_id,
+            delta_usdt=float(delta),
+            wallet="spot",
+        )
+        return self._balance
 
     def _persist_locks(self, conn: Any) -> None:
         from runtime.state_store import save_paper_locks
@@ -164,7 +216,33 @@ class PaperTradingExecutor:
         )
 
     def init_run(self, conn: Any) -> None:
-        from datetime import datetime, timezone
+        if self.wallets is not None:
+            fut_cfg = self.cfg.get("futures_paper", {})
+            futures_initial = float(fut_cfg.get("initial_balance_usdt", 0.0))
+            self.wallets.init_if_needed(
+                conn,
+                spot_initial=self.initial_balance,
+                futures_initial=futures_initial,
+            )
+            self._balance = self.wallets.get("spot")
+            self._restored = True
+            # 仅恢复现货持仓与买入锁
+            from runtime.state_store import load_paper_locks
+
+            rows = self.db.get_open_positions(conn, self.run_id, market="spot") if self.run_id else []
+            for row in rows:
+                self._positions[row["id"]] = dict(row)
+            locks = load_paper_locks(self.db, conn)
+            self._session_buy_locked = bool(locks.get("session_locked"))
+            self._buy_locked = set(locks.get("symbol_locked", []))
+            cd = locks.get("buy_cooldown_until")
+            self._buy_cooldown_until = self._parse_iso(cd) if cd else None
+            self._symbol_cooldown = {}
+            for sym, iso in (locks.get("symbol_cooldowns") or {}).items():
+                dt = self._parse_iso(iso)
+                if dt is not None:
+                    self._symbol_cooldown[sym] = dt
+            return
 
         self.restore_from_db(conn)
         if not self._restored:
@@ -174,48 +252,31 @@ class PaperTradingExecutor:
                 balance_usdt=self._balance,
                 event="init",
                 run_id=self.run_id,
+                wallet="spot",
             )
 
     def get_balance(self) -> float:
+        if self.wallets is not None:
+            self._balance = self.wallets.get("spot")
         return self._balance
 
     def deposit(self, conn: Any, amount: float) -> float:
         amount = float(amount)
         if amount <= 0:
             raise ValueError("amount must be positive")
-        self._balance += amount
-        now = datetime.now(timezone.utc)
-        self.db.insert_account_snapshot(
-            conn,
-            timestamp=now,
-            balance_usdt=self._balance,
-            event="deposit",
-            run_id=self.run_id,
-            delta_usdt=amount,
-        )
-        return self._balance
+        return self._apply_spot_delta(conn, amount, event="deposit")
 
     def withdraw(self, conn: Any, amount: float) -> float:
         amount = float(amount)
         if amount <= 0:
             raise ValueError("amount must be positive")
-        if self._balance < amount:
+        if self.get_balance() < amount:
             raise ValueError("insufficient balance")
-        self._balance -= amount
-        now = datetime.now(timezone.utc)
-        self.db.insert_account_snapshot(
-            conn,
-            timestamp=now,
-            balance_usdt=self._balance,
-            event="withdraw",
-            run_id=self.run_id,
-            delta_usdt=-amount,
-        )
-        return self._balance
+        return self._apply_spot_delta(conn, -amount, event="withdraw")
 
     def get_equity(self, mark_price: float | None = None) -> float:
         """余额 + 持仓市值（无市价时用成本价）。"""
-        equity = self._balance
+        equity = self.get_balance()
         for pos in self.get_open_positions():
             equity += pos["entry_cost_usdt"]
         return equity
@@ -224,7 +285,8 @@ class PaperTradingExecutor:
         return [p for p in self._positions.values() if p["status"] == "open"]
 
     def _position_size(self, signal: TradeSignal) -> float:
-        equity = max(self.get_equity(), self._balance)
+        bal = self.get_balance()
+        equity = max(self.get_equity(), bal)
         level = signal.alert_level.value
         if self.position_by_level:
             pct = float(self.position_by_level.get(level, self.position_by_level.get("A", 0.1)))
@@ -235,7 +297,7 @@ class PaperTradingExecutor:
             cost = self.fixed_usdt
         if self.max_position_pct_equity < 1.0:
             cost = min(cost, equity * self.max_position_pct_equity)
-        return min(cost, self._balance)
+        return min(cost, bal)
 
     def is_buy_locked(self, symbol: str) -> bool:
         return self._buy_lock_reason(symbol) is not None
@@ -320,8 +382,9 @@ class PaperTradingExecutor:
             return f"already holding {symbol}"
         cost = self._position_size(signal)
         min_cost = self.buy_triggers.get("min_cost_usdt", 100)
-        if self._balance < max(min_cost, cost * 0.5):
-            return f"insufficient balance ({self._balance:.1f} USDT)"
+        bal = self.get_balance()
+        if bal < max(min_cost, cost * 0.5):
+            return f"insufficient balance ({bal:.1f} USDT)"
         return None
 
     def _lock_buys_after_win(self, symbol: str, pnl_pct: float) -> None:
@@ -357,7 +420,7 @@ class PaperTradingExecutor:
             logger.info("Skip paper buy %s: %s", signal.symbol, reason)
             return None
 
-        cost = min(self._position_size(signal), self._balance)
+        cost = min(self._position_size(signal), self.get_balance())
         if cost <= 0:
             return None
         price = signal.price
@@ -366,7 +429,6 @@ class PaperTradingExecutor:
         quantity, fee_usdt = buy_fill(cost, price, self.fee_rate)
         if quantity <= 0:
             return None
-        self._balance -= cost
 
         pos_id = self.db.insert_position(
             conn,
@@ -415,13 +477,12 @@ class PaperTradingExecutor:
                 "order_no": order_no,
             },
         )
-        self.db.insert_account_snapshot(
+        bal = self._apply_spot_delta(
             conn,
-            timestamp=signal.signal_time,
-            balance_usdt=self._balance,
+            -cost,
             event="buy",
             trade_id=trade_id,
-            run_id=self.run_id,
+            timestamp=signal.signal_time,
         )
         return TradeRecord(
             id=trade_id,
@@ -430,7 +491,7 @@ class PaperTradingExecutor:
             price=price,
             quantity=quantity,
             cost_usdt=cost,
-            balance_after=self._balance,
+            balance_after=bal,
             position_id=pos_id,
             order_no=order_no,
             fee_usdt=fee_usdt,
@@ -447,7 +508,6 @@ class PaperTradingExecutor:
         entry_cost = pos["entry_cost_usdt"]
         pnl_usdt, pnl_pct = realized_pnl(entry_cost, net_proceeds)
 
-        self._balance += net_proceeds
         pos["status"] = "closed"
         self.db.close_position(conn, position_id, signal.signal_time)
         self._lock_buys_after_win(pos["symbol"], pnl_pct)
@@ -479,13 +539,12 @@ class PaperTradingExecutor:
                 "order_no": order_no,
             },
         )
-        self.db.insert_account_snapshot(
+        bal = self._apply_spot_delta(
             conn,
-            timestamp=signal.signal_time,
-            balance_usdt=self._balance,
+            net_proceeds,
             event="sell",
             trade_id=trade_id,
-            run_id=self.run_id,
+            timestamp=signal.signal_time,
         )
         return TradeRecord(
             id=trade_id,
@@ -494,7 +553,7 @@ class PaperTradingExecutor:
             price=price,
             quantity=quantity,
             cost_usdt=net_proceeds,
-            balance_after=self._balance,
+            balance_after=bal,
             position_id=position_id,
             pnl_usdt=pnl_usdt,
             pnl_pct=pnl_pct,
@@ -508,6 +567,8 @@ class PaperTradingExecutor:
             return pos
         row = self.db.get_position_by_id(conn, position_id)
         if not row or row["status"] != "open":
+            return None
+        if str(row["market"] or "spot") != "spot":
             return None
         pos = dict(row)
         self._positions[position_id] = pos
@@ -616,7 +677,6 @@ class PaperTradingExecutor:
         _, net_proceeds, fee_usdt = sell_fill(sell_qty, price, self.fee_rate)
         pnl_usdt, pnl_pct = realized_pnl(sell_cost, net_proceeds)
 
-        self._balance += net_proceeds
         full_close = pct_clamped >= 99.99 or sell_ratio >= 0.9999
 
         if full_close:
@@ -671,13 +731,12 @@ class PaperTradingExecutor:
                 "order_no": order_no,
             },
         )
-        self.db.insert_account_snapshot(
+        bal = self._apply_spot_delta(
             conn,
-            timestamp=now,
-            balance_usdt=self._balance,
+            net_proceeds,
             event="sell",
             trade_id=trade_id,
-            run_id=self.run_id,
+            timestamp=now,
         )
         return TradeRecord(
             id=trade_id,
@@ -686,7 +745,7 @@ class PaperTradingExecutor:
             price=price,
             quantity=sell_qty,
             cost_usdt=net_proceeds,
-            balance_after=self._balance,
+            balance_after=bal,
             position_id=position_id,
             pnl_usdt=pnl_usdt,
             pnl_pct=pnl_pct,

@@ -12,14 +12,17 @@ from core.timezone_util import (
     shanghai_month_start_utc_iso,
 )
 from trading.fees import spot_fee_rate, unrealized_pnl
+from trading.futures_fees import unrealized_pnl_futures
 
 
-def _snapshot_prices(conn: sqlite3.Connection, symbols: list[str]) -> dict[str, float]:
+def _snapshot_prices(
+    conn: sqlite3.Connection, symbols: list[str], *, market: str = "spot"
+) -> dict[str, float]:
     prices: dict[str, float] = {}
     for symbol in symbols:
         row = conn.execute(
-            "SELECT price FROM market_snapshots WHERE symbol=? AND market='spot' LIMIT 1",
-            (symbol,),
+            "SELECT price FROM market_snapshots WHERE symbol=? AND market=? LIMIT 1",
+            (symbol, market),
         ).fetchone()
         if row:
             prices[symbol] = float(row["price"])
@@ -31,16 +34,38 @@ def resolve_mark_prices(
     symbols: list[str],
     rest: BinanceRestClient | None,
     fallbacks: dict[str, float],
+    *,
+    market: str = "spot",
 ) -> dict[str, float]:
-    prices = _snapshot_prices(conn, symbols)
+    prices = _snapshot_prices(conn, symbols, market=market)
     missing = [s for s in symbols if s not in prices]
     if missing and rest:
-        for symbol, price in rest.get_spot_prices(missing).items():
-            prices[symbol] = price
+        if market == "usdt_m":
+            for symbol, price in rest.get_futures_prices(missing).items():
+                prices[symbol] = price
+        else:
+            for symbol, price in rest.get_spot_prices(missing).items():
+                prices[symbol] = price
     for symbol in symbols:
         if symbol not in prices and symbol in fallbacks:
             prices[symbol] = fallbacks[symbol]
     return prices
+
+
+def _wallet_balance(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    wallet: str,
+    default: float = 0.0,
+) -> float:
+    row = conn.execute(
+        """SELECT balance_usdt FROM account_snapshots
+           WHERE run_id=? AND COALESCE(wallet, 'spot')=?
+           ORDER BY id DESC LIMIT 1""",
+        (run_id, wallet),
+    ).fetchone()
+    return float(row["balance_usdt"]) if row else default
 
 
 def build_portfolio(
@@ -52,29 +77,35 @@ def build_portfolio(
     fee_rate: float | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """模拟盘资产：现金 + 持仓按市价折算 USDT。"""
+    """模拟盘资产：现货现金 + 现货持仓 + 合约钱包 + 合约未实现盈亏。"""
     if fee_rate is None:
         fee_rate = spot_fee_rate(config or {})
 
-    bal_row = conn.execute(
-        """SELECT balance_usdt FROM account_snapshots
-           WHERE run_id=? ORDER BY id DESC LIMIT 1""",
-        (run_id,),
-    ).fetchone()
-    cash = float(bal_row["balance_usdt"]) if bal_row else initial_balance
+    spot_cash = _wallet_balance(conn, run_id=run_id, wallet="spot", default=initial_balance)
+    futures_cash = _wallet_balance(conn, run_id=run_id, wallet="usdt_m", default=0.0)
 
     rows = conn.execute(
         "SELECT * FROM positions WHERE status='open' AND run_id=?",
         (run_id,),
     ).fetchall()
     positions = [dict(r) for r in rows]
+    spot_positions = [p for p in positions if (p.get("market") or "spot") == "spot"]
+    futures_positions = [p for p in positions if p.get("market") == "usdt_m"]
 
-    fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
-    symbols = sorted({p["symbol"] for p in positions})
-    mark_prices = resolve_mark_prices(conn, symbols, rest, fallbacks)
+    spot_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in spot_positions}
+    spot_symbols = sorted({p["symbol"] for p in spot_positions})
+    spot_marks = resolve_mark_prices(
+        conn, spot_symbols, rest, spot_fallbacks, market="spot"
+    )
+
+    fut_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in futures_positions}
+    fut_symbols = sorted({p["symbol"] for p in futures_positions})
+    fut_marks = resolve_mark_prices(
+        conn, fut_symbols, rest, fut_fallbacks, market="usdt_m"
+    )
 
     by_symbol: dict[str, dict[str, float]] = {}
-    for pos in positions:
+    for pos in spot_positions:
         sym = pos["symbol"]
         bucket = by_symbol.setdefault(
             sym,
@@ -86,7 +117,7 @@ def build_portfolio(
     coin_holdings: list[dict[str, Any]] = []
     positions_value = 0.0
     for sym, agg in by_symbol.items():
-        price = mark_prices.get(sym, agg["entry_price"])
+        price = spot_marks.get(sym, agg["entry_price"])
         quantity = agg["quantity"]
         value = quantity * price
         entry_cost = agg["entry_cost_usdt"]
@@ -95,6 +126,7 @@ def build_portfolio(
         coin_holdings.append(
             {
                 "symbol": sym,
+                "market": "spot",
                 "quantity": quantity,
                 "price": price,
                 "value_usdt": round(value, 2),
@@ -104,21 +136,56 @@ def build_portfolio(
             }
         )
 
+    futures_unrealized = 0.0
+    futures_margin = 0.0
+    for pos in futures_positions:
+        side = str(pos.get("position_side") or "LONG").upper()
+        if side not in ("LONG", "SHORT"):
+            side = "LONG"
+        mark = fut_marks.get(pos["symbol"], float(pos["entry_price"]))
+        pnl_usdt, _ = unrealized_pnl_futures(
+            side=side,  # type: ignore[arg-type]
+            entry_price=float(pos["entry_price"]),
+            mark_price=mark,
+            quantity=float(pos["quantity"]),
+        )
+        futures_unrealized += pnl_usdt
+        futures_margin += float(pos.get("margin_usdt") or pos["entry_cost_usdt"] or 0)
+
     coin_holdings.sort(key=lambda h: h["value_usdt"], reverse=True)
 
-    total = cash + positions_value
+    # 合约权益 = 可用余额 + 占用保证金 + 未实现盈亏
+    futures_equity = futures_cash + futures_margin + futures_unrealized
+    spot_equity = spot_cash + positions_value
+    total = spot_equity + futures_equity
+
     holdings: list[dict[str, Any]] = []
-    if cash > 0:
+    if spot_cash > 0:
         holdings.append(
             {
                 "symbol": "USDT",
-                "quantity": round(cash, 2),
+                "market": "spot",
+                "quantity": round(spot_cash, 2),
                 "price": 1.0,
-                "value_usdt": round(cash, 2),
-                "entry_cost_usdt": round(cash, 2),
+                "value_usdt": round(spot_cash, 2),
+                "entry_cost_usdt": round(spot_cash, 2),
                 "pnl_usdt": 0.0,
                 "pnl_pct": 0.0,
-                "weight_pct": round(cash / total * 100, 1) if total else 100.0,
+                "weight_pct": round(spot_cash / total * 100, 1) if total else 100.0,
+            }
+        )
+    if futures_cash > 0 or futures_positions:
+        holdings.append(
+            {
+                "symbol": "USDT-M",
+                "market": "usdt_m",
+                "quantity": round(futures_equity, 2),
+                "price": 1.0,
+                "value_usdt": round(futures_equity, 2),
+                "entry_cost_usdt": round(futures_cash + futures_margin, 2),
+                "pnl_usdt": round(futures_unrealized, 2),
+                "pnl_pct": 0.0,
+                "weight_pct": round(futures_equity / total * 100, 1) if total else 0.0,
             }
         )
     for item in coin_holdings:
@@ -126,11 +193,20 @@ def build_portfolio(
         holdings.append(item)
 
     return {
-        "cash_usdt": round(cash, 2),
+        "cash_usdt": round(spot_cash, 2),
         "positions_value_usdt": round(positions_value, 2),
         "total_usdt": round(total, 2),
-        "open_positions": len(positions),
+        "open_positions": len(spot_positions),
+        "open_futures_positions": len(futures_positions),
         "holdings": holdings,
+        "wallets": {
+            "spot": round(spot_cash, 2),
+            "usdt_m": round(futures_cash, 2),
+        },
+        "spot_equity_usdt": round(spot_equity, 2),
+        "futures_equity_usdt": round(futures_equity, 2),
+        "futures_margin_usdt": round(futures_margin, 2),
+        "futures_unrealized_pnl_usdt": round(futures_unrealized, 2),
     }
 
 
@@ -166,18 +242,20 @@ def build_balance_curve(
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """资金曲线：每个快照点的总资产 = 现金 + 当时持仓按成本价市值；末尾追加实时市价。"""
+    # 资金曲线默认按现货钱包（兼容旧逻辑）；合计曲线用 portfolio 末端 mark
     snapshots = conn.execute(
         """SELECT timestamp, balance_usdt, event FROM account_snapshots
-           WHERE run_id=? ORDER BY id ASC""",
+           WHERE run_id=? AND COALESCE(wallet, 'spot')='spot'
+           ORDER BY id ASC""",
         (run_id,),
     ).fetchall()
     if limit and len(snapshots) > limit:
         snapshots = snapshots[-limit:]
 
     trades = conn.execute(
-        """SELECT side, price, quantity, position_id, signal_time
+        """SELECT side, price, quantity, position_id, signal_time, market
            FROM trade_records
-           WHERE mode='paper' AND run_id=?
+           WHERE mode='paper' AND run_id=? AND market='spot'
            ORDER BY signal_time ASC, id ASC""",
         (run_id,),
     ).fetchall()
@@ -275,7 +353,8 @@ def build_month_stats(
     start_equity = month_start_equity(curve, start, initial_balance)
     sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
              FROM account_snapshots
-             WHERE run_id=? AND event IN ('deposit', 'withdraw')"""
+             WHERE run_id=? AND event IN ('deposit', 'withdraw')
+               AND COALESCE(wallet, 'spot')='spot'"""
     params: list[Any] = [run_id]
     if start:
         sql += " AND timestamp >= ?"
