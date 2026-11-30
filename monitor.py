@@ -56,7 +56,9 @@ from runtime.state_store import (
     save_resonance,
 )
 from trading.models import TradeSignal
+from trading.futures_paper import PaperFuturesExecutor
 from trading.paper import PaperTradingExecutor
+from trading.wallets import DualWalletLedger
 
 logging.basicConfig(
     level=logging.INFO,
@@ -83,7 +85,20 @@ class LiveMonitor:
         self.scoring.set_pump_config(config.get("pump", {}))
         self.sell_detector = SellDetector(config, self.scoring, aggressive=aggressive)
         self.alert_manager = AlertManager(config, self.db)
-        self.paper = PaperTradingExecutor(config, self.db, run_id="live")
+        paper_cfg = config.get("trading", {}).get("paper", {})
+        fut_cfg = config.get("trading", {}).get("futures_paper", {})
+        self.wallets = DualWalletLedger(
+            self.db,
+            run_id="live",
+            spot_initial=float(paper_cfg.get("initial_balance_usdt", 100000)),
+            futures_initial=float(fut_cfg.get("initial_balance_usdt", 0)),
+        )
+        self.paper = PaperTradingExecutor(
+            config, self.db, run_id="live", wallets=self.wallets
+        )
+        self.futures_paper = PaperFuturesExecutor(
+            config, self.db, self.wallets, run_id="live"
+        )
         self.registry = SymbolRegistry()
         self.listing = ListingDetector(config)
         self.windows = RollingWindowStore()
@@ -120,6 +135,7 @@ class LiveMonitor:
         self.sell_detector = SellDetector(config, self.scoring, aggressive=self.aggressive)
         self.alert_manager.update_from_config(config)
         self.paper.reload_config(config)
+        self.futures_paper.reload_config(config)
         rc = config.get("alerts", {}).get("resonance", {})
         self.resonance.window_seconds = rc.get("window_seconds", self.resonance.window_seconds)
         self.resonance.bonus_score = rc.get("bonus_score", self.resonance.bonus_score)
@@ -778,6 +794,7 @@ class LiveMonitor:
         Path("logs").mkdir(exist_ok=True)
         with self.db.session() as conn:
             self.paper.init_run(conn)
+            self.futures_paper.restore_from_db(conn)
 
         ws = BinanceWSClient(
             self.on_ticker,

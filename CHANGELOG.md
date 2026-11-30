@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-11-30 — F1+F2：现货/合约双钱包 + USDT-M 纸面多空
+
+### 能力
+
+- **双钱包隔离**：`spot` / `usdt_m`，`account_snapshots.wallet` 分账；`wallet_transfers` 记录划转。
+- **划转 API**：`POST /api/account/transfer`（现货 ↔ USDT-M）。
+- **纸面合约**：`PaperFuturesExecutor` Hedge Mode 开多/开空、杠杆、逐仓、标记价盈亏、单仓平、合约一键平仓。
+- **持仓页**：现货/合约 Tab、划转弹窗、合约方向/杠杆/保证金/强平价字段。
+
+### 配置
+
+`trading.futures_paper`（`enabled` / `default_leverage` / `fixed_margin_usdt` / `fee_rate` 等）。合约初始余额默认 0，需从现货划入。
+
+### 说明
+
+本阶段不含自动开仓策略信号、funding 定时结算、实盘 fapi（后续 F3–F6）。
+
+---
+
 ## 2026-11-30 — 敏感配置迁入环境变量，`config.yaml` 可入库
 
 ### 变更

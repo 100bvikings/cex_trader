@@ -97,7 +97,7 @@ export default function PortfolioCard({
         )}
       </div>
       <div className="mt-1 text-xs text-bn-muted">
-        现金 {fmtUsd(cashUsdt)} · 持仓市值 {fmtUsd(positionsValueUsdt)}
+        现货现金 {fmtUsd(cashUsdt)} · 现货持仓 {fmtUsd(positionsValueUsdt)}
       </div>
       {(openPositions !== undefined || maxOpenPositions !== undefined) && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-bn-muted">

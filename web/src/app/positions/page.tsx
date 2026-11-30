@@ -9,15 +9,23 @@ import { fmtPct, fmtTime, fmtUsd, displaySymbol } from "@/lib/format";
 type Position = {
   id: number;
   symbol: string;
+  market?: string;
   entry_price: number;
   entry_cost_usdt: number;
   quantity: number;
   peak_price: number;
+  trough_price?: number | null;
   entry_time: string;
   mark_price?: number;
   value_usdt?: number;
   pnl_usdt?: number;
   pnl_pct?: number;
+  position_side?: string | null;
+  leverage?: number | null;
+  margin_type?: string | null;
+  margin_usdt?: number | null;
+  liquidation_price?: number | null;
+  funding_paid_usdt?: number | null;
 };
 
 type CloseResult = {
@@ -40,6 +48,17 @@ type Portfolio = {
   cash_usdt: number;
   total_usdt: number;
   positions_value_usdt: number;
+  wallets?: { spot: number; usdt_m: number };
+  futures_equity_usdt?: number;
+  open_futures_positions?: number;
+};
+
+type TransferResult = {
+  ok: boolean;
+  from_wallet: string;
+  to_wallet: string;
+  amount: number;
+  balances: { spot: number; usdt_m: number };
 };
 
 type CashAdjustResult = {
@@ -400,6 +419,143 @@ function CloseModal({
   );
 }
 
+function TransferModal({
+  wallets,
+  onClose,
+  onSuccess,
+}: {
+  wallets: { spot: number; usdt_m: number };
+  onClose: () => void;
+  onSuccess: () => void;
+}) {
+  const [direction, setDirection] = useState<"spot_to_fut" | "fut_to_spot">("spot_to_fut");
+  const [amount, setAmount] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<TransferResult | null>(null);
+
+  const fromWallet = direction === "spot_to_fut" ? "spot" : "usdt_m";
+  const toWallet = direction === "spot_to_fut" ? "usdt_m" : "spot";
+  const available = wallets[fromWallet];
+  const numAmount = Number(amount);
+
+  const submit = async () => {
+    setError("");
+    if (!numAmount || numAmount <= 0) {
+      setError("请输入有效金额");
+      return;
+    }
+    if (numAmount > available) {
+      setError("余额不足");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiFetch<TransferResult>("/api/account/transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from_wallet: fromWallet,
+          to_wallet: toWallet,
+          amount: numAmount,
+        }),
+      });
+      setResult(res);
+      onSuccess();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "划转失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="card w-full max-w-md p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">钱包划转</h2>
+          <button type="button" onClick={onClose} className="text-bn-muted hover:text-bn-text">
+            ✕
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-bn-muted">现货 ↔ USDT-M 合约，对齐币安账户划转。</p>
+
+        {result ? (
+          <div className="mt-4 space-y-2 text-sm">
+            <p className="text-bn-green">划转成功</p>
+            <p>
+              {result.from_wallet} → {result.to_wallet}{" "}
+              <span className="font-mono">{fmtUsd(result.amount)} U</span>
+            </p>
+            <p className="text-xs text-bn-muted">
+              现货 {fmtUsd(result.balances.spot)} · 合约 {fmtUsd(result.balances.usdt_m)}
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
+            >
+              关闭
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="mt-4 flex gap-2">
+              {(
+                [
+                  ["spot_to_fut", "现货 → 合约"],
+                  ["fut_to_spot", "合约 → 现货"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setDirection(id)}
+                  className={`flex-1 rounded px-3 py-1.5 text-xs ${
+                    direction === id
+                      ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
+                      : "border border-bn-border text-bn-muted hover:text-bn-text"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-3 text-xs text-bn-muted">可用 {fmtUsd(available)} U</p>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="划转金额"
+              className="mt-2 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 font-mono text-sm outline-none focus:border-bn-yellow"
+            />
+            {error && <p className="mt-2 text-sm text-bn-red">{error}</p>}
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={submit}
+                className="flex-1 rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
+              >
+                {loading ? "提交中…" : "确认划转"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function PositionCard({
   p,
   onCloseClick,
@@ -407,21 +563,43 @@ function PositionCard({
   p: Position;
   onCloseClick: () => void;
 }) {
+  const isFutures = (p.market || "spot") === "usdt_m";
   const mark = p.mark_price ?? p.entry_price;
   const value = p.value_usdt ?? p.quantity * mark;
-  const pnlPct = p.pnl_pct ?? ((mark - p.entry_price) / p.entry_price) * 100;
+  const pnlPct =
+    p.pnl_pct ??
+    (isFutures
+      ? ((p.position_side || "LONG").toUpperCase() === "SHORT"
+          ? (p.entry_price - mark) / p.entry_price
+          : (mark - p.entry_price) / p.entry_price) * 100
+      : ((mark - p.entry_price) / p.entry_price) * 100);
   const peakPnlPct = ((p.peak_price - p.entry_price) / p.entry_price) * 100;
+  const side = (p.position_side || (isFutures ? "LONG" : "")).toUpperCase();
 
   return (
     <div
       data-position-card
       className="card w-72 shrink-0 snap-start p-5 sm:w-80"
     >
-      <div className="flex items-start justify-between">
+      <div className="flex items-start justify-between gap-2">
         <Link href={`/symbol/${p.symbol}`} className="font-mono text-lg font-bold hover:text-bn-yellow">
           {displaySymbol(p.symbol)}
         </Link>
-        <span className="rounded bg-bn-bg px-2 py-0.5 text-xs text-bn-muted">OPEN</span>
+        <div className="flex flex-col items-end gap-1">
+          <span className="rounded bg-bn-bg px-2 py-0.5 text-xs text-bn-muted">
+            {isFutures ? "USDT-M" : "SPOT"}
+          </span>
+          {isFutures && (
+            <span
+              className={`rounded px-2 py-0.5 text-xs ${
+                side === "SHORT" ? "bg-bn-red/15 text-bn-red" : "bg-bn-green/15 text-bn-green"
+              }`}
+            >
+              {side === "SHORT" ? "空" : "多"}
+              {p.leverage ? ` ${p.leverage}x` : ""}
+            </span>
+          )}
+        </div>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
         <div>
@@ -429,11 +607,11 @@ function PositionCard({
           <div className="font-mono">{p.entry_price.toPrecision(6)}</div>
         </div>
         <div>
-          <div className="text-bn-muted">现价</div>
+          <div className="text-bn-muted">{isFutures ? "标记价" : "现价"}</div>
           <div className="font-mono">{mark.toPrecision(6)}</div>
         </div>
         <div>
-          <div className="text-bn-muted">持仓市值</div>
+          <div className="text-bn-muted">{isFutures ? "名义价值" : "持仓市值"}</div>
           <div className="font-mono">{fmtUsd(value)} U</div>
         </div>
         <div>
@@ -443,15 +621,26 @@ function PositionCard({
           </div>
         </div>
         <div>
-          <div className="text-bn-muted">成本</div>
-          <div className="font-mono">{fmtUsd(p.entry_cost_usdt)} U</div>
-        </div>
-        <div>
-          <div className="text-bn-muted">峰值浮盈</div>
-          <div className={`font-mono ${peakPnlPct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
-            {fmtPct(peakPnlPct)}
+          <div className="text-bn-muted">{isFutures ? "保证金" : "成本"}</div>
+          <div className="font-mono">
+            {fmtUsd(isFutures ? p.margin_usdt ?? p.entry_cost_usdt : p.entry_cost_usdt)} U
           </div>
         </div>
+        {isFutures ? (
+          <div>
+            <div className="text-bn-muted">强平价</div>
+            <div className="font-mono">
+              {p.liquidation_price ? p.liquidation_price.toPrecision(6) : "—"}
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div className="text-bn-muted">峰值浮盈</div>
+            <div className={`font-mono ${peakPnlPct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+              {fmtPct(peakPnlPct)}
+            </div>
+          </div>
+        )}
       </div>
       <div className="mt-3 flex items-center justify-between">
         <span className="text-xs text-bn-muted">{fmtTime(p.entry_time)}</span>
@@ -545,9 +734,11 @@ export default function PositionsPage() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [curve, setCurve] = useState<{ timestamp: string; balance: number; event: string }[]>([]);
+  const [marketTab, setMarketTab] = useState<"all" | "spot" | "usdt_m">("all");
   const [closingPosition, setClosingPosition] = useState<Position | null>(null);
   const [cashModal, setCashModal] = useState<"deposit" | "withdraw" | null>(null);
-  const [batchConfirm, setBatchConfirm] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [batchMarket, setBatchMarket] = useState<"spot" | "usdt_m" | null>(null);
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchResult, setBatchResult] = useState<CloseAllResult | null>(null);
   const [batchError, setBatchError] = useState("");
@@ -566,11 +757,27 @@ export default function PositionsPage() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  const visible = positions.filter((p) => {
+    if (marketTab === "all") return true;
+    return (p.market || "spot") === marketTab;
+  });
+  const spotCount = positions.filter((p) => (p.market || "spot") === "spot").length;
+  const futCount = positions.filter((p) => p.market === "usdt_m").length;
+  const wallets = portfolio?.wallets ?? {
+    spot: portfolio?.cash_usdt ?? 0,
+    usdt_m: 0,
+  };
+
   const closeAll = async () => {
+    if (!batchMarket) return;
     setBatchError("");
     setBatchLoading(true);
     try {
-      const res = await apiFetch<CloseAllResult>("/api/positions/close-all", { method: "POST" });
+      const res = await apiFetch<CloseAllResult>("/api/positions/close-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ market: batchMarket }),
+      });
       setBatchResult(res);
       refresh();
     } catch (e) {
@@ -587,13 +794,23 @@ export default function PositionsPage() {
         <div className="flex flex-wrap items-center gap-2">
           {portfolio && (
             <div className="rounded border border-bn-border bg-bn-bg/50 px-3 py-1.5 text-sm">
-              <span className="text-bn-muted">可用现金 </span>
-              <span className="font-mono font-medium">{fmtUsd(portfolio.cash_usdt)} U</span>
+              <span className="text-bn-muted">现货 </span>
+              <span className="font-mono font-medium">{fmtUsd(wallets.spot)} U</span>
+              <span className="mx-2 text-bn-border">|</span>
+              <span className="text-bn-muted">合约 </span>
+              <span className="font-mono font-medium">{fmtUsd(wallets.usdt_m)} U</span>
               <span className="mx-2 text-bn-border">|</span>
               <span className="text-bn-muted">总资产 </span>
               <span className="font-mono">{fmtUsd(portfolio.total_usdt)} U</span>
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => setTransferOpen(true)}
+            className="rounded border border-bn-border px-4 py-2 text-sm text-bn-text hover:border-bn-yellow"
+          >
+            划转
+          </button>
           <button
             type="button"
             onClick={() => setCashModal("deposit")}
@@ -608,28 +825,64 @@ export default function PositionsPage() {
           >
             提现
           </button>
-          {positions.length > 0 && (
+          {spotCount > 0 && (
             <button
               type="button"
               onClick={() => {
-                setBatchConfirm(true);
+                setBatchMarket("spot");
                 setBatchResult(null);
                 setBatchError("");
               }}
               className="rounded border border-bn-red/50 bg-bn-red/10 px-4 py-2 text-sm text-bn-red hover:bg-bn-red/20"
             >
-              一键全部平仓
+              现货一键平仓
+            </button>
+          )}
+          {futCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchMarket("usdt_m");
+                setBatchResult(null);
+                setBatchError("");
+              }}
+              className="rounded border border-bn-red/50 bg-bn-red/10 px-4 py-2 text-sm text-bn-red hover:bg-bn-red/20"
+            >
+              合约一键平仓
             </button>
           )}
         </div>
       </div>
 
+      <div className="flex gap-2">
+        {(
+          [
+            ["all", `全部 (${positions.length})`],
+            ["spot", `现货 (${spotCount})`],
+            ["usdt_m", `合约 (${futCount})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setMarketTab(id)}
+            className={`rounded px-3 py-1.5 text-xs ${
+              marketTab === id
+                ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
+                : "border border-bn-border text-bn-muted hover:text-bn-text"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <BalanceChart data={curve} />
 
-      {!positions.length ? (
+      {!visible.length ? (
         <div className="card py-16 text-center text-bn-muted">当前无持仓</div>
       ) : (
-        <PositionsCarousel positions={positions} onCloseClick={setClosingPosition} />
+        <PositionsCarousel positions={visible} onCloseClick={setClosingPosition} />
       )}
 
       {closingPosition && (
@@ -649,13 +902,23 @@ export default function PositionsPage() {
         />
       )}
 
-      {batchConfirm && (
+      {transferOpen && (
+        <TransferModal
+          wallets={wallets}
+          onClose={() => setTransferOpen(false)}
+          onSuccess={refresh}
+        />
+      )}
+
+      {batchMarket && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => !batchLoading && setBatchConfirm(false)}
+          onClick={() => !batchLoading && setBatchMarket(null)}
         >
           <div className="card w-full max-w-md p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold text-bn-red">一键全部平仓</h2>
+            <h2 className="text-lg font-semibold text-bn-red">
+              {batchMarket === "usdt_m" ? "合约一键平仓" : "现货一键平仓"}
+            </h2>
 
             {batchResult ? (
               <div className="mt-4 space-y-2 text-sm">
@@ -673,7 +936,7 @@ export default function PositionsPage() {
                 ))}
                 <button
                   type="button"
-                  onClick={() => setBatchConfirm(false)}
+                  onClick={() => setBatchMarket(null)}
                   className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
                 >
                   关闭
@@ -682,14 +945,16 @@ export default function PositionsPage() {
             ) : (
               <>
                 <p className="mt-3 text-sm text-bn-muted">
-                  将以市价卖出全部 {positions.length} 个持仓，此操作不可撤销。
+                  将以市价平掉全部{" "}
+                  {batchMarket === "usdt_m" ? futCount : spotCount} 个
+                  {batchMarket === "usdt_m" ? "合约" : "现货"}持仓，此操作不可撤销。
                 </p>
                 {batchError && <p className="mt-2 text-sm text-bn-red">{batchError}</p>}
                 <div className="mt-5 flex gap-3">
                   <button
                     type="button"
                     disabled={batchLoading}
-                    onClick={() => setBatchConfirm(false)}
+                    onClick={() => setBatchMarket(null)}
                     className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted disabled:opacity-50"
                   >
                     取消
