@@ -19,6 +19,9 @@ export default function PortfolioCard({
   cashUsdt,
   positionsValueUsdt,
   holdings,
+  wallets,
+  futuresEquityUsdt,
+  openFuturesPositions,
   winRate,
   closedWins,
   avgPnlPct,
@@ -32,6 +35,9 @@ export default function PortfolioCard({
   cashUsdt: number;
   positionsValueUsdt: number;
   holdings: Holding[];
+  wallets?: { spot: number; usdt_m: number };
+  futuresEquityUsdt?: number;
+  openFuturesPositions?: number;
   winRate?: number | null;
   closedWins?: number | null;
   avgPnlPct?: number | null;
@@ -97,13 +103,27 @@ export default function PortfolioCard({
         )}
       </div>
       <div className="mt-1 text-xs text-bn-muted">
-        现货现金 {fmtUsd(cashUsdt)} · 现货持仓 {fmtUsd(positionsValueUsdt)}
+        现货现金 {fmtUsd(wallets?.spot ?? cashUsdt)} · 现货持仓 {fmtUsd(positionsValueUsdt)}
+        {wallets && (
+          <>
+            {" "}
+            · 合约钱包 {fmtUsd(wallets.usdt_m)}
+            {futuresEquityUsdt !== undefined && <> · 合约权益 {fmtUsd(futuresEquityUsdt)}</>}
+          </>
+        )}
       </div>
       {(openPositions !== undefined || maxOpenPositions !== undefined) && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-bn-muted">
           <span>
-            当前持仓{" "}
-            <span className="font-mono font-medium text-bn-text">{openPositions ?? "—"}</span> 种
+            现货持仓{" "}
+            <span className="font-mono font-medium text-bn-text">{openPositions ?? "—"}</span>
+            {openFuturesPositions !== undefined && (
+              <>
+                {" "}
+                · 合约{" "}
+                <span className="font-mono font-medium text-bn-text">{openFuturesPositions}</span>
+              </>
+            )}
           </span>
           <span>
             最大{" "}

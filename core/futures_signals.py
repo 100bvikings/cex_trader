@@ -1,0 +1,141 @@
+"""合约开仓信号：多头可选；空头默认泵后衰竭开空。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
+
+PositionSide = Literal["LONG", "SHORT"]
+
+
+@dataclass
+class FuturesOpenIntent:
+    symbol: str
+    side: PositionSide
+    reason: str
+    alert_type: str
+    price: float | None = None
+
+
+def _cfg(config: dict[str, Any]) -> dict[str, Any]:
+    return config.get("trading", {}).get("futures_paper", {})
+
+
+def long_triggers(config: dict[str, Any]) -> dict[str, Any]:
+    return _cfg(config).get("open_triggers", {}).get("long", {}) or {}
+
+
+def short_triggers(config: dict[str, Any]) -> dict[str, Any]:
+    return _cfg(config).get("open_triggers", {}).get("short", {}) or {}
+
+
+def should_open_long_on_alert(
+    config: dict[str, Any],
+    *,
+    alert_type: str,
+    alert_level: str,
+    score: float,
+) -> bool:
+    trig = long_triggers(config)
+    if not trig.get("enabled", False):
+        return False
+    types = set(trig.get("alert_types") or ["PUMP_USDT_M", "RESONANCE"])
+    levels = set(trig.get("alert_levels") or ["A", "S"])
+    if alert_type not in types or alert_level not in levels:
+        return False
+    return float(score) >= float(trig.get("min_score", 60))
+
+
+def note_pump_for_short(
+    store: dict[str, dict[str, Any]],
+    *,
+    symbol: str,
+    price: float,
+    score: float,
+    signal_time: datetime,
+    alert_type: str,
+    config: dict[str, Any],
+) -> None:
+    """记录可用于衰竭开空的泵告警峰值。"""
+    trig = short_triggers(config)
+    if not trig.get("enabled", True):
+        return
+    types = set(trig.get("pump_alert_types") or ["PUMP_USDT_M", "RESONANCE"])
+    if alert_type not in types:
+        return
+    if float(score) < float(trig.get("min_pump_score", 55)):
+        return
+    prev = store.get(symbol)
+    if prev and float(price) <= float(prev.get("peak_price", 0)):
+        # 仅抬升峰值
+        store[symbol] = {
+            **prev,
+            "time": signal_time,
+            "score": max(float(prev.get("score", 0)), float(score)),
+            "alert_type": alert_type,
+        }
+        return
+    store[symbol] = {
+        "time": signal_time,
+        "peak_price": float(price),
+        "score": float(score),
+        "alert_type": alert_type,
+    }
+
+
+def update_pump_peak(store: dict[str, dict[str, Any]], symbol: str, price: float) -> None:
+    prev = store.get(symbol)
+    if not prev:
+        return
+    if float(price) > float(prev.get("peak_price", 0)):
+        prev["peak_price"] = float(price)
+
+
+def check_short_exhaustion(
+    store: dict[str, dict[str, Any]],
+    *,
+    symbol: str,
+    price: float,
+    now: datetime,
+    config: dict[str, Any],
+) -> FuturesOpenIntent | None:
+    trig = short_triggers(config)
+    if not trig.get("enabled", True):
+        return None
+    mode = str(trig.get("mode", "exhaustion"))
+    if mode != "exhaustion":
+        return None
+    prev = store.get(symbol)
+    if not prev:
+        return None
+    lookback = float(trig.get("pump_lookback_hours", 6))
+    signal_time = prev.get("time")
+    if isinstance(signal_time, str):
+        try:
+            signal_time = datetime.fromisoformat(signal_time.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if signal_time.tzinfo is None:
+        signal_time = signal_time.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if now - signal_time > timedelta(hours=lookback):
+        store.pop(symbol, None)
+        return None
+    peak = float(prev.get("peak_price") or 0)
+    if peak <= 0 or price <= 0:
+        return None
+    pullback = (peak - price) / peak * 100
+    need = float(trig.get("pullback_pct", 8))
+    if pullback < need:
+        update_pump_peak(store, symbol, price)
+        return None
+    store.pop(symbol, None)
+    return FuturesOpenIntent(
+        symbol=symbol,
+        side="SHORT",
+        reason=f"泵后回撤{pullback:.1f}%≥{need:g}% (peak={peak:.6g})",
+        alert_type="SHORT_EXHAUSTION",
+        price=price,
+    )

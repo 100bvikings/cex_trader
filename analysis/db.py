@@ -1016,12 +1016,16 @@ class Database:
         *,
         symbol: str | None = None,
         mode: str = "paper",
+        market: str | None = None,
     ) -> int:
         q = "SELECT COUNT(*) AS n FROM trade_records WHERE mode=?"
         params: list[Any] = [mode]
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)
+        if market:
+            q += " AND market=?"
+            params.append(market)
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1031,6 +1035,7 @@ class Database:
         *,
         symbol: str | None = None,
         mode: str = "paper",
+        market: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
@@ -1039,6 +1044,9 @@ class Database:
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)
+        if market:
+            q += " AND market=?"
+            params.append(market)
         q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()

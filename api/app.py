@@ -408,13 +408,17 @@ def create_app(
     @app.get("/api/trades")
     async def list_trades(
         symbol: str | None = None,
+        market: str | None = Query(None),
         limit: int = Query(10, le=100),
         offset: int = Query(0, ge=0),
     ):
         assert _db
+        market_filter = market if market in ("spot", "usdt_m") else None
         with _db.session() as conn:
-            total = _db.count_trades(conn, symbol=symbol)
-            rows = _db.get_trades(conn, symbol=symbol, limit=limit, offset=offset)
+            total = _db.count_trades(conn, symbol=symbol, market=market_filter)
+            rows = _db.get_trades(
+                conn, symbol=symbol, market=market_filter, limit=limit, offset=offset
+            )
         return {"items": [row_to_trade(r) for r in rows], "total": total}
 
     @app.get("/api/reports/dates")

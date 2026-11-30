@@ -18,7 +18,11 @@ export type DashboardSummary = {
   cash_usdt: number;
   positions_value_usdt: number;
   holdings: Holding[];
+  wallets?: { spot: number; usdt_m: number };
+  spot_equity_usdt?: number;
+  futures_equity_usdt?: number;
   open_positions: number;
+  open_futures_positions?: number;
   max_open_positions: number;
   remaining_slots: number;
   alerts_today: number;
@@ -79,6 +83,9 @@ export default function DashboardClient({
             cashUsdt={summary.cash_usdt}
             positionsValueUsdt={summary.positions_value_usdt}
             holdings={summary.holdings}
+            wallets={summary.wallets}
+            futuresEquityUsdt={summary.futures_equity_usdt}
+            openFuturesPositions={summary.open_futures_positions}
             winRate={summary.win_rate}
             closedWins={summary.closed_wins}
             avgPnlPct={summary.avg_pnl_pct}

@@ -7,8 +7,13 @@ from typing import Any, Literal
 PositionSide = Literal["LONG", "SHORT"]
 
 
-def futures_fee_rate(config: dict[str, Any]) -> float:
+def futures_fee_rate(config: dict[str, Any], *, role: str = "taker") -> float:
+    """纸面默认按 taker；可配置 maker/taker 分档。"""
     fut = config.get("trading", {}).get("futures_paper", {})
+    if role == "maker" and fut.get("maker_fee_rate") is not None:
+        return float(fut["maker_fee_rate"])
+    if role == "taker" and fut.get("taker_fee_rate") is not None:
+        return float(fut["taker_fee_rate"])
     return float(fut.get("fee_rate", 0.0004))
 
 
