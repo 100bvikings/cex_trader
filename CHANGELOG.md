@@ -29,10 +29,18 @@
 ### 部署
 
 ```bash
+git pull
+
+# 一键迁移本地 config.yaml（自动备份；幂等，可重复执行）
+python3 scripts/migrate_config.py
+# 宿主机没有 python3+pyyaml 时，先 build 再在容器里跑：
+#   docker compose build monitor && \
+#   docker compose run --rm monitor sh -c "cd /app && python scripts/migrate_config.py"
+
 docker compose build monitor api && docker compose up -d
 ```
 
-> 注意：线上 `config.yaml` 为本地文件，建议手动删除其中的 `exclude_score_ranges`、`confirm_1h_exempt_min_score`、`rsi_exempt_min_score` 并把 `three_white_soldiers` 改为 10、补充 `stagnant_exit` 段；即使不改，豁免键也已失效（代码级移除），但形态分值与 stagnant 配置以 `config.yaml` 为准。
+`scripts/migrate_config.py` 对本地 `config.yaml` 做三件事：删除失效豁免键（`exclude_score_ranges` / `confirm_1h_exempt_min_score` / `rsi_exempt_min_score`）、`three_white_soldiers` 分值 → 10、在两处 `sell_risk` 下补 `stagnant_exit`（8h / +1%）。逐行编辑保留注释，改前备份 `config.yaml.bak-<时间戳>`，改后 YAML 校验失败自动回滚。豁免键即使不删也已失效（代码级移除），但 `stagnant_exit` 必须加到 `config.yaml` 才会启用。
 
 ## 2026-08-11 — Live 切换为 1h 混合策略
 
