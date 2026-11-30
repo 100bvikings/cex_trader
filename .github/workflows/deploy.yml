@@ -1,17 +1,14 @@
-# 合并/推送到 main 时自动部署：
-#   1. GitHub Actions 构建 monitor + web 两个 linux/amd64 镜像并推送 Docker Hub
-#      （构建放在 CI，避免小内存 VPS 上 build Next.js OOM）
-#   2. SSH 到 VPS 执行 deploy/remote_deploy.sh：git pull → 拉镜像 → 迁移 config →
-#      重启 → 健康检查，失败自动回滚上一版本
+# 合并 / 推送到 main 时自动部署到 VPS：
+#   SSH → git pull → docker compose build → up -d → 健康检查
 #
 # 需要的 Repository secrets（Settings → Secrets and variables → Actions）：
-#   DOCKERHUB_USERNAME  Docker Hub 用户名（如 100bviking）
-#   DOCKERHUB_TOKEN     Docker Hub Access Token（Hub → Account Settings → Personal access tokens）
-#   VPS_HOST            VPS 地址（IP 或域名）
-#   VPS_USER            SSH 用户（如 ubuntu）
-#   VPS_SSH_KEY         专用部署私钥全文（见 deploy.md「CI/CD 自动部署」）
-#   VPS_PORT            可选，SSH 端口，默认 22
-#   VPS_DEPLOY_DIR      可选，项目目录，默认 ~/money
+#   VPS_HOST         VPS IP 或域名（如 realmanyu.com）
+#   VPS_USER         SSH 用户（如 ubuntu / ec2-user）
+#   VPS_SSH_KEY      专用部署私钥全文（含 BEGIN/END 行）
+#   VPS_PORT         可选，SSH 端口，默认 22
+#   VPS_DEPLOY_DIR   可选，项目目录，默认 $HOME/money
+#
+# 也可在 Actions → Deploy → Run workflow 手动触发。
 
 name: Deploy
 
@@ -25,54 +22,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Image tag from commit SHA
-        id: meta
-        run: echo "tag=ci-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build & push monitor/api image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/binance-pump-monitor:${{ steps.meta.outputs.tag }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/binance-pump-monitor:latest
-          cache-from: type=gha,scope=monitor
-          cache-to: type=gha,scope=monitor,mode=max
-
-      - name: Build & push web image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./web
-          platforms: linux/amd64
-          push: true
-          build-args: |
-            NEXT_PUBLIC_WS_PORT=8000
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/binance-pump-web:${{ steps.meta.outputs.tag }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/binance-pump-web:latest
-          cache-from: type=gha,scope=web
-          cache-to: type=gha,scope=web,mode=max
-
   deploy:
-    needs: build-and-push
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Deploy to VPS over SSH
         env:
@@ -81,16 +33,24 @@ jobs:
           SSH_USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT }}
           DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
-          TAG: ${{ needs.build-and-push.outputs.tag }}
         run: |
           set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
           PORT="${PORT:-22}"
           DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
-            "set -euo pipefail; cd $DEPLOY_DIR; \
-             git fetch origin main; git checkout main; git pull --ff-only origin main; \
-             ./deploy/remote_deploy.sh $TAG"
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             git fetch origin main
+             git checkout main
+             git pull --ff-only origin main
+             chmod +x deploy/remote_deploy.sh
+             ./deploy/remote_deploy.sh"
