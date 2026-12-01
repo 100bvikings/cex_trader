@@ -42,6 +42,13 @@ type CloseAllResult = {
   ok: boolean;
   closed: { symbol: string; pnl_usdt: number }[];
   failed: { symbol: string; error: string }[];
+  discarded?: { symbol: string; reason?: string }[];
+};
+
+type PurgeLocalResult = {
+  ok: boolean;
+  count: number;
+  discarded: { symbol: string; reason?: string }[];
 };
 
 type Portfolio = {
@@ -432,6 +439,10 @@ export default function PositionsPage() {
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchResult, setBatchResult] = useState<CloseAllResult | null>(null);
   const [batchError, setBatchError] = useState("");
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgeLoading, setPurgeLoading] = useState(false);
+  const [purgeResult, setPurgeResult] = useState<PurgeLocalResult | null>(null);
+  const [purgeError, setPurgeError] = useState("");
 
   const refresh = useCallback(() => {
     apiFetch<Position[]>("/api/positions/open").then(setPositions);
@@ -474,6 +485,24 @@ export default function PositionsPage() {
       setBatchError(e instanceof Error ? e.message : "批量平仓失败");
     } finally {
       setBatchLoading(false);
+    }
+  };
+
+  const purgeLocal = async () => {
+    setPurgeError("");
+    setPurgeLoading(true);
+    try {
+      const res = await apiFetch<PurgeLocalResult>("/api/positions/purge-local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      setPurgeResult(res);
+      refresh();
+    } catch (e) {
+      setPurgeError(e instanceof Error ? e.message : "清理失败");
+    } finally {
+      setPurgeLoading(false);
     }
   };
 
@@ -524,6 +553,19 @@ export default function PositionsPage() {
           >
             合约一键平仓{futCount > 0 ? ` (${futCount})` : ""}
           </button>
+          {positions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setPurgeOpen(true);
+                setPurgeResult(null);
+                setPurgeError("");
+              }}
+              className="shrink-0 rounded border border-bn-border px-3 py-2 text-sm text-bn-muted hover:border-bn-yellow hover:text-bn-text sm:px-4"
+            >
+              清理本地残留仓
+            </button>
+          )}
         </div>
       </div>
 
@@ -580,14 +622,28 @@ export default function PositionsPage() {
               <div className="mt-4 space-y-2 text-sm">
                 <p>
                   已平仓 {batchResult.closed.length} 笔
+                  {(batchResult.discarded?.length ?? 0) > 0 &&
+                    `，清理本地残留 ${batchResult.discarded!.length} 笔`}
                   {batchResult.failed.length > 0 && `，失败 ${batchResult.failed.length} 笔`}
                 </p>
                 {batchResult.closed.map((t) => (
-                  <div key={t.symbol} className="flex justify-between font-mono text-xs">
+                  <div key={`c-${t.symbol}`} className="flex justify-between font-mono text-xs">
                     <span>{displaySymbol(t.symbol)}</span>
                     <span className={t.pnl_usdt >= 0 ? "text-bn-green" : "text-bn-red"}>
                       {fmtUsd(t.pnl_usdt)} U
                     </span>
+                  </div>
+                ))}
+                {(batchResult.discarded ?? []).map((t) => (
+                  <div key={`d-${t.symbol}`} className="flex justify-between font-mono text-xs text-bn-muted">
+                    <span>{displaySymbol(t.symbol)}</span>
+                    <span>已清本地残留</span>
+                  </div>
+                ))}
+                {batchResult.failed.map((t) => (
+                  <div key={`f-${t.symbol}`} className="flex justify-between font-mono text-xs text-bn-red">
+                    <span>{displaySymbol(t.symbol)}</span>
+                    <span>{t.error}</span>
                   </div>
                 ))}
                 <button
@@ -622,6 +678,65 @@ export default function PositionsPage() {
                     className="flex-1 rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
                   >
                     {batchLoading ? "平仓中…" : "确认全部平仓"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {purgeOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
+          onClick={() => !purgeLoading && setPurgeOpen(false)}
+        >
+          <div
+            className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-semibold">清理本地残留仓</h2>
+            {purgeResult ? (
+              <div className="mt-4 space-y-2 text-sm">
+                <p className="text-bn-green">已清理 {purgeResult.count} 笔本地残留</p>
+                {purgeResult.discarded.map((t) => (
+                  <div key={t.symbol} className="font-mono text-xs text-bn-muted">
+                    {displaySymbol(t.symbol)}
+                  </div>
+                ))}
+                {purgeResult.count === 0 && (
+                  <p className="text-bn-muted">没有可清理的本地残留仓（可能已是交易所真实仓）。</p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPurgeOpen(false)}
+                  className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
+                >
+                  关闭
+                </button>
+              </div>
+            ) : (
+              <>
+                <p className="mt-3 text-sm text-bn-muted">
+                  仅删除无交易所订单号 / 旧本地纸面开仓记录，不会向币安下单。一键平仓失败时多半是这类残留。
+                </p>
+                {purgeError && <p className="mt-2 text-sm text-bn-red">{purgeError}</p>}
+                <div className="mt-5 flex gap-3">
+                  <button
+                    type="button"
+                    disabled={purgeLoading}
+                    onClick={() => setPurgeOpen(false)}
+                    className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={purgeLoading}
+                    onClick={purgeLocal}
+                    className="flex-1 rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
+                  >
+                    {purgeLoading ? "清理中…" : "确认清理"}
                   </button>
                 </div>
               </>

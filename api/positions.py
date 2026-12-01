@@ -7,6 +7,7 @@ from typing import Any
 
 from api.portfolio import resolve_mark_prices
 from binance.rest_client import BinanceRestClient
+from trading.mode_util import is_exchange_execution
 
 
 def _paper_executor(monitor_ref: Any):
@@ -22,6 +23,56 @@ def _futures_executor(monitor_ref: Any):
     if fut is None:
         raise RuntimeError("Futures paper executor not available")
     return fut
+
+
+def _drop_position_memory(monitor_ref: Any, market: str, position_id: int) -> None:
+    exe = _futures_executor(monitor_ref) if market == "usdt_m" else _paper_executor(monitor_ref)
+    positions = getattr(exe, "_positions", None)
+    if isinstance(positions, dict):
+        positions.pop(int(position_id), None)
+        strategy = getattr(exe, "_strategy", None)
+        if strategy is not None and hasattr(strategy, "_positions"):
+            strategy._positions = dict(positions)
+
+
+def _position_is_local_orphan(conn: Any, pos: dict[str, Any]) -> bool:
+    """无交易所订单号 / paper 开仓 → 本地残留，不能走 Demo 市价平仓。"""
+    if pos.get("exchange_order_id"):
+        return False
+    row = conn.execute(
+        """SELECT mode, exchange_order_id FROM trade_records
+           WHERE position_id=? AND side IN ('buy', 'open_long', 'open_short')
+           ORDER BY id DESC LIMIT 1""",
+        (int(pos["id"]),),
+    ).fetchone()
+    if row is None:
+        return True
+    mode = str(row["mode"] or "")
+    if mode == "paper":
+        return True
+    if not row["exchange_order_id"]:
+        return True
+    return False
+
+
+def _discard_local_position(
+    db: Any,
+    monitor_ref: Any,
+    conn: Any,
+    pos: dict[str, Any],
+    *,
+    now: datetime,
+) -> dict[str, Any]:
+    pid = int(pos["id"])
+    market = str(pos.get("market") or "spot")
+    db.close_position(conn, pid, now)
+    _drop_position_memory(monitor_ref, market, pid)
+    return {
+        "position_id": pid,
+        "symbol": pos["symbol"],
+        "market": market,
+        "reason": "local_orphan",
+    }
 
 
 def _trade_payload(rec: Any) -> dict[str, Any]:
@@ -97,10 +148,12 @@ def close_all_positions_manual(
     market: str = "spot",
 ) -> dict[str, Any]:
     market = (market or "spot").lower()
+    cfg = getattr(monitor_ref, "config", None) or {}
+    exchange_mode = is_exchange_execution(cfg)
     with db.session() as conn:
         rows = db.get_open_positions(conn, run_id="live", market=market)
         if not rows:
-            return {"ok": True, "market": market, "closed": [], "failed": []}
+            return {"ok": True, "market": market, "closed": [], "failed": [], "discarded": []}
         positions = [dict(r) for r in rows]
         symbols = sorted({p["symbol"] for p in positions})
         fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
@@ -111,6 +164,7 @@ def close_all_positions_manual(
         now = datetime.now(timezone.utc)
         closed: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []
+        discarded: list[dict[str, Any]] = []
 
         if market == "usdt_m":
             fut = _futures_executor(monitor_ref)
@@ -119,7 +173,13 @@ def close_all_positions_manual(
             closed = [_trade_payload(rec) for rec in records]
             closed_ids = {r.position_id for r in records}
             for pos in positions:
-                if int(pos["id"]) not in closed_ids:
+                if int(pos["id"]) in closed_ids:
+                    continue
+                if exchange_mode and _position_is_local_orphan(conn, pos):
+                    discarded.append(
+                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                    )
+                else:
                     failed.append(
                         {
                             "position_id": int(pos["id"]),
@@ -132,6 +192,11 @@ def close_all_positions_manual(
             for pos in positions:
                 sym = pos["symbol"]
                 pid = int(pos["id"])
+                if exchange_mode and _position_is_local_orphan(conn, pos):
+                    discarded.append(
+                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                    )
+                    continue
                 sell_price = prices.get(sym)
                 if not sell_price or sell_price <= 0:
                     failed.append({"position_id": pid, "symbol": sym, "error": "no price"})
@@ -141,10 +206,44 @@ def close_all_positions_manual(
                 )
                 if rec:
                     closed.append(_trade_payload(rec))
+                elif exchange_mode and _position_is_local_orphan(conn, pos):
+                    discarded.append(
+                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                    )
                 else:
                     failed.append({"position_id": pid, "symbol": sym, "error": "close failed"})
 
-    return {"ok": True, "market": market, "closed": closed, "failed": failed}
+    return {
+        "ok": True,
+        "market": market,
+        "closed": closed,
+        "failed": failed,
+        "discarded": discarded,
+    }
+
+
+def purge_local_orphan_positions(
+    db: Any,
+    monitor_ref: Any,
+    *,
+    market: str | None = None,
+) -> dict[str, Any]:
+    """清空本地纸面残留开仓（无 exchange_order_id / mode=paper）。"""
+    cfg = getattr(monitor_ref, "config", None) or {}
+    if not is_exchange_execution(cfg):
+        raise ValueError("仅币安模拟盘/实盘模式可清理本地残留仓")
+    market_filter = market if market in ("spot", "usdt_m") else None
+    now = datetime.now(timezone.utc)
+    discarded: list[dict[str, Any]] = []
+    with db.session() as conn:
+        rows = db.get_open_positions(conn, run_id="live", market=market_filter)
+        for row in rows:
+            pos = dict(row)
+            if _position_is_local_orphan(conn, pos):
+                discarded.append(
+                    _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                )
+    return {"ok": True, "discarded": discarded, "count": len(discarded)}
 
 
 def open_futures_manual(
