@@ -33,6 +33,69 @@ function sideLabel(side: string) {
   return map[side] || side;
 }
 
+function sideClass(side: string) {
+  return side.includes("short") || side === "sell" ? "text-bn-red" : "text-bn-green";
+}
+
+function TradeMobileCard({ t }: { t: Trade }) {
+  return (
+    <article
+      id={t.order_no ? orderAnchor(t.order_no) : undefined}
+      className="rounded-lg border border-bn-border/80 bg-bn-bg/40 p-3"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href={`/symbol/${t.symbol}`} className="font-mono font-semibold hover:text-bn-yellow">
+              {displaySymbol(t.symbol)}
+            </Link>
+            <span className="rounded bg-bn-bg px-1.5 py-0.5 text-[10px] text-bn-muted">
+              {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
+            </span>
+            <span className={`font-mono text-sm ${sideClass(t.side)}`}>{sideLabel(t.side)}</span>
+            <span className={`font-mono text-sm ${levelClass(t.alert_level)}`}>{t.alert_level}</span>
+          </div>
+          <div className="mt-1 font-mono text-xs text-bn-muted">{fmtTime(t.signal_time)}</div>
+        </div>
+        <div className="shrink-0 text-right">
+          <div className="font-mono text-sm">{fmtUsd(t.cost_usdt)}</div>
+          {t.pnl_pct != null ? (
+            <div className={`font-mono text-xs ${t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+              {fmtPct(t.pnl_pct)}
+            </div>
+          ) : (
+            <div className="font-mono text-xs text-bn-muted">—</div>
+          )}
+        </div>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-bn-muted">
+        <div>
+          价格 <span className="font-mono text-bn-text">{t.price.toPrecision(6)}</span>
+        </div>
+        <div>
+          手续费{" "}
+          <span className="font-mono text-bn-text">
+            {t.fee_usdt != null && t.fee_usdt > 0 ? fmtUsd(t.fee_usdt) : "—"}
+          </span>
+        </div>
+        <div className="col-span-2 truncate">
+          流水 <span className="font-mono text-bn-yellow">{t.order_no ?? "—"}</span>
+        </div>
+        <div className="col-span-2 truncate">
+          告警{" "}
+          {t.alert_no ? (
+            <Link href={`/alerts#${alertAnchor(t.alert_no)}`} className="font-mono text-bn-yellow hover:underline">
+              {t.alert_no}
+            </Link>
+          ) : (
+            <span className="font-mono">—</span>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export default function TradesPage() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [total, setTotal] = useState(0);
@@ -96,8 +159,15 @@ export default function TradesPage() {
         </div>
       </div>
       <div className="card overflow-hidden">
-        <div className="touch-scroll-x">
-          <table className="table-mobile w-full text-sm md:min-w-0">
+        <div className="space-y-2 p-3 md:hidden">
+          {trades.map((t) => (
+            <TradeMobileCard key={t.id} t={t} />
+          ))}
+          {!trades.length && <div className="py-12 text-center text-bn-muted">暂无交易</div>}
+        </div>
+
+        <div className="hidden touch-scroll-x md:block">
+          <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-bn-border text-left text-bn-muted">
                 <th className="px-4 py-3 font-medium">时间</th>
@@ -145,15 +215,7 @@ export default function TradesPage() {
                   <td className="px-4 py-3 text-xs text-bn-muted">
                     {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
                   </td>
-                  <td
-                    className={`px-4 py-3 font-mono ${
-                      t.side.includes("short") || t.side === "sell"
-                        ? "text-bn-red"
-                        : "text-bn-green"
-                    }`}
-                  >
-                    {sideLabel(t.side)}
-                  </td>
+                  <td className={`px-4 py-3 font-mono ${sideClass(t.side)}`}>{sideLabel(t.side)}</td>
                   <td className={`px-4 py-3 font-mono ${levelClass(t.alert_level)}`}>{t.alert_level}</td>
                   <td className="px-4 py-3 font-mono">{t.price.toPrecision(6)}</td>
                   <td className="px-4 py-3 font-mono">{fmtUsd(t.cost_usdt)}</td>

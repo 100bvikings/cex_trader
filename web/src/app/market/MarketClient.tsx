@@ -198,7 +198,7 @@ export default function MarketClient({
           placeholder="搜索币种…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="w-full rounded border border-bn-border bg-bn-bg px-3 py-2.5 text-sm sm:max-w-xs"
+          className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2.5 text-base sm:min-h-0 sm:max-w-xs sm:text-sm"
         />
       </div>
 
@@ -228,8 +228,66 @@ export default function MarketClient({
           <div className="py-16 text-center text-sm text-bn-muted">当前板块无匹配币种</div>
         ) : (
           <>
-            <div className={`touch-scroll-x ${loading ? "opacity-60" : ""}`}>
-              <table className="table-mobile w-full text-sm md:min-w-0">
+            <div className={`space-y-2 p-3 md:hidden ${loading ? "opacity-60" : ""}`}>
+              {rows.map((q, index) => {
+                const rank = (page - 1) * pageSize + index + 1;
+                const vsAth = fromAthPct(q);
+                return (
+                  <button
+                    key={q.symbol}
+                    type="button"
+                    onClick={() => router.push(`/symbol/${q.symbol}`)}
+                    onMouseEnter={() => prefetchChart(q.symbol, "5m")}
+                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-bn-border/80 bg-bn-bg/40 p-3 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-bn-muted">#{rank}</span>
+                        <span className="truncate font-mono font-semibold">{displaySymbol(q.symbol)}</span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <div className="text-bn-muted">5m</div>
+                          <div className={`font-mono ${q.change_5m_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+                            {fmtPct(q.change_5m_pct)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-bn-muted">1h</div>
+                          <div className={`font-mono ${q.change_1h_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+                            {fmtPct(q.change_1h_pct)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-bn-muted">24h</div>
+                          <div
+                            className={`font-mono ${(q.change_24h_pct ?? 0) >= 0 ? "text-bn-green" : "text-bn-red"}`}
+                          >
+                            {fmtPct(q.change_24h_pct ?? 0)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono text-sm">${fmtPrice(q.price)}</div>
+                      <div className="mt-1 font-mono text-xs text-bn-muted">
+                        {q.market_cap_usdt != null ? `$${fmtCap(q.market_cap_usdt)}` : "—"}
+                      </div>
+                      <div
+                        className={`mt-1 font-mono text-xs ${
+                          vsAth == null ? "text-bn-muted" : vsAth >= 0 ? "text-bn-green" : "text-bn-red"
+                        }`}
+                      >
+                        距高 {vsAth != null ? fmtPct(vsAth) : "—"}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className={`hidden touch-scroll-x md:block ${loading ? "opacity-60" : ""}`}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-bn-border text-left text-xs text-bn-muted">
                     <th className="px-3 py-3 font-medium w-10">#</th>

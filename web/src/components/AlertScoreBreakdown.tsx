@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertItem } from "@/components/AlertCard";
 
 const DIM_LABELS: Record<string, string> = {
@@ -116,7 +116,7 @@ export function ScoreHoverTrigger({
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return;
 
-    const panelW = 280;
+    const panelW = Math.min(280, window.innerWidth - 16);
     const gap = 6;
     const panelH = panelRef.current?.offsetHeight ?? 200;
     let left = rect.left;
@@ -137,10 +137,6 @@ export function ScoreHoverTrigger({
     setOpen(true);
   };
 
-  useLayoutEffect(() => {
-    if (open) updatePos();
-  }, [open, alert.id]);
-
   const hide = () => {
     closeTimer.current = setTimeout(() => setOpen(false), 120);
   };
@@ -149,23 +145,58 @@ export function ScoreHoverTrigger({
     if (closeTimer.current) clearTimeout(closeTimer.current);
   };
 
+  const toggle = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setOpen((v) => !v);
+  };
+
+  useLayoutEffect(() => {
+    if (open) updatePos();
+  }, [open, alert.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (anchorRef.current?.contains(t) || panelRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
     <>
       <span
         ref={anchorRef}
-        className="inline-block"
+        role="button"
+        className="inline-block cursor-pointer underline decoration-dotted decoration-bn-muted/60 underline-offset-2"
         onMouseEnter={show}
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggle();
+        }}
         tabIndex={0}
+        aria-expanded={open}
+        aria-label="查看评分明细"
       >
         {children}
       </span>
       {open && (
         <div
           ref={panelRef}
-          className="fixed z-[200] w-[280px] rounded-lg border border-bn-border bg-bn-panel p-3 text-xs shadow-xl"
+          className="fixed z-[200] w-[min(280px,calc(100vw-16px))] rounded-lg border border-bn-border bg-bn-panel p-3 text-xs shadow-xl"
           style={{
             top: pos.top,
             left: pos.left,

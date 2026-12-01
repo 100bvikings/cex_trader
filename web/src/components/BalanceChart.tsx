@@ -40,14 +40,14 @@ export default function BalanceChart({ data }: { data: Point[] }) {
 
   if (!chartData.length) {
     return (
-      <div className="card flex h-64 items-center justify-center text-bn-muted">
+      <div className="card flex h-56 items-center justify-center text-bn-muted sm:h-64">
         暂无资金曲线数据
       </div>
     );
   }
 
   return (
-    <div className="card h-72 p-4">
+    <div className="card h-60 p-3 sm:h-72 sm:p-4">
       <div className="mb-3 text-sm font-medium text-bn-muted">模拟盘总资产曲线</div>
       <ResponsiveContainer width="100%" height="90%">
         <AreaChart data={chartData}>

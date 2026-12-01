@@ -69,6 +69,71 @@ function todayKey() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
 }
 
+function ReportMobileCard({ row }: { row: ReportItem }) {
+  return (
+    <article className="rounded-lg border border-bn-border/80 bg-bn-bg/40 p-3">
+      <div className="flex items-start justify-between gap-3">
+        <Link href={`/symbol/${row.symbol}`} className="font-mono font-semibold hover:text-bn-yellow">
+          {displaySymbol(row.symbol)}
+        </Link>
+        <div className="shrink-0 text-right">
+          <div className={`font-mono text-sm ${row.pnl_usdt >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+            {fmtUsd(row.pnl_usdt)}
+          </div>
+          <div className={`font-mono text-xs ${row.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
+            {fmtPct(row.pnl_pct)}
+          </div>
+        </div>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-bn-muted">
+        <div>
+          买 <span className="font-mono text-bn-text">{fmtPrice(row.buy_price)}</span>
+        </div>
+        <div>
+          卖 <span className="font-mono text-bn-text">{fmtPrice(row.sell_price)}</span>
+        </div>
+        <div>
+          买入额 <span className="font-mono text-bn-text">{fmtUsd(row.buy_amount_usdt)}</span>
+        </div>
+        <div>
+          持仓 <span className="font-mono text-bn-text">{row.hold_hours}h</span>
+        </div>
+        <div className="col-span-2 font-mono">{fmtTime(row.buy_time)} → {fmtTime(row.sell_time)}</div>
+        <div className="col-span-2">
+          告警{" "}
+          {row.buy_alert_no ? (
+            <Link
+              href={`/alerts#${alertAnchor(row.buy_alert_no)}`}
+              className="font-mono text-bn-yellow hover:underline"
+            >
+              <span className={row.buy_alert_level ? levelClass(row.buy_alert_level) : ""}>
+                {row.buy_alert_level ?? "—"}
+              </span>{" "}
+              {row.buy_alert_type ?? ""}
+            </Link>
+          ) : (
+            "—"
+          )}
+          {" / "}
+          {row.sell_alert_no ? (
+            <Link
+              href={`/alerts#${alertAnchor(row.sell_alert_no)}`}
+              className="font-mono text-bn-yellow hover:underline"
+            >
+              <span className={row.sell_alert_level ? levelClass(row.sell_alert_level) : ""}>
+                {row.sell_alert_level ?? "—"}
+              </span>{" "}
+              {row.sell_alert_type ?? ""}
+            </Link>
+          ) : (
+            "—"
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export default function ReportsPage() {
   const [dates, setDates] = useState<DateOption[]>([]);
   const [selectedDate, setSelectedDate] = useState(todayKey());
@@ -106,22 +171,26 @@ export default function ReportsPage() {
   const total = report?.total ?? 0;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold">盈亏报表</h1>
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold sm:text-2xl">盈亏报表</h1>
           <p className="mt-1 text-sm text-bn-muted">
             按北京时间自然日汇总已平仓 round-trip
-            {summary?.live ? " · 当日实时计算" : summary?.generated_at ? ` · 生成于 ${fmtTime(summary.generated_at)}` : ""}
+            {summary?.live
+              ? " · 当日实时计算"
+              : summary?.generated_at
+                ? ` · 生成于 ${fmtTime(summary.generated_at)}`
+                : ""}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-col gap-1 sm:w-auto sm:flex-row sm:items-center sm:gap-2">
           <label htmlFor="report-date" className="text-sm text-bn-muted">
             报表日期
           </label>
           <select
             id="report-date"
-            className="rounded border border-bn-border bg-bn-bg px-3 py-2 text-sm"
+            className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-base sm:min-h-0 sm:w-auto sm:min-w-[16rem] sm:text-sm"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
           >
@@ -139,38 +208,38 @@ export default function ReportsPage() {
       </div>
 
       {summary && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="card p-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
+          <div className="card p-3 sm:p-4 col-span-2 sm:col-span-1 lg:col-span-1">
             <div className="text-xs text-bn-muted">当日盈亏</div>
             <div
-              className={`mt-1 text-xl font-semibold font-mono ${
+              className={`mt-1 font-mono text-lg font-semibold sm:text-xl ${
                 summary.total_pnl_usdt >= 0 ? "text-bn-green" : "text-bn-red"
               }`}
             >
               {fmtUsd(summary.total_pnl_usdt)} USDT
             </div>
           </div>
-          <div className="card p-4">
+          <div className="card p-3 sm:p-4">
             <div className="text-xs text-bn-muted">平仓笔数</div>
-            <div className="mt-1 text-xl font-semibold font-mono">{summary.closed_count}</div>
+            <div className="mt-1 font-mono text-lg font-semibold sm:text-xl">{summary.closed_count}</div>
           </div>
-          <div className="card p-4">
+          <div className="card p-3 sm:p-4">
             <div className="text-xs text-bn-muted">盈 / 亏</div>
-            <div className="mt-1 text-xl font-semibold font-mono">
+            <div className="mt-1 font-mono text-lg font-semibold sm:text-xl">
               <span className="text-bn-green">{summary.win_count}</span>
               <span className="text-bn-muted"> / </span>
               <span className="text-bn-red">{summary.loss_count}</span>
             </div>
           </div>
-          <div className="card p-4">
+          <div className="card p-3 sm:p-4">
             <div className="text-xs text-bn-muted">平均收益率</div>
-            <div className="mt-1 text-xl font-semibold font-mono">
+            <div className="mt-1 font-mono text-lg font-semibold sm:text-xl">
               {summary.avg_pnl_pct != null ? fmtPct(summary.avg_pnl_pct) : "—"}
             </div>
           </div>
-          <div className="card p-4">
+          <div className="card p-3 sm:p-4">
             <div className="text-xs text-bn-muted">平均持仓</div>
-            <div className="mt-1 text-xl font-semibold font-mono">
+            <div className="mt-1 font-mono text-lg font-semibold sm:text-xl">
               {summary.avg_hold_hours != null ? `${summary.avg_hold_hours} h` : "—"}
             </div>
           </div>
@@ -183,8 +252,16 @@ export default function ReportsPage() {
         <div className="border-b border-bn-border px-4 py-3 text-sm text-bn-muted">
           {fmtDateLabel(selectedDate)} 明细 · 共 {total} 笔
         </div>
-        <div className="touch-scroll-x">
-          <table className="table-mobile w-full text-sm md:min-w-0">
+
+        <div className="space-y-2 p-3 md:hidden">
+          {items.map((row) => (
+            <ReportMobileCard key={`${row.symbol}-${row.sell_time}-${row.buy_time}`} row={row} />
+          ))}
+          {!items.length && <div className="py-12 text-center text-bn-muted">该日暂无平仓记录</div>}
+        </div>
+
+        <div className="hidden touch-scroll-x md:block">
+          <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-bn-border text-left text-bn-muted">
                 <th className="px-4 py-3 font-medium">币种</th>
@@ -205,7 +282,10 @@ export default function ReportsPage() {
             </thead>
             <tbody>
               {items.map((row) => (
-                <tr key={`${row.symbol}-${row.sell_time}-${row.buy_time}`} className="border-b border-bn-border/50 hover:bg-bn-bg/50">
+                <tr
+                  key={`${row.symbol}-${row.sell_time}-${row.buy_time}`}
+                  className="border-b border-bn-border/50 hover:bg-bn-bg/50"
+                >
                   <td className="px-4 py-3">
                     <Link href={`/symbol/${row.symbol}`} className="font-mono hover:text-bn-yellow">
                       {displaySymbol(row.symbol)}

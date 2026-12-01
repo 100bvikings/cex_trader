@@ -128,23 +128,23 @@ export function StrategyConfigEditor() {
   if (!payload) return null;
 
   return (
-    <div className="space-y-4">
-      <div className="card flex flex-wrap items-center justify-between gap-3 p-4 text-sm">
-        <div className="text-bn-muted">
+    <div className="space-y-4 pb-20 md:pb-0">
+      <div className="card space-y-3 p-4 text-sm">
+        <div className="break-all text-bn-muted">
           配置文件：<code className="text-bn-text">{payload.config_path}</code>
           {payload.aggressive_mode && (
             <span className="ml-2 text-bn-yellow">· 妖币激进模式运行中</span>
           )}
           {payload.last_reload_at && (
-            <span className="ml-2">· 上次热加载 {fmtTime(payload.last_reload_at)}</span>
+            <span className="ml-2 whitespace-nowrap">· 上次热加载 {fmtTime(payload.last_reload_at)}</span>
           )}
         </div>
-        <div className="flex gap-2">
+        <div className="hidden gap-2 md:flex md:justify-end">
           <button
             type="button"
             onClick={reset}
             disabled={dirtyKeys.length === 0 || saving}
-            className="rounded border border-bn-border px-3 py-1.5 text-bn-muted hover:text-bn-text disabled:opacity-40"
+            className="min-h-9 rounded border border-bn-border px-3 py-1.5 text-bn-muted hover:text-bn-text disabled:opacity-40"
           >
             撤销修改
           </button>
@@ -152,7 +152,7 @@ export function StrategyConfigEditor() {
             type="button"
             onClick={save}
             disabled={dirtyKeys.length === 0 || saving}
-            className="rounded bg-bn-yellow px-4 py-1.5 font-medium text-black disabled:opacity-40"
+            className="min-h-9 rounded bg-bn-yellow px-4 py-1.5 font-medium text-black disabled:opacity-40"
           >
             {saving ? "保存中…" : `保存 (${dirtyKeys.length})`}
           </button>
@@ -167,7 +167,7 @@ export function StrategyConfigEditor() {
       </p>
 
       {payload.groups.map((group) => (
-        <div key={group.id} className="card p-5">
+        <div key={group.id} className="card p-4 sm:p-5">
           <h2 className="font-medium">{group.title}</h2>
           {group.hint && <p className="mt-1 text-xs text-bn-muted">{group.hint}</p>}
           <dl className="mt-4 divide-y divide-bn-border">
@@ -190,6 +190,27 @@ export function StrategyConfigEditor() {
           </dl>
         </div>
       ))}
+
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-bn-border bg-bn-bg/95 px-3 py-3 backdrop-blur md:hidden pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto flex max-w-7xl gap-2">
+          <button
+            type="button"
+            onClick={reset}
+            disabled={dirtyKeys.length === 0 || saving}
+            className="min-h-11 flex-1 rounded border border-bn-border px-3 text-sm text-bn-muted disabled:opacity-40"
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            onClick={save}
+            disabled={dirtyKeys.length === 0 || saving}
+            className="min-h-11 flex-[2] rounded bg-bn-yellow px-4 text-sm font-medium text-black disabled:opacity-40"
+          >
+            {saving ? "保存中…" : `保存 (${dirtyKeys.length})`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -205,13 +226,13 @@ function FieldInput({
 }) {
   if (field.type === "boolean") {
     return (
-      <label className="inline-flex cursor-pointer items-center gap-2">
+      <label className="inline-flex min-h-11 cursor-pointer items-center gap-3 sm:min-h-0 sm:gap-2">
         <input
           id={field.key}
           type="checkbox"
           checked={Boolean(value)}
           onChange={(e) => onChange(e.target.checked)}
-          className="h-4 w-4 accent-bn-yellow"
+          className="h-5 w-5 accent-bn-yellow sm:h-4 sm:w-4"
         />
         <span className="text-sm text-bn-muted">{Boolean(value) ? "开启" : "关闭"}</span>
       </label>
@@ -224,7 +245,7 @@ function FieldInput({
         id={field.key}
         value={String(value ?? field.options[0]?.value ?? "")}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full max-w-xs rounded border border-bn-border bg-bn-bg px-3 py-2 text-sm"
+        className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-base sm:min-h-0 sm:max-w-xs sm:text-sm"
       >
         {field.options.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -239,12 +260,13 @@ function FieldInput({
     <input
       id={field.key}
       type="number"
+      inputMode="decimal"
       step={field.step ?? 1}
       min={field.min}
       max={field.max}
       value={value === undefined || value === null ? "" : String(value)}
       onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
-      className="w-full max-w-xs rounded border border-bn-border bg-bn-bg px-3 py-2 font-mono text-sm"
+      className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 font-mono text-base sm:min-h-0 sm:max-w-xs sm:text-sm"
     />
   );
 }

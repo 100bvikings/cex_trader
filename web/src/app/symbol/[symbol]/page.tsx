@@ -35,7 +35,7 @@ function ChartSkeleton() {
           <div key={i} className="h-6 w-12 rounded bg-bn-bg" />
         ))}
       </div>
-      <div className="h-[420px] rounded bg-bn-bg/80" />
+      <div className="h-[280px] rounded bg-bn-bg/80 sm:h-[420px]" />
       <div className="mt-3 grid grid-cols-4 gap-2">
         {Array.from({ length: 4 }).map((_, i) => (
           <div key={i} className="h-8 rounded bg-bn-bg/60" />

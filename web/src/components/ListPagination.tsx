@@ -28,11 +28,11 @@ export default function ListPagination({
   const end = Math.min(page * pageSize, total);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-bn-border px-4 py-3 text-sm">
+    <div className="flex flex-col gap-3 border-t border-bn-border px-3 py-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4">
       <div className="text-xs text-bn-muted">
         {total === 0 ? "暂无数据" : `第 ${start}-${end} 条，共 ${total} 条`}
       </div>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
         <div className="flex items-center gap-2 text-xs text-bn-muted">
           <span>每页</span>
           {PAGE_SIZE_OPTIONS.map((size) => (
@@ -40,7 +40,7 @@ export default function ListPagination({
               key={size}
               type="button"
               onClick={() => onPageSizeChange(size)}
-              className={`rounded px-2 py-1 ${
+              className={`min-h-9 min-w-9 rounded px-2.5 py-1.5 ${
                 pageSize === size ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel hover:text-bn-text"
               }`}
             >
@@ -53,7 +53,7 @@ export default function ListPagination({
             type="button"
             disabled={page <= 1}
             onClick={() => onPageChange(page - 1)}
-            className="rounded bg-bn-panel px-3 py-1 text-xs disabled:opacity-40"
+            className="min-h-9 rounded bg-bn-panel px-3 py-1.5 text-xs disabled:opacity-40"
           >
             上一页
           </button>
@@ -64,7 +64,7 @@ export default function ListPagination({
             type="button"
             disabled={page >= pages}
             onClick={() => onPageChange(page + 1)}
-            className="rounded bg-bn-panel px-3 py-1 text-xs disabled:opacity-40"
+            className="min-h-9 rounded bg-bn-panel px-3 py-1.5 text-xs disabled:opacity-40"
           >
             下一页
           </button>

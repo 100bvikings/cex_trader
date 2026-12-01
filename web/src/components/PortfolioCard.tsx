@@ -67,23 +67,23 @@ export default function PortfolioCard({
     <div className="card flex h-full flex-col p-4 sm:col-span-2">
       <div className="text-xs uppercase tracking-wide text-bn-muted">模拟盘总资产</div>
       <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">{fmtUsd(total)}</div>
-      <div className={`mt-2 font-mono text-lg font-semibold ${winColor}`}>
+      <div className={`mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-base font-semibold sm:text-lg ${winColor}`}>
         {hasClosed && winRate != null ? (
           <>
-            胜率 {winRate.toFixed(1)}%
+            <span>胜率 {winRate.toFixed(1)}%</span>
             {hasClosed && (
-              <span className="ml-1 text-sm font-normal text-bn-muted">
+              <span className="text-sm font-normal text-bn-muted">
                 （{wins}胜{losses}负）
               </span>
             )}
             {avgPnlPct != null && (
-              <span className="ml-2 text-sm font-normal text-bn-muted">
+              <span className="text-sm font-normal text-bn-muted">
                 · 均盈 {avgPnlPct >= 0 ? "+" : ""}
                 {avgPnlPct.toFixed(1)}%
               </span>
             )}
             {totalPnlPct != null && (
-              <span className={`ml-2 text-sm font-normal ${totalPnlColor}`}>
+              <span className={`text-sm font-normal ${totalPnlColor}`}>
                 · 总盈亏 {totalPnlPct >= 0 ? "+" : ""}
                 {totalPnlPct.toFixed(1)}%
               </span>
@@ -91,10 +91,10 @@ export default function PortfolioCard({
           </>
         ) : (
           <>
-            胜率 —
-            <span className="ml-2 text-sm font-normal text-bn-muted">（暂无平仓交易）</span>
+            <span>胜率 —</span>
+            <span className="text-sm font-normal text-bn-muted">（暂无平仓交易）</span>
             {totalPnlPct != null && (
-              <span className={`ml-2 text-sm font-normal ${totalPnlColor}`}>
+              <span className={`text-sm font-normal ${totalPnlColor}`}>
                 · 总盈亏 {totalPnlPct >= 0 ? "+" : ""}
                 {totalPnlPct.toFixed(1)}%
               </span>
@@ -102,13 +102,13 @@ export default function PortfolioCard({
           </>
         )}
       </div>
-      <div className="mt-1 text-xs text-bn-muted">
-        现货现金 {fmtUsd(wallets?.spot ?? cashUsdt)} · 现货持仓 {fmtUsd(positionsValueUsdt)}
+      <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-bn-muted">
+        <span>现货现金 {fmtUsd(wallets?.spot ?? cashUsdt)}</span>
+        <span>· 现货持仓 {fmtUsd(positionsValueUsdt)}</span>
         {wallets && (
           <>
-            {" "}
-            · 合约钱包 {fmtUsd(wallets.usdt_m)}
-            {futuresEquityUsdt !== undefined && <> · 合约权益 {fmtUsd(futuresEquityUsdt)}</>}
+            <span>· 合约钱包 {fmtUsd(wallets.usdt_m)}</span>
+            {futuresEquityUsdt !== undefined && <span>· 合约权益 {fmtUsd(futuresEquityUsdt)}</span>}
           </>
         )}
       </div>
