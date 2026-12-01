@@ -68,6 +68,10 @@ def evaluate_futures_positions(
     fut_style = (cfg.get("trading") or {}).get("profit_management", {}).get("futures") or {}
     if fut_style.get("max_hold_hours") is not None:
         max_hold = float(fut_style["max_hold_hours"])
+    scalp_default_hold = float(
+        ((cfg.get("trading") or {}).get("scalp_reversal") or {})
+        .get("default_max_hold_hours", 4)
+    )
 
     symbols = sorted({p["symbol"] for p in positions})
     marks = rest.get_futures_prices(symbols)
@@ -97,6 +101,13 @@ def evaluate_futures_positions(
         alert_type = "SELL_SOFT"
         close_pct = 100.0
         level_key: str | None = None
+        # 快进快出单：优先用开仓时写入的 max_hold（monitor 注入 _pos_meta）
+        pos_hold = max_hold
+        meta = pos.get("_pos_meta")
+        if isinstance(meta, dict) and meta.get("max_hold_hours") is not None:
+            pos_hold = float(meta["max_hold_hours"])
+        elif isinstance(meta, dict) and meta.get("style") == "scalp":
+            pos_hold = scalp_default_hold
 
         if hard:
             if ma_inv_enabled and reason is None:
@@ -167,8 +178,9 @@ def evaluate_futures_positions(
                         if trail < 9000 and bounce >= trail:
                             reason = f"合约移动止盈 谷值反弹{bounce:.1f}%"
                             alert_type = "FUT_TRAILING_STOP"
-            if reason is None and now - entry_dt >= timedelta(hours=max_hold):
-                reason = f"合约超时平仓 {pnl:+.1f}%"
+            if reason is None and now - entry_dt >= timedelta(hours=pos_hold):
+                tag = "快进快出超时" if pos_hold < max_hold else "合约超时平仓"
+                reason = f"{tag} {pnl:+.1f}% ({pos_hold:g}h)"
                 alert_type = "FUT_TIME_STOP"
 
         if not reason:

@@ -17,6 +17,9 @@ class FuturesOpenIntent:
     alert_type: str
     price: float | None = None
     score: float = 0.0
+    max_hold_hours: float | None = None
+    size_mult: float = 1.0
+    style: str = "structure"  # structure | scalp
 
 
 def _cfg(config: dict[str, Any]) -> dict[str, Any]:

@@ -181,6 +181,26 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "mtf_scalp",
+        "title": "多周期 / 快进快出",
+        "hint": "4h定趋势、1h找点；急跌锤子反弹、急拉见顶回撤；保住本金优先",
+        "fields": [
+            _f("trading.mtf.enabled", "启用多周期过滤", type="boolean"),
+            _f("trading.mtf.require_htf_align", "结构单须对齐4h趋势", type="boolean"),
+            _f("trading.mtf.block_top_long", "禁止顶部做多", type="boolean"),
+            _f("trading.mtf.block_bottom_short", "禁止底部开空", type="boolean"),
+            _f("trading.scalp_reversal.enabled", "启用急跌/急拉快进快出", type="boolean"),
+            _f("trading.scalp_reversal.rebound_long.enabled", "急跌锤子快反弹", type="boolean"),
+            _f("trading.scalp_reversal.rebound_long.min_drop_pct", "反弹·最小急跌 %", step=0.5, min=1),
+            _f("trading.scalp_reversal.rebound_long.max_hold_hours", "反弹·最长持仓小时", step=1, min=1),
+            _f("trading.scalp_reversal.rebound_long.size_mult", "反弹·仓位倍数", step=0.1, min=0.2, max=1),
+            _f("trading.scalp_reversal.exhaustion_short.enabled", "急拉见顶快回撤空", type="boolean"),
+            _f("trading.scalp_reversal.exhaustion_short.min_rally_pct", "回撤空·最小急拉 %", step=0.5, min=1),
+            _f("trading.scalp_reversal.exhaustion_short.max_hold_hours", "回撤空·最长持仓小时", step=1, min=1),
+            _f("trading.scalp_reversal.exhaustion_short.size_mult", "回撤空·仓位倍数", step=0.1, min=0.2, max=1),
+        ],
+    },
+    {
         "id": "sector_hedge",
         "title": "板块轮动 / 对冲",
         "fields": [

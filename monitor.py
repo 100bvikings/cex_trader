@@ -65,6 +65,8 @@ from core.futures_signals import (
 )
 from core.futures_strategy import intents_from_technical
 from core.profit_management import hedge_intent_for_spot_buy, sector_of_symbol
+from core.scalp_reversal import detect_rebound_long
+from core.trend_context import allow_long
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
@@ -255,7 +257,49 @@ class LiveMonitor:
     ) -> None:
         if market != Market.SPOT or alert_type not in ("PUMP_SPOT", "RESONANCE", "LISTING_LIVE"):
             return
+        # 现货同样：4h 定趋势，1h 找点；顶部拒收禁多（保住本金）
+        entry_cs: list[Candle] = []
+        trend_cs: list[Candle] | None = None
+        try:
+            mtf = (self.config.get("trading") or {}).get("mtf") or {}
+            entry_iv = str(mtf.get("entry_interval", "1h"))
+            trend_iv = str(mtf.get("trend_interval", "4h"))
+            limit = int(
+                (self.config.get("trading") or {})
+                .get("futures_paper", {})
+                .get("technical", {})
+                .get("kline_limit", 140)
+            )
+            raw_e = self.rest.get_klines(symbol, entry_iv, market="spot", limit=limit)
+            entry_cs = [Candle.from_kline(k) for k in raw_e]
+            if trend_iv != entry_iv:
+                raw_t = self.rest.get_klines(symbol, trend_iv, market="spot", limit=limit)
+                trend_cs = [Candle.from_kline(k) for k in raw_t]
+            ok, why = allow_long(
+                entry_candles=entry_cs or [],
+                trend_candles=trend_cs,
+                config=self.config,
+                style="structure",
+            )
+            if entry_cs and not ok:
+                logger.info("Skip spot BUY %s: %s", symbol, why)
+                return
+        except Exception as exc:
+            logger.debug("Spot MTF filter %s failed: %s", symbol, exc)
         prior_chg, prior_hours = self._prior_alert_context(symbol, signal_time)
+        # 急跌锤子：缩小仓位、缩短持仓（风险厌恶快进快出）
+        size_mult = 1.0
+        max_hold = None
+        if entry_cs:
+            scalp = detect_rebound_long(entry_cs, self.config, trend_candles=trend_cs)
+            if scalp:
+                size_mult = float(scalp.size_mult)
+                max_hold = float(scalp.max_hold_hours)
+                score.details["scalp"] = True
+                score.details["size_mult"] = size_mult * float(
+                    score.details.get("size_mult") or 1.0
+                )
+                score.details["spot_scalp_reason"] = scalp.reason
         ts = TradeSignal(
             symbol=symbol,
             market="spot",
@@ -275,13 +319,20 @@ class LiveMonitor:
         if rec:
             if alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
+            if rec.position_id is not None and max_hold is not None:
+                self.db.set_runtime_state(
+                    conn,
+                    f"pos_meta:{rec.position_id}",
+                    {"style": "scalp", "max_hold_hours": max_hold, "market": "spot"},
+                )
             logger.info(
-                "Paper BUY %s @ %s $%s [%s] (alert %s)",
+                "Paper BUY %s @ %s $%s [%s] (alert %s)%s",
                 symbol,
                 price,
                 rec.cost_usdt,
                 rec.order_no,
                 interval,
+                f" scalp×{size_mult:g}" if size_mult < 0.99 else "",
             )
             # 可选：现货不确定时小单合约对冲（默认关闭）
             hedge = hedge_intent_for_spot_buy(
@@ -622,11 +673,19 @@ class LiveMonitor:
         alert_level: str = "A",
         score: float = 0.0,
         alert_id: int | None = None,
+        size_mult: float = 1.0,
+        max_hold_hours: float | None = None,
     ) -> bool:
         if not self.futures_paper.enabled or price <= 0:
             return False
         now = signal_time or datetime.now(timezone.utc)
-        margin = None
+        base = float(
+            getattr(self.futures_paper, "fixed_margin_usdt", 0)
+            or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                "fixed_margin_usdt", 200
+            )
+        )
+        margin = base
         rot = (
             self.config.get("trading", {})
             .get("profit_management", {})
@@ -642,13 +701,10 @@ class LiveMonitor:
                 if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
             ]
             if sec in hot:
-                base = float(
-                    getattr(self.futures_paper, "fixed_margin_usdt", 0)
-                    or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
-                        "fixed_margin_usdt", 200
-                    )
-                )
                 margin = base * float(rot.get("size_mult", 1.15))
+        # 快进快出单默认缩小仓位（风险厌恶）
+        if size_mult and abs(float(size_mult) - 1.0) > 1e-9:
+            margin = float(margin) * float(size_mult)
         with self.db.session() as conn:
             try:
                 rec = self.futures_paper.open_position(
@@ -667,6 +723,27 @@ class LiveMonitor:
                 return False
             if not rec:
                 return False
+            if rec.position_id is not None and (
+                max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
+            ):
+                self.db.set_runtime_state(
+                    conn,
+                    f"pos_meta:{rec.position_id}",
+                    {
+                        "style": "scalp" if str(alert_type).startswith("FUT_SCALP") else "structure",
+                        "alert_type": alert_type,
+                        "max_hold_hours": float(
+                            max_hold_hours
+                            if max_hold_hours is not None
+                            else (
+                                (self.config.get("trading") or {})
+                                .get("scalp_reversal", {})
+                                .get("rebound_long" if side == "LONG" else "exhaustion_short", {})
+                                .get("max_hold_hours", 4)
+                            )
+                        ),
+                    },
+                )
             if alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
             trade_side = "open_long" if side == "LONG" else "open_short"
@@ -769,8 +846,15 @@ class LiveMonitor:
             price=price,
             trend_candles=trend_candles,
         )
-        # 若 1h 未触发，允许直接用 4h 做结构评估（“一小时或者四小时”）
-        if not intents and trend_iv != entry_iv and len(trend_candles) >= 40:
+        # 4h 只做大趋势确认，不用 4h 单独开单（1h 找点位）
+        mtf = (self.config.get("trading") or {}).get("mtf") or {}
+        allow_htf_entry = bool(mtf.get("allow_htf_alone_entry", False))
+        if (
+            allow_htf_entry
+            and not intents
+            and trend_iv != entry_iv
+            and len(trend_candles) >= 40
+        ):
             intents = intents_from_technical(
                 trend_candles,
                 self.config,
@@ -805,6 +889,8 @@ class LiveMonitor:
                 reason=intent.reason,
                 signal_time=now,
                 score=float(intent.score or 0),
+                size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
+                max_hold_hours=getattr(intent, "max_hold_hours", None),
             )
 
     async def _emit_sell_alert(self, hit: PatrolHit) -> None:
@@ -902,6 +988,9 @@ class LiveMonitor:
                     saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
                     if isinstance(saved, list):
                         pos["_partial_taken"] = saved
+                    meta = self.db.get_runtime_state(conn, f"pos_meta:{pos['id']}")
+                    if isinstance(meta, dict):
+                        pos["_pos_meta"] = meta
             hits = evaluate_open_positions(
                 positions=list(positions),
                 rest=self.rest,
@@ -931,12 +1020,15 @@ class LiveMonitor:
                 px = marks.get(pos["symbol"])
                 if px:
                     self.futures_paper.update_extremes(conn, int(pos["id"]), mark_price=px)
-            # 恢复分批档位标记
+            # 恢复分批档位 / 快进快出持仓元数据
             opens = list(self.futures_paper.get_open_positions())
             for pos in opens:
                 saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
                 if isinstance(saved, list):
                     pos["_partial_taken"] = saved
+                meta = self.db.get_runtime_state(conn, f"pos_meta:{pos['id']}")
+                if isinstance(meta, dict):
+                    pos["_pos_meta"] = meta
             hits = evaluate_futures_positions(
                 positions=opens,
                 rest=self.rest,

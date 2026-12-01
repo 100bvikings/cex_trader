@@ -201,6 +201,8 @@ def test_strategy_confluence() -> None:
             }
         },
         "trading": {
+            "mtf": {"enabled": False},
+            "scalp_reversal": {"enabled": False},
             "futures_paper": {
                 "open_triggers": {
                     "long": {"enabled": True, "modes": ["alert_follow", "technical"]},
@@ -298,6 +300,8 @@ def test_ma25_ma99_intents() -> None:
             }
         },
         "trading": {
+            "mtf": {"enabled": False},
+            "scalp_reversal": {"enabled": False},
             "futures_paper": {
                 "technical": {
                     "enabled": True,
