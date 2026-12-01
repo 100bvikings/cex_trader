@@ -74,6 +74,12 @@ def fetch_spot_account(config: dict[str, Any]) -> dict[str, Any] | None:
             client.close()
 
 
+# 按 1:1 计入权益的美元稳定币（Demo 初始金常见 USDT+USDC）
+USD_STABLE_ASSETS = frozenset(
+    {"USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "USD1"}
+)
+
+
 def fetch_spot_free_usdt(config: dict[str, Any]) -> float | None:
     data = fetch_spot_account(config)
     if data is None:
@@ -107,6 +113,102 @@ def fetch_spot_asset_balances(
             continue
         out.append({"asset": asset, "free": free, "locked": locked, "total": total})
     return out
+
+
+def fetch_spot_equity_breakdown(
+    config: dict[str, Any],
+    *,
+    rest: Any | None = None,
+) -> dict[str, Any] | None:
+    """现货总权益拆解（USDT 计价）。
+
+    - 美元稳定币（含 USDC）按 1:1
+    - 其它币尽量用 REST 现价；无价则跳过该币（不计入）
+    """
+    assets = fetch_spot_asset_balances(config, include_usdt=True)
+    if assets is None:
+        return None
+
+    usdt = 0.0
+    stables_ex_usdt = 0.0
+    alts_value = 0.0
+    by_asset: dict[str, float] = {}
+    need_marks: list[str] = []
+    alt_qty: dict[str, float] = {}
+
+    for row in assets:
+        asset = str(row.get("asset") or "").upper()
+        qty = float(row.get("total") or 0)
+        if not asset or qty <= 0:
+            continue
+        if asset in USD_STABLE_ASSETS:
+            by_asset[asset] = round(qty, 8)
+            if asset == "USDT":
+                usdt += qty
+            else:
+                stables_ex_usdt += qty
+            continue
+        symbol = f"{asset}USDT"
+        alt_qty[symbol] = qty
+        need_marks.append(symbol)
+
+    marks: dict[str, float] = {}
+    if need_marks and rest is not None:
+        try:
+            if hasattr(rest, "get_spot_prices"):
+                marks = rest.get_spot_prices(sorted(set(need_marks))) or {}
+            else:
+                for sym in sorted(set(need_marks)):
+                    try:
+                        marks[sym] = float(rest.get_spot_price(sym))
+                    except Exception:
+                        continue
+        except Exception as exc:
+            logger.warning("Spot equity mark fetch failed: %s", exc)
+
+    for sym, qty in alt_qty.items():
+        px = float(marks.get(sym) or 0)
+        if px <= 0:
+            continue
+        val = qty * px
+        alts_value += val
+        by_asset[sym[:-4] if sym.endswith("USDT") else sym] = round(val, 8)
+
+    total = usdt + stables_ex_usdt + alts_value
+    return {
+        "total": round(total, 2),
+        "usdt": round(usdt, 2),
+        "stables_ex_usdt": round(stables_ex_usdt, 2),
+        "alts": round(alts_value, 2),
+        "by_asset": by_asset,
+    }
+
+
+def fetch_exchange_total_equity(
+    config: dict[str, Any] | None,
+    *,
+    rest: Any | None = None,
+) -> dict[str, Any] | None:
+    """现货全权益（含 USDC 等）+ 合约权益。"""
+    cfg = config or {}
+    if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
+        return None
+    spot = fetch_spot_equity_breakdown(cfg, rest=rest)
+    fut = fetch_futures_account_equity(cfg)
+    if spot is None and fut is None:
+        return None
+    spot_total = float((spot or {}).get("total") or 0)
+    fut_total = float(fut or 0)
+    return {
+        "equity": round(spot_total + fut_total, 2),
+        "spot": round(spot_total, 2),
+        "spot_usdt": float((spot or {}).get("usdt") or 0),
+        "spot_stables_ex_usdt": float((spot or {}).get("stables_ex_usdt") or 0),
+        "spot_alts": float((spot or {}).get("alts") or 0),
+        "usdt_m": round(fut_total, 2),
+        "includes_stables": True,
+        "version": 2,
+    }
 
 
 def fetch_futures_available_usdt(config: dict[str, Any]) -> float | None:

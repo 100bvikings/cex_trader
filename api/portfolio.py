@@ -66,16 +66,22 @@ def paper_initial_balance(config: dict[str, Any] | None) -> float:
 
 
 def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
-    """现货可用 + 合约钱包权益（优先 totalWalletBalance）。"""
+    """现货全权益（含 USDC 等）+ 合约权益。"""
     if monitor_ref is None:
         return None
     cfg = getattr(monitor_ref, "config", None) if monitor_ref is not None else None
+    from trading.exchange_balances import fetch_exchange_total_equity
+
+    rest = getattr(monitor_ref, "rest", None)
+    snap = fetch_exchange_total_equity(cfg, rest=rest)
+    if snap and float(snap.get("equity") or 0) > 0:
+        return float(snap["equity"])
+    # 回退：仅 USDT free + 合约
     spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, cfg)
     if spot_ov is None and fut_ov is None:
         return None
     spot = float(spot_ov or 0.0)
     fut = float(fut_ov or 0.0)
-    # 合约侧尽量用权益（含未实现），否则用可用余额
     fut_ex = getattr(monitor_ref, "live_futures", None) or getattr(
         monitor_ref, "futures_paper", None
     )

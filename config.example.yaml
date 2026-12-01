@@ -216,6 +216,8 @@ trading:
   enabled: true
   # Live 监控只走交易所：binance_demo | live（密钥见 .env.example；不再支持本地 paper 开仓）
   mode: "binance_demo"
+  # 可选：总盈亏基准本金（含 USDT+USDC+合约）。不填则自动读交易所全权益
+  # exchange_baseline_usdt: 15000
   buy_triggers:
     alert_levels: [A]
     alert_types: [PUMP_SPOT, RESONANCE]
