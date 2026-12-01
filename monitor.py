@@ -60,8 +60,10 @@ from core.futures_signals import (
     check_short_exhaustion,
     note_pump_for_short,
     should_open_long_on_alert,
+    technical_opens_enabled,
     update_pump_peak,
 )
+from core.futures_strategy import intents_from_technical
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
@@ -119,6 +121,7 @@ class LiveMonitor:
         self._gainer_scan_ts: dict[str, datetime] = {}
         self._symbol_pump_alerts: dict[str, dict] = {}
         self._futures_pump_store: dict[str, dict] = {}
+        self._futures_tech_last: dict[str, datetime] = {}
         self._funding_last_slot: str | None = None
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
@@ -374,15 +377,26 @@ class LiveMonitor:
         th_5m = pump_cfg.get("rolling_5m", {}).get("min_price_change_pct", 8)
         chg_1m = w.change_pct(60)
         chg_5m = w.change_pct(300)
-        if chg_1m < th_1m and chg_5m < th_5m:
-            return
 
         try:
             qvol = float(ticker.get("q", 0) or 0)
             if qvol > 0:
                 self._volume_cache[sym] = qvol
         except (TypeError, ValueError):
-            pass
+            qvol = 0.0
+
+        # 技术共振多空：有量 + 有波动时节流评估（不要求达到泵阈值）
+        if market == "usdt_m" and price > 0:
+            await self._maybe_open_futures_technical(
+                sym,
+                price,
+                quote_volume_24h=qvol or self._volume_cache.get(sym),
+                change_1m_pct=chg_1m,
+                change_5m_pct=chg_5m,
+            )
+
+        if chg_1m < th_1m and chg_5m < th_5m:
+            return
 
         await self._analyze_symbol(sym, mkt, price, quote_volume_24h=self._volume_cache.get(sym))
 
@@ -531,29 +545,76 @@ class LiveMonitor:
             alert_level=level.value,
             score=score.total,
         ):
+            await self._open_futures_intent(
+                symbol=symbol,
+                side="LONG",
+                price=price,
+                alert_type=alert_type,
+                reason=f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}",
+                signal_time=signal_time,
+                alert_level=level.value,
+                score=score.total,
+                alert_id=alert_id,
+            )
+
+    async def _open_futures_intent(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        price: float,
+        alert_type: str,
+        reason: str,
+        signal_time: datetime | None = None,
+        alert_level: str = "A",
+        score: float = 0.0,
+        alert_id: int | None = None,
+    ) -> bool:
+        if not self.futures_paper.enabled or price <= 0:
+            return False
+        now = signal_time or datetime.now(timezone.utc)
+        with self.db.session() as conn:
             try:
                 rec = self.futures_paper.open_position(
                     conn,
                     symbol=symbol,
-                    side="LONG",
+                    side=side,
                     price=price,
-                    signal_time=signal_time,
+                    signal_time=now,
                     alert_type=alert_type,
-                    alert_level=level.value,
-                    score=score.total,
+                    alert_level=alert_level,
+                    score=score,
                 )
-                if rec:
-                    if alert_id:
-                        self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                    logger.info(
-                        "Paper FUT OPEN LONG %s @ %s margin=%s [%s]",
-                        symbol,
-                        price,
-                        rec.cost_usdt,
-                        rec.order_no,
-                    )
             except ValueError as exc:
-                logger.info("Skip futures long %s: %s", symbol, exc)
+                logger.info("Skip futures %s %s: %s", side, symbol, exc)
+                return False
+            if not rec:
+                return False
+            if alert_id:
+                self.db.link_alert_trade(conn, alert_id, rec.order_no)
+            trade_side = "open_long" if side == "LONG" else "open_short"
+            logger.info(
+                "FUT OPEN %s %s @ %s margin=%s [%s] (%s)",
+                side,
+                symbol,
+                price,
+                rec.cost_usdt,
+                rec.order_no,
+                reason,
+            )
+            self._push_dashboard_event(
+                {
+                    "type": "trade",
+                    "data": {
+                        "side": trade_side,
+                        "symbol": symbol,
+                        "price": price,
+                        "balance": rec.balance_after,
+                        "order_no": rec.order_no,
+                    },
+                }
+            )
+            return True
 
     async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
         if not self.futures_paper.enabled or price <= 0:
@@ -569,42 +630,102 @@ class LiveMonitor:
         )
         if not intent:
             return
-        with self.db.session() as conn:
-            try:
-                rec = self.futures_paper.open_position(
-                    conn,
-                    symbol=symbol,
-                    side="SHORT",
-                    price=price,
-                    signal_time=now,
-                    alert_type=intent.alert_type,
-                    alert_level="A",
-                    score=0.0,
+        await self._open_futures_intent(
+            symbol=symbol,
+            side="SHORT",
+            price=price,
+            alert_type=intent.alert_type,
+            reason=intent.reason,
+            signal_time=now,
+        )
+
+    async def _maybe_open_futures_technical(
+        self,
+        symbol: str,
+        price: float,
+        *,
+        quote_volume_24h: float | None = None,
+        change_1m_pct: float = 0.0,
+        change_5m_pct: float = 0.0,
+    ) -> None:
+        if not self.futures_paper.enabled or not technical_opens_enabled(self.config):
+            return
+        tech = self.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
+        min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
+        min_move = float(tech.get("min_move_pct", 1.0))
+        qvol = float(quote_volume_24h or 0)
+        tracked = symbol in self._futures_pump_store or symbol in self._hot_symbols
+        if qvol < min_qvol and not tracked:
+            return
+        if abs(change_1m_pct) < min_move and abs(change_5m_pct) < min_move and not tracked:
+            return
+        cooldown = float(tech.get("cooldown_minutes", 45))
+        now = datetime.now(timezone.utc)
+        last = self._futures_tech_last.get(symbol)
+        if last and (now - last).total_seconds() < cooldown * 60:
+            return
+        self._futures_tech_last[symbol] = now
+        # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
+        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
+        entry_iv = str(intervals[0])
+        trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
+        limit = int(tech.get("kline_limit", 120))
+        try:
+            raw = self.rest.get_klines(symbol, entry_iv, market="usdt_m", limit=limit)
+            candles = [Candle.from_kline(k) for k in raw]
+            trend_candles = candles
+            if trend_iv != entry_iv:
+                raw_t = self.rest.get_klines(
+                    symbol, trend_iv, market="usdt_m", limit=limit
                 )
-            except ValueError as exc:
-                logger.info("Skip futures short %s: %s", symbol, exc)
-                return
-            if not rec:
-                return
-            logger.info(
-                "Paper FUT OPEN SHORT %s @ %s margin=%s [%s] (%s)",
-                symbol,
-                price,
-                rec.cost_usdt,
-                rec.order_no,
-                intent.reason,
+                trend_candles = [Candle.from_kline(k) for k in raw_t]
+        except Exception as exc:
+            logger.debug("Futures tech klines %s failed: %s", symbol, exc)
+            return
+        if len(candles) < 40:
+            return
+        intents = intents_from_technical(
+            candles,
+            self.config,
+            symbol=symbol,
+            price=price,
+            trend_candles=trend_candles,
+        )
+        # 若 1h 未触发，允许直接用 4h 做结构评估（“一小时或者四小时”）
+        if not intents and trend_iv != entry_iv and len(trend_candles) >= 40:
+            intents = intents_from_technical(
+                trend_candles,
+                self.config,
+                symbol=symbol,
+                price=price,
+                trend_candles=trend_candles,
             )
-            self._push_dashboard_event(
-                {
-                    "type": "trade",
-                    "data": {
-                        "side": "open_short",
-                        "symbol": symbol,
-                        "price": price,
-                        "balance": rec.balance_after,
-                        "order_no": rec.order_no,
-                    },
-                }
+        long_on = (
+            self.config.get("trading", {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("long", {})
+            .get("enabled", True)
+        )
+        short_on = (
+            self.config.get("trading", {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("short", {})
+            .get("enabled", True)
+        )
+        for intent in intents:
+            if intent.side == "LONG" and not long_on:
+                continue
+            if intent.side == "SHORT" and not short_on:
+                continue
+            await self._open_futures_intent(
+                symbol=symbol,
+                side=intent.side,
+                price=float(intent.price or price),
+                alert_type=intent.alert_type,
+                reason=intent.reason,
+                signal_time=now,
             )
 
     async def _emit_sell_alert(self, hit: PatrolHit) -> None:

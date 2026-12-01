@@ -1,4 +1,4 @@
-"""合约开仓信号：多头可选；空头默认泵后衰竭开空。"""
+"""合约开仓信号：多空均启用；泵后衰竭开空 + 告警跟多 + 技术共振。"""
 
 from __future__ import annotations
 
@@ -30,6 +30,10 @@ def short_triggers(config: dict[str, Any]) -> dict[str, Any]:
     return _cfg(config).get("open_triggers", {}).get("short", {}) or {}
 
 
+def technical_triggers(config: dict[str, Any]) -> dict[str, Any]:
+    return _cfg(config).get("technical", {}) or {}
+
+
 def should_open_long_on_alert(
     config: dict[str, Any],
     *,
@@ -38,13 +42,36 @@ def should_open_long_on_alert(
     score: float,
 ) -> bool:
     trig = long_triggers(config)
-    if not trig.get("enabled", False):
+    if not trig.get("enabled", True):
+        return False
+    modes = trig.get("modes")
+    if modes is not None and "alert_follow" not in set(modes):
         return False
     types = set(trig.get("alert_types") or ["PUMP_USDT_M", "RESONANCE"])
     levels = set(trig.get("alert_levels") or ["A", "S"])
     if alert_type not in types or alert_level not in levels:
         return False
     return float(score) >= float(trig.get("min_score", 60))
+
+
+def short_exhaustion_enabled(config: dict[str, Any]) -> bool:
+    trig = short_triggers(config)
+    if not trig.get("enabled", True):
+        return False
+    modes = trig.get("modes")
+    if modes is not None:
+        return "exhaustion" in set(modes)
+    # 默认保留衰竭开空
+    return str(trig.get("mode", "exhaustion")) == "exhaustion"
+
+
+def technical_opens_enabled(config: dict[str, Any]) -> bool:
+    tech = technical_triggers(config)
+    if not tech.get("enabled", True):
+        return False
+    long_ok = long_triggers(config).get("enabled", True)
+    short_ok = short_triggers(config).get("enabled", True)
+    return bool(long_ok or short_ok)
 
 
 def note_pump_for_short(
@@ -58,9 +85,9 @@ def note_pump_for_short(
     config: dict[str, Any],
 ) -> None:
     """记录可用于衰竭开空的泵告警峰值。"""
-    trig = short_triggers(config)
-    if not trig.get("enabled", True):
+    if not short_exhaustion_enabled(config):
         return
+    trig = short_triggers(config)
     types = set(trig.get("pump_alert_types") or ["PUMP_USDT_M", "RESONANCE"])
     if alert_type not in types:
         return
@@ -100,11 +127,11 @@ def check_short_exhaustion(
     now: datetime,
     config: dict[str, Any],
 ) -> FuturesOpenIntent | None:
-    trig = short_triggers(config)
-    if not trig.get("enabled", True):
+    if not short_exhaustion_enabled(config):
         return None
+    trig = short_triggers(config)
     mode = str(trig.get("mode", "exhaustion"))
-    if mode != "exhaustion":
+    if mode != "exhaustion" and "exhaustion" not in set(trig.get("modes") or ["exhaustion"]):
         return None
     prev = store.get(symbol)
     if not prev:

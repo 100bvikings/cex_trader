@@ -18,9 +18,21 @@ PATTERN_LABELS: dict[str, str] = {
     "bullish_engulfing": "阳吞",
     "bearish_engulfing": "阴吞",
     "hammer": "锤子",
+    "inverted_hammer": "倒锤",
+    "hanging_man": "吊颈",
     "shooting_star": "流星",
+    "long_upper_shadow": "长上影",
+    "long_lower_shadow": "长下影",
+    "dark_cloud_cover": "乌云",
+    "piercing_line": "刺透",
+    "morning_star": "晨星",
+    "evening_star": "暮星",
     "three_white_soldiers": "三兵",
+    "three_black_crows": "三鸦",
     "breakout_high": "突破",
+    "breakdown_low": "跌破",
+    "double_top": "M顶",
+    "double_bottom": "W底",
 }
 
 

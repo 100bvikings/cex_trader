@@ -25,6 +25,10 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
     telegram = cfg.get("telegram", {})
     buy = trading.get("buy_triggers", {})
     paper = trading.get("paper", {})
+    fut = trading.get("futures_paper", {})
+    fut_long = (fut.get("open_triggers") or {}).get("long", {}) or {}
+    fut_short = (fut.get("open_triggers") or {}).get("short", {}) or {}
+    fut_tech = fut.get("technical", {}) or {}
     sell_risk = scoring.get("sell_risk", {})
     sell_scoring = scoring.get("sell", {})
     resonance = alerts.get("resonance", {})
@@ -363,6 +367,89 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "value": "卖出告警发出后即刻调用模拟盘平仓，并关联 order_no",
                             },
                         ],
+                    },
+                ],
+            },
+            {
+                "id": "futures",
+                "title": "合约多空",
+                "sections": [
+                    {
+                        "title": "方向原则",
+                        "body": (
+                            "合约多空同时启用，不设固定偏好；由告警跟多、泵后衰竭开空、"
+                            "以及 K 线/均线/斐波那契/RSI/量能技术共振共同决定方向。"
+                            "多空共振分数接近时观望，避免强行偏多或偏空。"
+                        ),
+                        "items": [
+                            {
+                                "label": "开多",
+                                "value": (
+                                    f"{'开启' if fut_long.get('enabled', True) else '关闭'} · "
+                                    f"模式 {', '.join(fut_long.get('modes') or ['alert_follow', 'technical'])}"
+                                ),
+                            },
+                            {
+                                "label": "开空",
+                                "value": (
+                                    f"{'开启' if fut_short.get('enabled', True) else '关闭'} · "
+                                    f"模式 {', '.join(fut_short.get('modes') or ['exhaustion', 'technical'])}"
+                                ),
+                            },
+                            {
+                                "label": "保证金",
+                                "value": (
+                                    f"{fut.get('fixed_margin_usdt', 200)} USDT × "
+                                    f"{fut.get('default_leverage', 5)}x · "
+                                    f"{fut.get('margin_type', 'ISOLATED')}"
+                                ),
+                            },
+                        ],
+                    },
+                    {
+                        "title": "技术共振开仓（均线 + K 线必须同时满足）",
+                        "formula": "MA结构 ∧ K线形态 ∧ 同向权重达标 → 开仓；方向错了均线失效果断止损",
+                        "body": (
+                            f"{'已启用' if fut_tech.get('enabled', True) else '未启用'} · "
+                            f"周期 {', '.join(fut_tech.get('intervals') or [fut_tech.get('interval', '1h')])} · "
+                            f"冷却 {fut_tech.get('cooldown_minutes', 45)} 分钟 · "
+                            f"{'强制均线+形态' if fut_tech.get('require_ma_and_pattern', True) else '宽松共振'}。"
+                        ),
+                        "items": [
+                            {
+                                "label": "做多",
+                                "value": (
+                                    "1h/4h 上升趋势中，价格回撤 MA25 附近且收盘未跌破，"
+                                    "同时出现看涨 K 线（锤子/倒锤/刺透/晨星等）"
+                                ),
+                            },
+                            {
+                                "label": "做空",
+                                "value": (
+                                    "下跌趋势中 K 线跌破 MA25，且 7/25/99 三均线开口扩大，"
+                                    "同时出现看跌 K 线（乌云盖顶/流星/暮星/M顶等）"
+                                ),
+                            },
+                            {
+                                "label": "辅助过滤",
+                                "value": "斐波那契支撑阻力、RSI、缩量下跌/无量上涨（加分，不单独开仓）",
+                            },
+                            {
+                                "label": "止损",
+                                "value": (
+                                    f"固定止损 {fut.get('risk', {}).get('stop_loss_pct', 5)}%；"
+                                    "多头跌破/空头站回 MA25 视为支撑压力失效，优先离场"
+                                ),
+                            },
+                        ],
+                    },
+                    {
+                        "title": "泵后衰竭开空",
+                        "body": (
+                            f"记录 PUMP_USDT_M/RESONANCE 峰值后，"
+                            f"{fut_short.get('pump_lookback_hours', 6)} 小时内回撤 ≥ "
+                            f"{fut_short.get('pullback_pct', 8)}% 则开空。"
+                        ),
                     },
                 ],
             },

@@ -124,29 +124,95 @@ scoring:
         - bullish_engulfing
         - bearish_engulfing
         - hammer
+        - inverted_hammer
+        - hanging_man
         - shooting_star
+        - long_upper_shadow
+        - long_lower_shadow
+        - dark_cloud_cover
+        - piercing_line
+        - morning_star
+        - evening_star
         - three_white_soldiers
+        - three_black_crows
         - breakout_high
+        - breakdown_low
+        - double_top
+        - double_bottom
         scores:
           bullish_engulfing: 12
           bearish_engulfing: -8
           hammer: 8
+          inverted_hammer: 8
+          hanging_man: -8
           shooting_star: -10
+          long_upper_shadow: -8
+          long_lower_shadow: 8
+          dark_cloud_cover: -12
+          piercing_line: 12
+          morning_star: 12
+          evening_star: -12
           three_white_soldiers: 10
+          three_black_crows: -10
           breakout_high: 10
+          breakdown_low: -10
+          double_top: -14
+          double_bottom: 14
         params:
           hammer:
             min_lower_shadow_body_ratio: 2.0
             max_upper_shadow_body_ratio: 0.5
+            trend_lookback: 5
+            max_prior_trend_pct: 1.0
+          inverted_hammer:
+            min_upper_shadow_body_ratio: 2.0
+            max_lower_shadow_body_ratio: 0.5
+            trend_lookback: 5
+            max_prior_trend_pct: -1.0
+          hanging_man:
+            min_lower_shadow_body_ratio: 2.0
+            max_upper_shadow_body_ratio: 0.5
+            trend_lookback: 5
+            min_prior_trend_pct: 1.0
           shooting_star:
             min_upper_shadow_body_ratio: 2.0
             max_lower_shadow_body_ratio: 0.5
+            trend_lookback: 5
+            min_prior_trend_pct: 1.0
+          long_upper_shadow:
+            min_shadow_range_ratio: 0.6
+            max_body_range_ratio: 0.35
+          long_lower_shadow:
+            min_shadow_range_ratio: 0.6
+            max_body_range_ratio: 0.35
+          dark_cloud_cover:
+            min_penetration: 0.5
+          piercing_line:
+            min_penetration: 0.5
+          morning_star:
+            max_mid_body_ratio: 0.5
+          evening_star:
+            max_mid_body_ratio: 0.5
           three_white_soldiers:
+            max_shadow_body_ratio: 0.25
+            max_body_size_ratio: 1.5
+          three_black_crows:
             max_shadow_body_ratio: 0.25
             max_body_size_ratio: 1.5
           breakout_high:
             lookback_bars: 5
             min_close_position: 0.75
+          breakdown_low:
+            lookback_bars: 5
+            max_close_position: 0.25
+          double_top:
+            lookback_bars: 30
+            peak_tolerance_pct: 1.5
+            min_peak_separation: 3
+          double_bottom:
+            lookback_bars: 30
+            trough_tolerance_pct: 1.5
+            min_trough_separation: 3
     chip_leverage:
       spot:
         large_trade_usdt_threshold: 10000
@@ -252,24 +318,86 @@ trading:
     funding_enabled: true
     funding_check_seconds: 60
     open_triggers:
+      # 多空同时启用，不设方向偏好；由市场信号决定
       long:
-        enabled: false
+        enabled: true
+        modes: [alert_follow, technical]
         alert_types: [PUMP_USDT_M, RESONANCE]
         alert_levels: [A, S]
         min_score: 60
       short:
         enabled: true
+        modes: [exhaustion, technical]
         mode: exhaustion
         pump_alert_types: [PUMP_USDT_M, RESONANCE]
         pump_lookback_hours: 6
         min_pump_score: 55
         pullback_pct: 8
+    # 技术共振开仓：必须均线结构 + K 线形态同时满足
+    technical:
+      enabled: true
+      interval: "1h"
+      intervals: ["1h", "4h"]
+      kline_limit: 120
+      cooldown_minutes: 45
+      require_ma_and_pattern: true
+      min_confluence: 2.5
+      min_signal_count: 2
+      min_quote_volume_24h: 5000000
+      min_move_pct: 1.0
+      patterns:
+        enabled: true
+      ma:
+        enabled: true
+        kind: "sma"
+        key_period: 25
+        triple_periods: [7, 25, 99]
+        pullback_long: true
+        pullback_touch_tol_pct: 1.2
+        pullback_break_tol_pct: 0.15
+        breakdown_short: true
+        require_downtrend_for_short: true
+        expand_lookback: 3
+        min_expand_pct: 0.05
+        slope_lookback: 5
+        min_up_slope_pct: 0.0
+        max_down_slope_pct: 0.0
+        golden_cross_long: true
+        death_cross_short: true
+        fast_period: 20
+        slow_period: 50
+      fibonacci:
+        enabled: true
+        lookback_bars: 48
+        levels: [0.382, 0.5, 0.618]
+        tolerance_pct: 0.4
+      rsi:
+        enabled: true
+        oversold: 30
+        overbought: 70
+      volume:
+        enabled: true
+        lookback: 5
+        vol_ma_period: 20
+        max_vol_ratio: 0.7
+        min_price_change_pct: 1.5
+        shrink_decline_long: true
+        dry_up_rise_short: true
     risk:
-      stop_loss_pct: 8
+      # 方向错了果断止损；均线支撑/压力失效优先离场
+      stop_loss_pct: 5
       take_profit_pct: 9000
       trailing_stop_pct: 12
       min_peak_arm_pct: 5
       max_hold_hours: 48
+      hard_rules_override: true
+      ma_invalidation:
+        enabled: true
+        interval: "1h"
+        period: 25
+        kind: "sma"
+        break_tol_pct: 0.3
+        kline_limit: 80
   live:
     enabled: false
     api_key: ""

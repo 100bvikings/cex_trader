@@ -1,4 +1,4 @@
-"""合约持仓巡检 — 多空对称止盈止损（空头用 trough）。"""
+"""合约持仓巡检 — 多空对称止盈止损（空头用 trough）；支撑/压力失效果断止损。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from binance.rest_client import BinanceRestClient
+from core.indicators import ma_invalidated
 from core.models import AlertLevel, Candle, Market, ScoreBreakdown
 from core.sell_detector import SellSignal
 
@@ -58,6 +59,8 @@ def evaluate_futures_positions(
     trail = float(risk.get("trailing_stop_pct", 12))
     max_hold = float(risk.get("max_hold_hours", 48))
     min_peak_arm = float(risk.get("min_peak_arm_pct") or risk.get("min_trail_profit_pct") or 0)
+    ma_inv = risk.get("ma_invalidation") or {}
+    ma_inv_enabled = bool(ma_inv.get("enabled", True))
 
     symbols = sorted({p["symbol"] for p in positions})
     marks = rest.get_futures_prices(symbols)
@@ -88,13 +91,34 @@ def evaluate_futures_positions(
         alert_type = "SELL_SOFT"
 
         if hard:
-            if tp is not None and float(tp) < 9000 and pnl >= float(tp):
+            # 支撑/压力失效优先于常规止损：方向错了果断离场
+            if ma_inv_enabled and reason is None:
+                try:
+                    iv = str(ma_inv.get("interval", "1h"))
+                    limit = int(ma_inv.get("kline_limit", 80))
+                    candles = fetch_futures_candles(rest, symbol, interval=iv, limit=limit)
+                    if ma_invalidated(
+                        candles,
+                        side=side,
+                        period=int(ma_inv.get("period", 25)),
+                        kind=str(ma_inv.get("kind", "sma")),
+                        break_tol_pct=float(ma_inv.get("break_tol_pct", 0.3)),
+                    ):
+                        reason = (
+                            f"合约均线失效止损 {pnl:+.1f}% "
+                            f"(MA{ma_inv.get('period', 25)} {side})"
+                        )
+                        alert_type = "FUT_MA_INVALIDATION"
+                except Exception as exc:
+                    logger.debug("Futures MA invalidation check %s failed: %s", symbol, exc)
+
+            if reason is None and tp is not None and float(tp) < 9000 and pnl >= float(tp):
                 reason = f"合约止盈 {pnl:+.1f}%"
                 alert_type = "FUT_TAKE_PROFIT"
-            elif pnl <= -sl:
+            elif reason is None and pnl <= -sl:
                 reason = f"合约止损 {pnl:+.1f}%"
                 alert_type = "FUT_STOP_LOSS"
-            else:
+            elif reason is None:
                 # 移动止盈：多头看峰值回撤；空头看谷值反弹
                 if side == "LONG" and peak > entry:
                     peak_pnl = (peak - entry) / entry * 100
