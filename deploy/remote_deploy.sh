@@ -65,7 +65,28 @@ compose up -d --remove-orphans
 log "等待健康检查（最长约 90s）..."
 if wait_healthy 18; then
   compose ps
-  log "部署成功（monitor/api 健康检查通过）"
+  log "monitor/api 健康检查通过"
+
+  # Dashboard 经 nginx HTTPS 反代时：必须是 location / 而不是 location = /
+  # 否则 /login、/_next/static 404，浏览器表现为 Next.js Application error。
+  if [[ "${FIX_NGINX_PROXY:-1}" != "0" && -x "$ROOT/deploy/fix-nginx-proxy.sh" ]]; then
+    log "检查 / 修复 nginx → :3000 反代…"
+    if "$ROOT/deploy/fix-nginx-proxy.sh"; then
+      log "nginx 反代检查完成"
+    else
+      log "WARN: nginx 反代仍异常（不影响容器部署）。见 deploy/nginx/dashboard.conf.example"
+    fi
+  fi
+
+  # 额外提示：本机 :3000 正常但 443 /login 404 时，站点对外仍会挂
+  if curl -sf -m 5 "http://127.0.0.1:${WEB_PORT:-3000}/login" >/dev/null 2>&1; then
+    login443="$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/login" 2>/dev/null || echo 000)"
+    if [[ "$login443" != "200" && "$login443" != "000" ]]; then
+      log "WARN: :3000/login OK 但 https://127.0.0.1/login → $login443（nginx 未正确反代）"
+    fi
+  fi
+
+  log "部署成功"
   exit 0
 fi
 
