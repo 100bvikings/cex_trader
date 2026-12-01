@@ -4,6 +4,13 @@
 
 ---
 
+## 2026-12-01 — 月初基准改读币安模拟盘资金
+
+- Demo/实盘模式下月初基准与总盈亏基准优先用交易所权益（`exchange_baseline_equity`），不再落回本地 `paper.initial_balance_usdt`（曾为 1500）。
+- 首次成功读到 Demo 余额后写入基准；余额为 0 不写，避免污染。
+
+---
+
 ## 2026-11-30 — 现货/合约切换币安 Demo Trading
 
 - `trading.mode: binance_demo`（可用 `TRADING_MODE` 覆盖）：下单走 `demo-api` / `demo-fapi`，手续费与资金费由交易所结算。

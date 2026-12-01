@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from analysis.db import Database
-from api.portfolio import build_month_stats, build_portfolio, exchange_cash_overrides
+from api.portfolio import (
+    build_month_stats,
+    build_portfolio,
+    exchange_cash_overrides,
+    resolve_equity_baseline,
+)
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import effective_config
 from binance.rest_client import BinanceRestClient
@@ -20,8 +25,10 @@ def build_dashboard_summary(
     rest: BinanceRestClient | None = None,
     monitor_ref: Any = None,
 ) -> dict[str, Any]:
-    initial = float(config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000))
     with db.session() as conn:
+        initial = resolve_equity_baseline(
+            conn, config=config, monitor_ref=monitor_ref, run_id="live"
+        )
         today = shanghai_today()
         date_expr = sqlite_shanghai_date("signal_time")
         alerts_today = conn.execute(
@@ -56,6 +63,7 @@ def build_dashboard_summary(
             initial_balance=initial,
             rest=rest,
             config=config,
+            monitor_ref=monitor_ref,
         )
         net_cash_adj = db.sum_cash_adjustments(conn, run_id="live")
 
