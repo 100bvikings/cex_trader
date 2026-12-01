@@ -282,8 +282,9 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "手续费",
                                 "value": (
-                                    f"Binance Spot {paper.get('fee_rate', 0.001) * 100:.2f}% · "
-                                    "买入从币扣、卖出从 USDT 扣；历史订单 fee=0"
+                                    "Demo/实盘：现货取订单 fills.commission，"
+                                    "合约取 userTrades.commission，计入已实现盈亏；"
+                                    f"本地估算参考 Spot {paper.get('fee_rate', 0.001) * 100:.2f}%"
                                 ),
                             },
                         ],

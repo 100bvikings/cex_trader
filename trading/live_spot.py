@@ -17,6 +17,7 @@ from trading.binance_signed import (
     demo_spot_base_url,
     resolve_demo_credentials,
 )
+from trading.exchange_fees import parse_spot_order_fills
 from trading.models import TradeRecord, TradeSignal
 from trading.mode_util import is_binance_demo, trading_mode
 from trading.order_no import make_order_no
@@ -188,26 +189,19 @@ class LiveSpotExecutor:
         s = f"{q:.8f}".rstrip("0").rstrip(".")
         return s or "0"
 
-    @staticmethod
-    def _parse_fills(order: dict[str, Any]) -> tuple[float, float, float]:
-        fills = order.get("fills") or []
-        if fills:
-            qty = 0.0
-            notional = 0.0
-            fee = 0.0
-            for f in fills:
-                q = float(f.get("qty") or 0)
-                p = float(f.get("price") or 0)
-                qty += q
-                notional += q * p
-                if str(f.get("commissionAsset") or "").upper() == "USDT":
-                    fee += float(f.get("commission") or 0)
-            avg = notional / qty if qty else 0.0
-            return avg, qty, fee
-        executed = float(order.get("executedQty") or 0)
-        cumm = float(order.get("cummulativeQuoteQty") or 0)
-        avg = cumm / executed if executed else 0.0
-        return avg, executed, 0.0
+    def _bnb_usdt(self) -> float | None:
+        try:
+            data = self.client.request(
+                "GET", "/api/v3/ticker/price", {"symbol": "BNBUSDT"}, signed=False
+            )
+            px = float(data.get("price") or 0)
+            return px if px > 0 else None
+        except Exception:
+            return None
+
+    def _parse_fills(self, order: dict[str, Any]):
+        """从订单 fills 取真实手续费；base 扣费计入净持仓，USDT/BNB 扣费记现金费。"""
+        return parse_spot_order_fills(order, bnb_usdt=self._bnb_usdt())
 
     def _spot_mark_prices(self, symbols: list[str]) -> dict[str, float]:
         out: dict[str, float] = {}
@@ -299,10 +293,11 @@ class LiveSpotExecutor:
         except Exception as exc:
             logger.warning("Live spot BUY failed %s: %s", signal.symbol, exc)
             return None
-        avg, qty, fee = self._parse_fills(order)
+        fill = self._parse_fills(order)
+        avg, qty, fee = fill.avg_price, fill.net_qty, fill.fee_usdt
         if qty <= 0 or avg <= 0:
             return None
-        cost = float(order.get("cummulativeQuoteQty") or (avg * qty))
+        cost = float(fill.quote_qty or (avg * fill.gross_qty))
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
         now = signal.signal_time or datetime.now(timezone.utc)
@@ -318,6 +313,7 @@ class LiveSpotExecutor:
                 "entry_time": now.isoformat(),
                 "run_id": self.run_id,
                 "exchange_order_id": exch_oid,
+                "open_fee_usdt": float(fill.fee_cash_usdt or 0.0),
             },
         )
         self._positions[pos_id] = {
@@ -332,6 +328,7 @@ class LiveSpotExecutor:
             "status": "open",
             "run_id": self.run_id,
             "exchange_order_id": exch_oid,
+            "open_fee_usdt": float(fill.fee_cash_usdt or 0.0),
         }
         self._strategy._positions = dict(self._positions)
         order_no = make_order_no("buy", signal.symbol, now)
@@ -414,14 +411,18 @@ class LiveSpotExecutor:
         except Exception as exc:
             logger.warning("Live spot SELL failed %s: %s", pos["symbol"], exc)
             return None
-        avg, qty, fee = self._parse_fills(order)
+        fill = self._parse_fills(order)
+        avg, qty, fee = fill.avg_price, fill.gross_qty, fill.fee_usdt
         if qty <= 0:
             return None
-        proceeds = float(order.get("cummulativeQuoteQty") or (avg * qty))
+        proceeds = float(fill.quote_qty or (avg * qty))
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
         entry_cost = float(pos["entry_cost_usdt"]) * (qty / float(pos["quantity"]))
-        pnl_usdt = proceeds - entry_cost - fee
+        open_fee_total = float(pos.get("open_fee_usdt") or 0.0)
+        open_fee = open_fee_total * (qty / float(pos["quantity"]))
+        # 成交回报手续费：卖出费 + 开仓时非 base 现金费；base 扣费已体现在净持仓
+        pnl_usdt = proceeds - entry_cost - fee - open_fee
         pnl_pct = (pnl_usdt / entry_cost * 100) if entry_cost else 0.0
         now = signal_time or datetime.now(timezone.utc)
         full = pct_clamped >= 99.99
@@ -433,9 +434,16 @@ class LiveSpotExecutor:
             remain_cost = float(pos["entry_cost_usdt"]) - entry_cost
             pos["quantity"] = remain_qty
             pos["entry_cost_usdt"] = remain_cost
+            pos["open_fee_usdt"] = open_fee_total - open_fee
             self.db.update_position_size(
                 conn, position_id, quantity=remain_qty, entry_cost_usdt=remain_cost
             )
+            try:
+                self.db.update_position_futures_fields(
+                    conn, position_id, open_fee_usdt=pos["open_fee_usdt"]
+                )
+            except Exception:
+                pass
         # 盈亏锁仓策略
         self._strategy._lock_buys_after_win(pos["symbol"], pnl_pct)
         self._strategy._lock_buys_after_loss(pos["symbol"], now, pnl_pct)
@@ -457,7 +465,12 @@ class LiveSpotExecutor:
                 "alert_type": "MANUAL_CLOSE",
                 "alert_level": "A",
                 "score": 0.0,
-                "score_breakdown": {"exchange": True, "close_pct": pct_clamped},
+                "score_breakdown": {
+                    "exchange": True,
+                    "close_pct": pct_clamped,
+                    "open_fee_usdt": round(open_fee, 8),
+                    "close_fee_usdt": round(fee, 8),
+                },
                 "signal_time": now.isoformat(),
                 "position_id": position_id,
                 "pnl_usdt": pnl_usdt,
@@ -482,7 +495,7 @@ class LiveSpotExecutor:
             pnl_usdt=pnl_usdt,
             pnl_pct=pnl_pct,
             order_no=order_no,
-            fee_usdt=fee,
+            fee_usdt=fee + open_fee,
         )
 
     def manual_close_all(
@@ -571,10 +584,11 @@ class LiveSpotExecutor:
         except Exception as exc:
             logger.warning("sell_exchange_asset SELL %s failed: %s", symbol, exc)
             return None
-        avg, sold_qty, fee = self._parse_fills(order)
+        fill = self._parse_fills(order)
+        avg, sold_qty, fee = fill.avg_price, fill.gross_qty, fill.fee_usdt
         if sold_qty <= 0:
             return None
-        proceeds = float(order.get("cummulativeQuoteQty") or (avg * sold_qty))
+        proceeds = float(fill.quote_qty or (avg * sold_qty))
         now = signal_time or datetime.now(timezone.utc)
         order_no = make_order_no("sell", symbol, now)
         trade_id = self.db.insert_trade(
@@ -676,11 +690,12 @@ class LiveSpotExecutor:
                     )
                     continue
                 order = self._market_sell_qty(symbol, qty)
-                avg, sold_qty, fee = self._parse_fills(order)
+                fill = self._parse_fills(order)
+                avg, sold_qty, fee = fill.avg_price, fill.gross_qty, fill.fee_usdt
                 if sold_qty <= 0:
                     failed.append({"symbol": symbol, "error": "empty fill"})
                     continue
-                proceeds = float(order.get("cummulativeQuoteQty") or (avg * sold_qty))
+                proceeds = float(fill.quote_qty or (avg * sold_qty))
                 exch_oid = order.get("orderId")
                 client_oid = order.get("clientOrderId")
                 order_no = make_order_no("sell", symbol, now)
