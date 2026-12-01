@@ -10,6 +10,7 @@ import numpy as np
 
 from core.indicators import detect_ema_death_cross
 from core.models import AlertLevel, Candle, Market, PumpMetrics, ScoreBreakdown
+from core.profit_management import effective_stop_loss_pct, evaluate_profit_actions
 from core.pump_detector import compute_pump_metrics
 from core.scoring.engine import ScoringEngine
 
@@ -25,6 +26,8 @@ class SellSignal:
     reason: str
     signal_time: datetime
     hard_rule: bool = False
+    close_pct: float = 100.0
+    level_key: str | None = None
 
 
 class SellDetector:
@@ -36,6 +39,7 @@ class SellDetector:
         aggressive: bool = False,
     ) -> None:
         self.aggressive = aggressive
+        self._full_config = config
         ag = config.get("aggressive_mode", {})
         base_risk = config.get("scoring", {}).get("sell_risk", {})
         if aggressive and ag.get("enabled") and ag.get("sell_risk"):
@@ -71,10 +75,11 @@ class SellDetector:
 
         hard = self.risk.get("hard_rules_override", True)
         tp = self.risk.get("take_profit_pct")
-        sl = self.risk.get("stop_loss_pct", 8)
+        sl = effective_stop_loss_pct(self._full_config, "spot", float(self.risk.get("stop_loss_pct", 8)))
         trail = float(self.risk.get("trailing_stop_pct", 12))
         max_hold = self.risk.get("max_hold_hours", 48)
         disable_soft = self.risk.get("disable_soft_sell", False)
+        taken = set(position.get("_partial_taken") or [])
 
         if hard:
             ema_sig = self._check_ema_death_cross(
@@ -82,10 +87,29 @@ class SellDetector:
             )
             if ema_sig:
                 return ema_sig
-            if tp is not None and tp < 9000 and pnl_pct >= tp:
-                return self._make_hard(symbol, price, signal_time, "SELL_TAKE_PROFIT", pnl_pct, entry_price)
             if pnl_pct <= -sl:
                 return self._make_hard(symbol, price, signal_time, "SELL_STOP_LOSS", pnl_pct, entry_price)
+            # 分批止盈 / 脉冲快盈 / 底仓趋势退出（优先于一次性全平止盈）
+            for act in evaluate_profit_actions(
+                candles,
+                side="spot",
+                pnl_pct=pnl_pct,
+                config=self._full_config,
+                taken=taken,
+            ):
+                return self._make_hard(
+                    symbol,
+                    price,
+                    signal_time,
+                    act.alert_type,
+                    pnl_pct,
+                    entry_price,
+                    extra=act.reason,
+                    close_pct=act.close_pct,
+                    level_key=act.level_key,
+                )
+            if tp is not None and tp < 9000 and pnl_pct >= tp:
+                return self._make_hard(symbol, price, signal_time, "SELL_TAKE_PROFIT", pnl_pct, entry_price)
             trail_sig = self._check_peak_trailing_stop(
                 symbol, price, signal_time, pnl_pct, entry_price, peak_price, trail
             )
@@ -237,10 +261,15 @@ class SellDetector:
         pnl_pct: float,
         entry_price: float,
         extra: str = "",
+        *,
+        close_pct: float = 100.0,
+        level_key: str | None = None,
     ) -> SellSignal:
         reason = f"{alert_type} 盈亏{pnl_pct:+.1f}% 买入价${entry_price:.6g}"
         if extra:
             reason += f" {extra}"
+        if close_pct < 99.9:
+            reason += f" 平仓{close_pct:g}%"
         return SellSignal(
             symbol=symbol,
             market=Market.SPOT,
@@ -253,12 +282,16 @@ class SellDetector:
                     "sell_rule": alert_type,
                     "pnl_pct": round(pnl_pct, 2),
                     "entry_price": entry_price,
+                    "close_pct": close_pct,
+                    "level_key": level_key,
                 },
             ),
             price=price,
             reason=reason,
             signal_time=signal_time,
             hard_rule=True,
+            close_pct=float(close_pct),
+            level_key=level_key,
         )
 
     def updated_peak(self, position: dict[str, Any], price: float) -> float:

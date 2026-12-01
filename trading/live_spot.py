@@ -21,6 +21,7 @@ from trading.models import TradeRecord, TradeSignal
 from trading.mode_util import is_binance_demo, trading_mode
 from trading.order_no import make_order_no
 from trading.paper import PaperTradingExecutor
+from trading.position_slots import load_replace_policy, try_free_slot_for_better_signal
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +60,11 @@ class LiveSpotExecutor:
         mode = trading_mode(config)
         paper = trading.get("paper", {})
         self.fixed_usdt = float(paper.get("fixed_usdt", 500))
-        self.max_open = int(paper.get("max_open_positions", trading.get("max_open_positions", 10)))
+        self.max_open = int(paper.get("max_open_positions", trading.get("max_open_positions", 5)))
         self.max_per_symbol = int(
             paper.get("max_position_per_symbol", trading.get("max_position_per_symbol", 1))
         )
+        self._replace_policy = load_replace_policy(config)
 
         if mode == "binance_demo":
             self.enabled = bool(trading.get("enabled", True)) and bool(
@@ -207,6 +209,74 @@ class LiveSpotExecutor:
         avg = cumm / executed if executed else 0.0
         return avg, executed, 0.0
 
+    def _spot_mark_prices(self, symbols: list[str]) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for sym in symbols:
+            try:
+                data = self.client.request(
+                    "GET", "/api/v3/ticker/price", {"symbol": sym}, signed=False
+                )
+                out[sym] = float(data.get("price") or 0)
+            except Exception:
+                continue
+        return out
+
+    def _free_spot_slot_if_needed(self, signal: TradeSignal, conn: Any) -> bool:
+        opens = [p for p in self.get_open_positions() if p.get("status") == "open"]
+        # live 持仓以本地镜像为准；与 strategy 同步
+        if not opens:
+            opens = list(self._strategy.get_open_positions())
+        if len(opens) < self.max_open:
+            return True
+        policy = self._replace_policy
+        new_score = float(getattr(signal.score, "total", signal.score) or 0)
+        marks = self._spot_mark_prices([str(p["symbol"]) for p in opens])
+        marks[signal.symbol] = float(signal.price or marks.get(signal.symbol) or 0)
+        for p in opens:
+            sym = str(p["symbol"])
+            if sym not in marks or marks[sym] <= 0:
+                marks[sym] = float(p.get("peak_price") or p.get("entry_price") or 0)
+        victim = try_free_slot_for_better_signal(
+            positions=opens,
+            max_open=self.max_open,
+            new_score=new_score,
+            mark_prices=marks,
+            market="spot",
+            policy=policy,
+            db=self.db,
+            conn=conn,
+        )
+        if not victim:
+            logger.info(
+                "Skip live spot buy %s: max open (%d/%d) and signal not better",
+                signal.symbol,
+                len(opens),
+                self.max_open,
+            )
+            return False
+        closed = self.manual_close(
+            conn,
+            int(victim["id"]),
+            price=float(marks.get(victim["symbol"]) or 0) or None,
+            pct=100.0,
+            signal_time=signal.signal_time,
+        )
+        if not closed:
+            logger.info(
+                "Skip live spot buy %s: failed to close victim %s",
+                signal.symbol,
+                victim.get("symbol"),
+            )
+            return False
+        logger.info(
+            "Live spot replace closed %s pnl=%+.1f%% for better %s score=%.1f",
+            victim.get("symbol"),
+            closed.pnl_pct or 0,
+            signal.symbol,
+            new_score,
+        )
+        return True
+
     def on_buy_signal(self, signal: TradeSignal, conn: Any) -> TradeRecord | None:
         if not self.enabled:
             logger.info("Skip live spot buy %s: disabled", signal.symbol)
@@ -215,6 +285,8 @@ class LiveSpotExecutor:
         reason = self._strategy._buy_skip_reason(signal)
         if reason:
             logger.info("Skip live spot buy %s: %s", signal.symbol, reason)
+            return None
+        if not self._free_spot_slot_if_needed(signal, conn):
             return None
 
         # 仓位金额：与 paper 同一套 sizing，但不超过交易所可用

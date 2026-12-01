@@ -1,4 +1,4 @@
-"""合约持仓巡检 — 多空对称止盈止损（空头用 trough）；支撑/压力失效果断止损。"""
+"""合约持仓巡检 — 多空对称止盈止损；分批/脉冲止盈；支撑压力失效果断止损。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 from binance.rest_client import BinanceRestClient
 from core.indicators import ma_invalidated
 from core.models import AlertLevel, Candle, Market, ScoreBreakdown
+from core.profit_management import effective_stop_loss_pct, evaluate_profit_actions
 from core.sell_detector import SellSignal
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def evaluate_futures_positions(
     risk: dict[str, Any],
     db: Any,
     signal_time: datetime | None = None,
+    config: dict[str, Any] | None = None,
 ) -> list[FuturesPatrolHit]:
     """对 USDT-M 持仓做硬规则平仓检测，并更新 peak/trough。"""
     if not positions:
@@ -55,12 +57,17 @@ def evaluate_futures_positions(
     hits: list[FuturesPatrolHit] = []
     hard = bool(risk.get("hard_rules_override", True))
     tp = risk.get("take_profit_pct")
-    sl = float(risk.get("stop_loss_pct", 8))
+    cfg = config or {}
+    sl = effective_stop_loss_pct(cfg, "futures", float(risk.get("stop_loss_pct", 8)))
     trail = float(risk.get("trailing_stop_pct", 12))
     max_hold = float(risk.get("max_hold_hours", 48))
     min_peak_arm = float(risk.get("min_peak_arm_pct") or risk.get("min_trail_profit_pct") or 0)
     ma_inv = risk.get("ma_invalidation") or {}
     ma_inv_enabled = bool(ma_inv.get("enabled", True))
+    # 合约偏短线：默认更短持仓上限可被 profit_management.futures.max_hold_hours 覆盖
+    fut_style = (cfg.get("trading") or {}).get("profit_management", {}).get("futures") or {}
+    if fut_style.get("max_hold_hours") is not None:
+        max_hold = float(fut_style["max_hold_hours"])
 
     symbols = sorted({p["symbol"] for p in positions})
     marks = rest.get_futures_prices(symbols)
@@ -78,7 +85,6 @@ def evaluate_futures_positions(
         peak = float(pos.get("peak_price") or entry)
         trough = float(pos.get("trough_price") or entry)
 
-        # 更新极值（持久化由 monitor.update_extremes 负责）
         if mark > peak:
             peak = mark
             pos["peak_price"] = peak
@@ -89,9 +95,10 @@ def evaluate_futures_positions(
         entry_dt = _parse_entry(pos.get("entry_time"))
         reason: str | None = None
         alert_type = "SELL_SOFT"
+        close_pct = 100.0
+        level_key: str | None = None
 
         if hard:
-            # 支撑/压力失效优先于常规止损：方向错了果断离场
             if ma_inv_enabled and reason is None:
                 try:
                     iv = str(ma_inv.get("interval", "1h"))
@@ -112,14 +119,40 @@ def evaluate_futures_positions(
                 except Exception as exc:
                     logger.debug("Futures MA invalidation check %s failed: %s", symbol, exc)
 
+            if reason is None and pnl <= -sl:
+                reason = f"合约止损 {pnl:+.1f}%"
+                alert_type = "FUT_STOP_LOSS"
+
+            # 分批/脉冲/底仓（开仓即进入可止盈状态）
+            if reason is None and cfg:
+                try:
+                    candles = fetch_futures_candles(
+                        rest,
+                        symbol,
+                        interval=str(fut_style.get("patrol_interval", "15m")),
+                        limit=int(fut_style.get("patrol_kline_limit", 80)),
+                    )
+                    taken = set(pos.get("_partial_taken") or [])
+                    actions = evaluate_profit_actions(
+                        candles,
+                        side="LONG" if side == "LONG" else "SHORT",
+                        pnl_pct=pnl,
+                        config=cfg,
+                        taken=taken,
+                    )
+                    if actions:
+                        act = actions[0]
+                        reason = act.reason
+                        alert_type = act.alert_type if act.alert_type.startswith("FUT_") else f"FUT_{act.alert_type}"
+                        close_pct = float(act.close_pct)
+                        level_key = act.level_key
+                except Exception as exc:
+                    logger.debug("Futures profit mgmt %s failed: %s", symbol, exc)
+
             if reason is None and tp is not None and float(tp) < 9000 and pnl >= float(tp):
                 reason = f"合约止盈 {pnl:+.1f}%"
                 alert_type = "FUT_TAKE_PROFIT"
-            elif reason is None and pnl <= -sl:
-                reason = f"合约止损 {pnl:+.1f}%"
-                alert_type = "FUT_STOP_LOSS"
             elif reason is None:
-                # 移动止盈：多头看峰值回撤；空头看谷值反弹
                 if side == "LONG" and peak > entry:
                     peak_pnl = (peak - entry) / entry * 100
                     if peak_pnl >= min_peak_arm:
@@ -148,12 +181,20 @@ def evaluate_futures_positions(
             level=AlertLevel.A,
             score=ScoreBreakdown(
                 total=100.0,
-                details={"hard_rule": True, "pnl_pct": round(pnl, 2), "side": side},
+                details={
+                    "hard_rule": True,
+                    "pnl_pct": round(pnl, 2),
+                    "side": side,
+                    "close_pct": close_pct,
+                    "level_key": level_key,
+                },
             ),
             price=mark,
             reason=reason,
             signal_time=now,
             hard_rule=True,
+            close_pct=close_pct,
+            level_key=level_key,
         )
         hits.append(FuturesPatrolHit(sell=sell, position=pos, mark_price=mark))
 

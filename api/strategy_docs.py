@@ -259,7 +259,21 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             _position_size_desc(trading, paper),
                             {
                                 "label": "最大持仓数",
-                                "value": str(PaperTradingExecutor._resolve_max_open(paper, trading)),
+                                "value": (
+                                    f"现货 {PaperTradingExecutor._resolve_max_open(paper, trading)} · "
+                                    f"合约 {int((trading.get('futures_paper') or {}).get('max_open_positions', 5))}"
+                                ),
+                            },
+                            {
+                                "label": "满仓替换",
+                                "value": (
+                                    (
+                                        f"启用：新信号分≥{(trading.get('replace_when_full') or {}).get('min_new_score', 58)} "
+                                        "且不低于被替仓入场分时，平掉盈利最低仓再开新仓"
+                                    )
+                                    if (trading.get("replace_when_full") or {}).get("enabled", True)
+                                    else "关闭：满仓后跳过新开仓"
+                                ),
                             },
                             {
                                 "label": "单币最大笔数",
@@ -365,6 +379,66 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "成交",
                                 "value": "卖出告警发出后即刻调用模拟盘平仓，并关联 order_no",
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                "id": "profit",
+                "title": "盈利管理",
+                "sections": [
+                    {
+                        "title": "总体思想",
+                        "body": (
+                            "不追求每单必盈。亏损果断止损（亏小钱）；盈利时结合均线与 K 线分批止盈，"
+                            "趋势仍有利则保留底仓，短时脉冲可快进快出扩大优势（赚大钱、抓爆款）。"
+                            "现货偏长线，合约偏短线；热点板块加权；可选小单合约对冲不确定的现货。"
+                        ),
+                    },
+                    {
+                        "title": "现货（长线）",
+                        "items": [
+                            {
+                                "label": "止损",
+                                "value": f"{(trading.get('profit_management') or {}).get('spot', {}).get('stop_loss_pct', 8)}%",
+                            },
+                            {
+                                "label": "分批止盈",
+                                "value": "浮盈达标先平一部分，保留底仓",
+                            },
+                            {
+                                "label": "底仓退出",
+                                "value": "均线趋势失效 + 看跌形态时清仓",
+                            },
+                            {
+                                "label": "短时拉升",
+                                "value": "盈利中遇到急拉，先兑现一部分快盈",
+                            },
+                        ],
+                    },
+                    {
+                        "title": "合约（短线）",
+                        "items": [
+                            {
+                                "label": "开仓止损",
+                                "value": f"{(trading.get('profit_management') or {}).get('futures', {}).get('stop_loss_pct', 4)}%（开仓即生效）",
+                            },
+                            {
+                                "label": "分批 / 脉冲",
+                                "value": "多头急拉、空头暴跌进超卖时可分批快盈",
+                            },
+                            {
+                                "label": "均线失效",
+                                "value": "支撑/压力失效优先止损",
+                            },
+                            {
+                                "label": "对冲",
+                                "value": (
+                                    "现货分落在不确定带时可小单开空对冲"
+                                    if (trading.get("profit_management") or {}).get("hedge", {}).get("enabled")
+                                    else "默认关闭"
+                                ),
                             },
                         ],
                     },

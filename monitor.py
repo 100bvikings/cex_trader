@@ -64,6 +64,7 @@ from core.futures_signals import (
     update_pump_peak,
 )
 from core.futures_strategy import intents_from_technical
+from core.profit_management import hedge_intent_for_spot_buy, sector_of_symbol
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
@@ -122,6 +123,7 @@ class LiveMonitor:
         self._symbol_pump_alerts: dict[str, dict] = {}
         self._futures_pump_store: dict[str, dict] = {}
         self._futures_tech_last: dict[str, datetime] = {}
+        self._sector_heat: dict[str, float] = {}
         self._funding_last_slot: str | None = None
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
@@ -281,6 +283,33 @@ class LiveMonitor:
                 rec.order_no,
                 interval,
             )
+            # 可选：现货不确定时小单合约对冲（默认关闭）
+            hedge = hedge_intent_for_spot_buy(
+                symbol=symbol, spot_score=float(score.total), config=self.config
+            )
+            if hedge and self.futures_paper.enabled:
+                try:
+                    hrec = self.futures_paper.open_position(
+                        conn,
+                        symbol=symbol,
+                        side=hedge["side"],
+                        price=price,
+                        margin_usdt=float(hedge["margin_usdt"]),
+                        signal_time=signal_time,
+                        alert_type=hedge["alert_type"],
+                        alert_level="B",
+                        score=float(hedge["score"]),
+                    )
+                    if hrec:
+                        logger.info(
+                            "Spot hedge %s %s margin=%s (%s)",
+                            hedge["side"],
+                            symbol,
+                            hedge["margin_usdt"],
+                            hedge["reason"],
+                        )
+                except Exception as exc:
+                    logger.info("Skip spot hedge %s: %s", symbol, exc)
 
     def exchange_wallets(self) -> dict[str, float]:
         """Demo/实盘：从交易所读余额；本地 paper：读 DualWalletLedger。"""
@@ -447,6 +476,30 @@ class LiveMonitor:
             alert_type = "PUMP_SPOT" if market == Market.SPOT else "PUMP_USDT_M"
             score = self.scoring.score_buy(candles, metrics, market, alert_type=alert_type)
             score.details["kline_interval"] = interval
+            # 板块轮动：更新板块热度，热点板块加分
+            sec = sector_of_symbol(symbol)
+            chg24 = float(metrics.change_24h_pct or 0)
+            prev = float(self._sector_heat.get(sec, chg24))
+            self._sector_heat[sec] = prev * 0.7 + chg24 * 0.3
+            rot = (
+                self.config.get("trading", {})
+                .get("profit_management", {})
+                .get("sector_rotation", {})
+                or {}
+            )
+            if rot.get("enabled", True):
+                ranked = sorted(self._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
+                hot = [
+                    k
+                    for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
+                    if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
+                ]
+                if sec in hot:
+                    bonus = float(rot.get("score_bonus", 8))
+                    score.total = min(100.0, float(score.total) + bonus)
+                    score.details["sector_bonus"] = bonus
+                    score.details["hot_sectors"] = hot
+                    score.details["size_mult"] = float(rot.get("size_mult", 1.15))
             if market == Market.USDT_M:
                 lev_score, _ = self.futures_metrics.score_leverage(
                     symbol, self.config.get("scoring", {}).get("dimensions", {}).get("chip_leverage", {}).get("usdt_m", {})
@@ -573,6 +626,29 @@ class LiveMonitor:
         if not self.futures_paper.enabled or price <= 0:
             return False
         now = signal_time or datetime.now(timezone.utc)
+        margin = None
+        rot = (
+            self.config.get("trading", {})
+            .get("profit_management", {})
+            .get("sector_rotation", {})
+            or {}
+        )
+        if rot.get("enabled", True):
+            sec = sector_of_symbol(symbol)
+            ranked = sorted(self._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
+            hot = [
+                k
+                for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
+                if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
+            ]
+            if sec in hot:
+                base = float(
+                    getattr(self.futures_paper, "fixed_margin_usdt", 0)
+                    or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                        "fixed_margin_usdt", 200
+                    )
+                )
+                margin = base * float(rot.get("size_mult", 1.15))
         with self.db.session() as conn:
             try:
                 rec = self.futures_paper.open_position(
@@ -580,6 +656,7 @@ class LiveMonitor:
                     symbol=symbol,
                     side=side,
                     price=price,
+                    margin_usdt=margin,
                     signal_time=now,
                     alert_type=alert_type,
                     alert_level=alert_level,
@@ -637,6 +714,7 @@ class LiveMonitor:
             alert_type=intent.alert_type,
             reason=intent.reason,
             signal_time=now,
+            score=float(intent.score or 0),
         )
 
     async def _maybe_open_futures_technical(
@@ -726,6 +804,7 @@ class LiveMonitor:
                 alert_type=intent.alert_type,
                 reason=intent.reason,
                 signal_time=now,
+                score=float(intent.score or 0),
             )
 
     async def _emit_sell_alert(self, hit: PatrolHit) -> None:
@@ -767,10 +846,29 @@ class LiveMonitor:
             signal_time=sell.signal_time,
             reason=sell.reason,
         )
+        close_pct = float(getattr(sell, "close_pct", 100) or 100)
         with self.db.session() as conn:
             alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-            rec = self.paper.on_sell_signal(ts, pos["id"], conn)
+            if close_pct < 99.9 and hasattr(self.paper, "manual_close"):
+                rec = self.paper.manual_close(
+                    conn,
+                    int(pos["id"]),
+                    price=sell.price,
+                    pct=close_pct,
+                    signal_time=sell.signal_time,
+                )
+            else:
+                rec = self.paper.on_sell_signal(ts, pos["id"], conn)
             if rec:
+                # 记录分批档位，避免重复触发
+                key = getattr(sell, "level_key", None)
+                if key:
+                    taken = set(pos.get("_partial_taken") or [])
+                    taken.add(str(key))
+                    pos["_partial_taken"] = list(taken)
+                    self.db.set_runtime_state(
+                        conn, f"partial_tp:{pos['id']}", list(taken)
+                    )
                 if alert_id:
                     self.db.link_alert_trade(conn, alert_id, rec.order_no)
                 logger.info(
@@ -799,6 +897,11 @@ class LiveMonitor:
         positions = self.paper.get_open_positions()
         if positions:
             patrol_intervals = sell_patrol_kline_intervals(self.config)
+            with self.db.session() as conn:
+                for pos in positions:
+                    saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
+                    if isinstance(saved, list):
+                        pos["_partial_taken"] = saved
             hits = evaluate_open_positions(
                 positions=list(positions),
                 rest=self.rest,
@@ -828,28 +931,45 @@ class LiveMonitor:
                 px = marks.get(pos["symbol"])
                 if px:
                     self.futures_paper.update_extremes(conn, int(pos["id"]), mark_price=px)
+            # 恢复分批档位标记
+            opens = list(self.futures_paper.get_open_positions())
+            for pos in opens:
+                saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
+                if isinstance(saved, list):
+                    pos["_partial_taken"] = saved
             hits = evaluate_futures_positions(
-                positions=list(self.futures_paper.get_open_positions()),
+                positions=opens,
                 rest=self.rest,
                 risk=fut_risk,
                 db=self.db,
+                config=self.config,
             )
             for hit in hits:
                 pos = hit.position
+                close_pct = float(getattr(hit.sell, "close_pct", 100) or 100)
                 rec = self.futures_paper.close_position(
                     conn,
                     int(pos["id"]),
                     price=hit.mark_price,
-                    pct=100.0,
+                    pct=close_pct,
                     alert_type=hit.sell.alert_type,
                 )
                 if rec:
+                    key = getattr(hit.sell, "level_key", None)
+                    if key and close_pct < 99.9:
+                        taken = set(pos.get("_partial_taken") or [])
+                        taken.add(str(key))
+                        pos["_partial_taken"] = list(taken)
+                        self.db.set_runtime_state(
+                            conn, f"partial_tp:{pos['id']}", list(taken)
+                        )
                     logger.info(
-                        "Paper FUT CLOSE %s %s @ %s pnl=%+.1f%% [%s] (%s)",
+                        "Paper FUT CLOSE %s %s @ %s pnl=%+.1f%% pct=%.0f [%s] (%s)",
                         pos.get("position_side"),
                         pos["symbol"],
                         hit.mark_price,
                         rec.pnl_pct or 0,
+                        close_pct,
                         rec.order_no,
                         hit.sell.alert_type,
                     )
