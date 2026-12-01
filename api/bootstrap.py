@@ -57,7 +57,7 @@ def build_dashboard_summary(
         sells = row["n"] or 0
         wins = row["wins"] or 0
         win_rate = wins / sells * 100 if sells else 0
-        spot_ov, fut_ov = exchange_cash_overrides(monitor_ref)
+        spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, config)
         portfolio = build_portfolio(
             conn,
             rest=rest,
