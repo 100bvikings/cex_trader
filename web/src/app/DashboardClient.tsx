@@ -32,7 +32,15 @@ export type DashboardSummary = {
   total_pnl_pct?: number;
   closed_trades: number;
   month?: MonthStats;
-  monitor: { tickers_processed?: number; alerts?: number; status?: string };
+  trading_mode?: string;
+  trading_mode_label?: string;
+  monitor: {
+    tickers_processed?: number;
+    alerts?: number;
+    status?: string;
+    trading_mode?: string;
+    trading_mode_label?: string;
+  };
 };
 
 export type DashboardBootstrap = {
@@ -71,7 +79,10 @@ export default function DashboardClient({
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
-          <p className="text-sm text-bn-muted">Spot + USDT-M · 模拟盘</p>
+          <p className="text-sm text-bn-muted">
+            Spot + USDT-M
+            {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : ""}
+          </p>
         </div>
         <MonitorRadar connected={connected} />
       </div>
@@ -94,10 +105,11 @@ export default function DashboardClient({
             openPositions={summary.open_positions}
             maxOpenPositions={summary.max_open_positions}
             remainingSlots={summary.remaining_slots}
+            tradingModeLabel={summary.trading_mode_label}
           />
         ) : (
           <div className="card p-4 sm:col-span-2">
-            <div className="text-xs uppercase tracking-wide text-bn-muted">模拟盘总资产</div>
+            <div className="text-xs uppercase tracking-wide text-bn-muted">总资产</div>
             <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">—</div>
           </div>
         )}

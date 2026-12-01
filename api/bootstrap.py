@@ -15,7 +15,18 @@ from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import effective_config
 from binance.rest_client import BinanceRestClient
 from core.timezone_util import shanghai_today, sqlite_shanghai_date
+from trading.mode_util import trading_mode as resolve_trading_mode
 from trading.paper import PaperTradingExecutor
+
+
+def trading_mode_label(mode: str) -> str:
+    if mode == "live":
+        return "实盘"
+    if mode == "binance_demo":
+        return "模拟盘"
+    if mode == "paper":
+        return "本地模拟"
+    return mode or "未知"
 
 
 def build_dashboard_summary(
@@ -77,6 +88,7 @@ def build_dashboard_summary(
     total = portfolio["total_usdt"]
     trading_pnl_usdt = total - initial - net_cash_adj
     total_pnl_pct = (trading_pnl_usdt / initial * 100) if initial > 0 else 0.0
+    mode = resolve_trading_mode(config)
     return {
         "balance": total,
         "cash_usdt": portfolio["cash_usdt"],
@@ -98,6 +110,8 @@ def build_dashboard_summary(
         "trading_pnl_usdt": round(trading_pnl_usdt, 2),
         "closed_trades": sells,
         "month": month,
+        "trading_mode": mode,
+        "trading_mode_label": trading_mode_label(mode),
         "monitor": health,
     }
 

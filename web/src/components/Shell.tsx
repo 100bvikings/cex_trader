@@ -47,6 +47,11 @@ function AppHeader({
   onLogout: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [modeBadge, setModeBadge] = useState<{
+    label: string;
+    mode: string;
+    live: boolean;
+  } | null>(null);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -60,6 +65,28 @@ function AppHeader({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      apiFetchSafe<{ trading_mode?: string; trading_mode_label?: string }>("/api/health")
+        .then((res) => {
+          if (cancelled || !res.trading_mode_label) return;
+          setModeBadge({
+            label: res.trading_mode_label,
+            mode: res.trading_mode || "",
+            live: res.trading_mode === "live",
+          });
+        })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, []);
 
   return (
     <header className="sticky top-0 z-50 border-b border-bn-border bg-bn-bg/95 backdrop-blur pt-[env(safe-area-inset-top)]">
@@ -86,6 +113,18 @@ function AppHeader({
           <Link href="/" className="flex min-w-0 items-center gap-2 font-semibold">
             <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-bn-yellow shadow-[0_0_8px_#f0b90b]" />
             <span className="truncate text-bn-yellow">妖币监控</span>
+            {modeBadge && (
+              <span
+                title={modeBadge.mode}
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide sm:text-xs ${
+                  modeBadge.live
+                    ? "bg-bn-red/15 text-bn-red ring-1 ring-bn-red/35"
+                    : "bg-bn-yellow/15 text-bn-yellow ring-1 ring-bn-yellow/30"
+                }`}
+              >
+                {modeBadge.label}
+              </span>
+            )}
           </Link>
           <nav className="hidden gap-1 md:flex">
             {nav.map((item) => (
