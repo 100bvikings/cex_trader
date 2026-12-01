@@ -146,15 +146,22 @@ def create_app(
 
     @app.get("/api/health")
     async def api_health():
+        from api.bootstrap import trading_mode_label
         from trading.mode_util import trading_mode as resolve_trading_mode
 
+        tmode = resolve_trading_mode(_config)
+        label = trading_mode_label(tmode)
         if _monitor_ref:
-            return _monitor_ref.health()
+            payload = dict(_monitor_ref.health())
+            payload.setdefault("trading_mode", tmode)
+            payload["trading_mode_label"] = label
+            return payload
         mode = "api-readonly" if _read_only else "api-only"
         return {
             "status": "ok",
             "mode": mode,
-            "trading_mode": resolve_trading_mode(_config),
+            "trading_mode": tmode,
+            "trading_mode_label": label,
         }
 
     @app.post("/api/auth/verify")

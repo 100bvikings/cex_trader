@@ -30,6 +30,7 @@ export default function PortfolioCard({
   openPositions,
   maxOpenPositions,
   remainingSlots,
+  tradingModeLabel,
 }: {
   total: number;
   cashUsdt: number;
@@ -46,6 +47,7 @@ export default function PortfolioCard({
   openPositions?: number;
   maxOpenPositions?: number;
   remainingSlots?: number;
+  tradingModeLabel?: string;
 }) {
   const hasClosed = (closedTrades ?? 0) > 0;
   const wins = closedWins ?? 0;
@@ -65,7 +67,9 @@ export default function PortfolioCard({
 
   return (
     <div className="card flex h-full flex-col p-4 sm:col-span-2">
-      <div className="text-xs uppercase tracking-wide text-bn-muted">模拟盘总资产</div>
+      <div className="text-xs uppercase tracking-wide text-bn-muted">
+        {tradingModeLabel ? `${tradingModeLabel}总资产` : "总资产"}
+      </div>
       <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">{fmtUsd(total)}</div>
       <div className={`mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-base font-semibold sm:text-lg ${winColor}`}>
         {hasClosed && winRate != null ? (

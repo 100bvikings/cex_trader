@@ -39,20 +39,6 @@ function MainSkeleton() {
   );
 }
 
-function tradingModeLabel(mode: string | null): { label: string; title: string; live: boolean } | null {
-  if (!mode) return null;
-  if (mode === "live") {
-    return { label: "实盘", title: "币安实盘交易", live: true };
-  }
-  if (mode === "binance_demo") {
-    return { label: "模拟盘", title: "币安 Demo Trading", live: false };
-  }
-  if (mode === "paper") {
-    return { label: "模拟盘", title: "本地纸面模拟", live: false };
-  }
-  return { label: mode, title: mode, live: false };
-}
-
 function AppHeader({
   pathname,
   onLogout,
@@ -61,7 +47,11 @@ function AppHeader({
   onLogout: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [tradingMode, setTradingMode] = useState<string | null>(null);
+  const [modeBadge, setModeBadge] = useState<{
+    label: string;
+    mode: string;
+    live: boolean;
+  } | null>(null);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -79,9 +69,14 @@ function AppHeader({
   useEffect(() => {
     let cancelled = false;
     const load = () => {
-      apiFetchSafe<{ trading_mode?: string }>("/api/health")
+      apiFetchSafe<{ trading_mode?: string; trading_mode_label?: string }>("/api/health")
         .then((res) => {
-          if (!cancelled && res.trading_mode) setTradingMode(res.trading_mode);
+          if (cancelled || !res.trading_mode_label) return;
+          setModeBadge({
+            label: res.trading_mode_label,
+            mode: res.trading_mode || "",
+            live: res.trading_mode === "live",
+          });
         })
         .catch(() => {});
     };
@@ -92,8 +87,6 @@ function AppHeader({
       clearInterval(t);
     };
   }, []);
-
-  const modeBadge = tradingModeLabel(tradingMode);
 
   return (
     <header className="sticky top-0 z-50 border-b border-bn-border bg-bn-bg/95 backdrop-blur pt-[env(safe-area-inset-top)]">
@@ -122,7 +115,7 @@ function AppHeader({
             <span className="truncate text-bn-yellow">妖币监控</span>
             {modeBadge && (
               <span
-                title={modeBadge.title}
+                title={modeBadge.mode}
                 className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide sm:text-xs ${
                   modeBadge.live
                     ? "bg-bn-red/15 text-bn-red ring-1 ring-bn-red/35"
