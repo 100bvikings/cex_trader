@@ -44,9 +44,15 @@ body {
   display: none;
 }
 
-/* 宽表在手机上保证可滑看完 */
+/* 宽表在 md 以下若仍用表格，保证可滑看完；优先用卡片列表 */
 .table-mobile {
   min-width: 640px;
+}
+
+@media (max-width: 767px) {
+  .hot-radar-track {
+    animation-duration: 90s;
+  }
 }
 
 .card {

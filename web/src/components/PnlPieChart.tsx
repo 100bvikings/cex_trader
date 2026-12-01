@@ -34,14 +34,14 @@ export default function PnlPieChart({ data }: { data: Slice[] }) {
 
   if (!chartData.length) {
     return (
-      <div className="card flex h-72 items-center justify-center text-bn-muted">
+      <div className="card flex h-56 items-center justify-center text-bn-muted sm:h-72">
         暂无盈亏数据
       </div>
     );
   }
 
   return (
-    <div className="card h-80 p-4">
+    <div className="card h-64 p-3 sm:h-80 sm:p-4">
       <div className="mb-3 text-sm font-medium text-bn-muted">币种盈亏分布</div>
       <ResponsiveContainer width="100%" height="88%">
         <PieChart>

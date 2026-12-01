@@ -40,7 +40,7 @@ export default function LoginPage() {
           <div>
             <label className="mb-1 block text-xs text-bn-muted">用户名</label>
             <input
-              className="w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-sm outline-none focus:border-bn-yellow"
+              className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-base outline-none focus:border-bn-yellow sm:text-sm"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
@@ -51,7 +51,7 @@ export default function LoginPage() {
             <label className="mb-1 block text-xs text-bn-muted">密码</label>
             <input
               type="password"
-              className="w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-sm outline-none focus:border-bn-yellow"
+              className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 text-base outline-none focus:border-bn-yellow sm:text-sm"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
@@ -62,7 +62,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded bg-bn-yellow py-2.5 text-sm font-semibold text-bn-bg transition hover:brightness-110 disabled:opacity-50"
+            className="min-h-11 w-full rounded bg-bn-yellow py-2.5 text-sm font-semibold text-bn-bg transition hover:brightness-110 disabled:opacity-50"
           >
             {loading ? "验证中…" : "登录"}
           </button>

@@ -579,7 +579,7 @@ function PositionCard({
   return (
     <div
       data-position-card
-      className="card w-72 shrink-0 snap-start p-5 sm:w-80"
+      className="card w-[min(85vw,20rem)] shrink-0 snap-center p-4 sm:w-80 sm:snap-start sm:p-5"
     >
       <div className="flex items-start justify-between gap-2">
         <Link href={`/symbol/${p.symbol}`} className="font-mono text-lg font-bold hover:text-bn-yellow">

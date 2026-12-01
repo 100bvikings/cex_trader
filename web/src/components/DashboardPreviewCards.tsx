@@ -10,9 +10,9 @@ const VISIBLE_ROWS = 10;
 const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_ROWS - 1})`;
 
 const alertRowGrid =
-  "grid h-9 shrink-0 grid-cols-[2.5rem_minmax(0,1fr)_2.5rem_4.5rem] items-center gap-2 px-2";
+  "grid h-9 shrink-0 grid-cols-[2rem_minmax(0,1fr)_2.25rem_3.75rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2.5rem_minmax(0,1fr)_2.5rem_4.5rem] sm:gap-2 sm:px-2";
 const tradeRowGrid =
-  "grid h-9 shrink-0 grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] items-center gap-2 px-2";
+  "grid h-9 shrink-0 grid-cols-[1.75rem_1.75rem_minmax(0,1fr)_3rem_3rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] sm:gap-2 sm:px-2";
 
 function PreviewHeader({ columns, className }: { columns: string[]; className: string }) {
   return (

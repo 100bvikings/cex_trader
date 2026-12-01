@@ -283,7 +283,7 @@ export default function SymbolChart({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between text-xs text-bn-muted">
+      <div className="flex flex-col gap-1 text-xs text-bn-muted sm:flex-row sm:items-center sm:justify-between">
         <span>
           动量面板固定 <span className="font-mono text-bn-yellow">5m</span> 数据（与评分引擎一致）
         </span>
