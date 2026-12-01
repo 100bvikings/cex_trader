@@ -217,6 +217,9 @@ trading:
   # Live 监控只走交易所下单：binance_demo / live（不再支持本地 paper 开仓）
   # 可用环境变量 TRADING_MODE=binance_demo 覆盖
   mode: "binance_demo"
+  # 总盈亏初始本金 = 现货 USDT + USDC 等稳定币 + 合约（Demo 常见合计 15000）
+  # 留空则首次读交易所全权益自动写入；也可用 RESET_EXCHANGE_BASELINE=1 重种
+  exchange_baseline_usdt: 15000
   buy_triggers:
     alert_levels: [A]
     alert_types: [PUMP_SPOT, RESONANCE]

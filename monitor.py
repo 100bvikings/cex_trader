@@ -1123,60 +1123,146 @@ class LiveMonitor:
     def _seed_exchange_balance_snapshots(self, conn) -> None:
         """首次成功读取模拟盘资金后写入快照 + 月初/总盈亏基准。
 
+        基准 = 现货全权益（USDT+USDC 等稳定币 + 其它币市值）+ 合约权益。
         - 余额为 0 / 读失败不写（避免把月初基准污染成 0）
-        - 已有有效 exchange_baseline_equity 则跳过
+        - 旧基准未含稳定币时会一次性修正（v2）
+        - RESET_EXCHANGE_BASELINE=1 时强制按当前权益重种
         - 无现货快照时才补 exchange_sync
         """
         if not (is_binance_demo(self.config) or trading_mode(self.config) == "live"):
             return
+        import os
         from datetime import datetime, timezone
+
+        from trading.exchange_balances import fetch_exchange_total_equity
+
+        force_reset = (os.environ.get("RESET_EXCHANGE_BASELINE") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        # 配置可覆盖基准（例如 Demo 初始 15000）
+        cfg_baseline = self.config.get("trading", {}).get("exchange_baseline_usdt")
+        try:
+            cfg_baseline_f = float(cfg_baseline) if cfg_baseline is not None else 0.0
+        except (TypeError, ValueError):
+            cfg_baseline_f = 0.0
 
         existing = self.db.get_runtime_state(conn, "exchange_baseline_equity")
         existing_eq = 0.0
+        existing_ver = 0
+        existing_spot = 0.0
+        existing_fut = 0.0
         if isinstance(existing, dict):
             try:
                 existing_eq = float(existing.get("equity") or 0)
             except (TypeError, ValueError):
                 existing_eq = 0.0
-
-        try:
-            spot = float(self.live_spot.get_balance())
-        except Exception as exc:
-            logger.warning("Read spot Demo balance failed: %s", exc)
-            spot = 0.0
-        try:
-            fut_equity = float(self.live_futures.get_wallet_equity())
-        except Exception:
             try:
-                fut_equity = float(self.live_futures.get_wallet_balance())
+                existing_ver = int(existing.get("version") or 0)
+            except (TypeError, ValueError):
+                existing_ver = 0
+            try:
+                existing_spot = float(existing.get("spot") or existing.get("spot_usdt") or 0)
+            except (TypeError, ValueError):
+                existing_spot = 0.0
+            try:
+                existing_fut = float(existing.get("usdt_m") or 0)
+            except (TypeError, ValueError):
+                existing_fut = 0.0
+
+        snap = fetch_exchange_total_equity(self.config, rest=self.rest)
+        if not snap or float(snap.get("equity") or 0) <= 0:
+            # 回退：仅 USDT free + 合约
+            try:
+                spot = float(self.live_spot.get_balance())
             except Exception as exc:
-                logger.warning("Read futures Demo balance failed: %s", exc)
-                fut_equity = 0.0
+                logger.warning("Read spot Demo balance failed: %s", exc)
+                spot = 0.0
+            try:
+                fut_equity = float(self.live_futures.get_wallet_equity())
+            except Exception:
+                try:
+                    fut_equity = float(self.live_futures.get_wallet_balance())
+                except Exception as exc:
+                    logger.warning("Read futures Demo balance failed: %s", exc)
+                    fut_equity = 0.0
+            total = spot + fut_equity
+            if total <= 0:
+                logger.warning(
+                    "Skip exchange baseline seed: spot=%.2f futures=%.2f (wait for Demo funds)",
+                    spot,
+                    fut_equity,
+                )
+                return
+            snap = {
+                "equity": round(total, 2),
+                "spot": round(spot, 2),
+                "spot_usdt": round(spot, 2),
+                "spot_stables_ex_usdt": 0.0,
+                "spot_alts": 0.0,
+                "usdt_m": round(fut_equity, 2),
+                "includes_stables": False,
+                "version": 2,
+            }
 
-        total = spot + fut_equity
-        if total <= 0:
-            logger.warning(
-                "Skip exchange baseline seed: spot=%.2f futures=%.2f (wait for Demo funds)",
-                spot,
-                fut_equity,
-            )
-            return
+        spot = float(snap.get("spot") or 0)
+        fut_equity = float(snap.get("usdt_m") or 0)
+        stables_ex = float(snap.get("spot_stables_ex_usdt") or 0)
+        total = float(snap.get("equity") or (spot + fut_equity))
 
-        if existing_eq <= 0:
-            self.db.set_runtime_state(
-                conn,
-                "exchange_baseline_equity",
-                {
-                    "equity": round(total, 2),
-                    "spot": round(spot, 2),
-                    "usdt_m": round(fut_equity, 2),
-                    "mode": trading_mode(self.config),
-                },
+        need_write = force_reset or existing_eq <= 0
+        # 旧基准漏了 USDC 等：用「当时记录的 spot(USDT)+合约 + 当前稳定币」修正
+        if (
+            not need_write
+            and existing_ver < 2
+            and not bool((existing or {}).get("includes_stables"))
+        ):
+            corrected = round(
+                (existing_spot if existing_spot > 0 else float(snap.get("spot_usdt") or 0))
+                + (existing_fut if existing_fut > 0 else fut_equity)
+                + stables_ex,
+                2,
             )
+            if corrected > existing_eq + 0.5:
+                total = corrected
+                need_write = True
+                logger.info(
+                    "Correcting exchange baseline %.2f → %.2f (add stables_ex_usdt=%.2f)",
+                    existing_eq,
+                    corrected,
+                    stables_ex,
+                )
+
+        if cfg_baseline_f > 0 and (force_reset or existing_eq <= 0 or existing_ver < 2):
+            # 显式配置优先作为初始本金
+            total = cfg_baseline_f
+            need_write = True
+
+        if need_write:
+            payload = {
+                "equity": round(total, 2),
+                "spot": round(spot, 2),
+                "spot_usdt": round(float(snap.get("spot_usdt") or 0), 2),
+                "spot_stables_ex_usdt": round(stables_ex, 2),
+                "spot_alts": round(float(snap.get("spot_alts") or 0), 2),
+                "usdt_m": round(fut_equity, 2),
+                "includes_stables": True,
+                "version": 2,
+                "mode": trading_mode(self.config),
+                "forced_reset": force_reset,
+                "config_override": cfg_baseline_f if cfg_baseline_f > 0 else None,
+            }
+            self.db.set_runtime_state(conn, "exchange_baseline_equity", payload)
             logger.info(
-                "Exchange equity baseline set to %.2f U (spot=%.2f futures=%.2f)",
+                "Exchange equity baseline set to %.2f U "
+                "(spot=%.2f usdt=%.2f stables=%.2f alts=%.2f futures=%.2f)",
                 total,
                 spot,
+                float(snap.get("spot_usdt") or 0),
+                stables_ex,
+                float(snap.get("spot_alts") or 0),
                 fut_equity,
             )
 
@@ -1188,10 +1274,12 @@ class LiveMonitor:
             return
 
         now = datetime.now(timezone.utc)
+        # 快照仍记 USDT 可用；全权益在 baseline payload
+        spot_usdt = float(snap.get("spot_usdt") or spot)
         self.db.insert_account_snapshot(
             conn,
             timestamp=now,
-            balance_usdt=spot,
+            balance_usdt=spot_usdt,
             event="exchange_sync",
             run_id="live",
             delta_usdt=0.0,
