@@ -75,11 +75,40 @@ indicators:
   ema: [20, 50]
 
 scoring:
-  alert_min_score: 48
-  strong_alert_min_score: 62
+  alert_min_score: 55
+  strong_alert_min_score: 72
   momentum_min_for_a: 35
   max_penalty_points: 25
   debug_log_c_level: true
+  entry_quality:
+    enabled: true
+    # 主轴：旧泵动力分 → 入场质量（约 60→96，100→58）
+    remap_anchors:
+      - [0, 0]
+      - [40, 48]
+      - [50, 68]
+      - [60, 96]
+      - [70, 88]
+      - [80, 72]
+      - [90, 62]
+      - [100, 58]
+    rsi_ideal_low: 45
+    rsi_ideal_high: 65
+    rsi_ideal_bonus: 6
+    rsi_hot_start: 72
+    rsi_hot_full: 88
+    rsi_hot_penalty: -8
+    change_1h_soft: 8
+    change_1h_hard: 22
+    change_1h_penalty: -6
+    change_24h_soft: 18
+    change_24h_hard: 45
+    change_24h_penalty: -5
+    momentum_soft: 72
+    momentum_hard: 95
+    momentum_chase_penalty: -5
+    tweak_floor: -12
+    tweak_ceiling: 8
 
   bonuses:
     multi_window: 10
@@ -109,6 +138,9 @@ scoring:
         kline_15m: 20
         acceleration: 10
       acceleration_ratio: 2.0
+      momentum_peak_ratio: 1.6
+      momentum_fade_span: 2.2
+      momentum_fade_floor: 0.45
     volume_price:
       taker_buy_ratio_bullish: 0.52
       taker_buy_ratio_bearish: 0.45
@@ -116,8 +148,12 @@ scoring:
       volume_ratio_tiers: [1.5, 2.0, 3.0, 5.0]
       volume_ratio_scores: [10, 18, 28, 35]
     technical:
-      penalty_rsi_above: 92
-      penalty_rsi_above_points: -15
+      penalty_rsi_above: 85
+      penalty_rsi_above_points: -20
+      rsi_ideal_low: 45
+      rsi_ideal_high: 65
+      rsi_ideal_bonus: 12
+      rsi_hot_score_cut: 12
       patterns:
         enabled: true
         active:
@@ -287,7 +323,7 @@ trading:
   buy_triggers:
     alert_levels: [A]
     alert_types: [PUMP_SPOT, RESONANCE]
-    min_score: 58
+    min_score: 72
     s_grade_always_buy: false
     s_grade_buy_types: []
     require_1h_confirm: true
@@ -307,7 +343,7 @@ trading:
   # 满仓时：更好分数/形态可替换盈利最低的仓
   replace_when_full:
     enabled: true
-    min_new_score: 58
+    min_new_score: 70
     score_edge: 0
   # 多周期：4h 定大趋势，1h 找点位；保住本金，禁止顶部做多/底部开空
   mtf:
@@ -417,7 +453,7 @@ trading:
         modes: [alert_follow, technical]
         alert_types: [PUMP_USDT_M, RESONANCE]
         alert_levels: [A, S]
-        min_score: 60
+        min_score: 72
       short:
         enabled: true
         modes: [exhaustion, technical]
@@ -618,7 +654,7 @@ aggressive_mode:
     buy_triggers:
       alert_levels: [A]
       alert_types: [PUMP_SPOT, RESONANCE]
-      min_score: 58
+      min_score: 72
       require_1h_confirm: true
       min_change_1h_pct: 5.0
       max_rsi: 80

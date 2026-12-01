@@ -62,13 +62,29 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
             _f("scoring.momentum_min_for_a", "A 级动量门槛", step=1, min=0, max=100),
             _f("scoring.bonuses.multi_window", "多窗口加分", step=1, min=0),
             _f("scoring.bonuses.momentum_volume_sync", "动量量价同步加分", step=1, min=0),
+            _f(
+                "scoring.entry_quality.enabled",
+                "入场质量校准",
+                type="boolean",
+                hint="开启后按锚点重映射：旧~60→高分，旧~100→约60；再微调 RSI/延伸",
+            ),
+            _f("scoring.entry_quality.rsi_ideal_bonus", "RSI中位微调加分", step=1, min=0, max=20),
+            _f("scoring.entry_quality.rsi_hot_penalty", "RSI过热微调压分", step=1, min=-30, max=0),
+            _f("scoring.entry_quality.change_1h_penalty", "1h延伸微调压分", step=1, min=-20, max=0),
         ],
     },
     {
         "id": "buy",
         "title": "买入规则",
         "fields": [
-            _f("trading.buy_triggers.min_score", "最低买入分", step=1, min=0, max=100),
+            _f(
+                "trading.buy_triggers.min_score",
+                "最低买入分",
+                step=1,
+                min=0,
+                max=100,
+                hint="入场质量校准后优质买点趋近高分，建议≥70",
+            ),
             _f("trading.buy_triggers.min_change_1h_pct", "1h 确认最小涨幅 %", step=0.5, min=0),
             _f("trading.buy_triggers.require_1h_confirm", "启用 1h 买入确认", type="boolean"),
             _f(
