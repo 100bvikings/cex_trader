@@ -66,9 +66,7 @@ from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
 from trading.models import TradeSignal
-from trading.futures_paper import PaperFuturesExecutor
 from trading.mode_util import is_binance_demo, trading_mode
-from trading.paper import PaperTradingExecutor
 from trading.wallets import DualWalletLedger
 
 logging.basicConfig(
@@ -103,12 +101,6 @@ class LiveMonitor:
             run_id="live",
             spot_initial=float(paper_cfg.get("initial_balance_usdt", 100000)),
             futures_initial=float(fut_cfg.get("initial_balance_usdt", 0)),
-        )
-        self._paper_local = PaperTradingExecutor(
-            config, self.db, run_id="live", wallets=self.wallets
-        )
-        self._futures_paper_local = PaperFuturesExecutor(
-            config, self.db, self.wallets, run_id="live"
         )
         self.live_spot = LiveSpotExecutor(
             config, self.db, run_id="live", wallets=self.wallets
@@ -166,18 +158,19 @@ class LiveMonitor:
             self.db.set_runtime_state(conn, "futures_pump_store", serializable)
 
     def _bind_executors(self, config: dict) -> None:
-        """paper 本地模拟 vs 币安 Demo/实盘执行器切换。"""
-        if is_binance_demo(config) or trading_mode(config) == "live":
-            self.paper = self.live_spot
-            self.futures_paper = self.live_futures
-            logger.info(
-                "Trading executors: exchange mode=%s (spot+futures)",
-                trading_mode(config),
+        """Live 监控只走币安 Demo/实盘下单；不再实例化本地 paper 开仓执行器。"""
+        mode = trading_mode(config)
+        if mode == "paper":
+            logger.warning(
+                "Live monitor ignores trading.mode=paper — opens go through Binance "
+                "Demo/live executors only (set TRADING_MODE=binance_demo)"
             )
-        else:
-            self.paper = self._paper_local
-            self.futures_paper = self._futures_paper_local
-            logger.info("Trading executors: local paper mode")
+        self.paper = self.live_spot
+        self.futures_paper = self.live_futures
+        logger.info(
+            "Trading executors: exchange-only mode=%s (spot+futures via Binance API)",
+            mode,
+        )
 
     def apply_config(self, config: dict) -> None:
         """热加载：更新内存中的策略配置，不中断 WebSocket。"""
@@ -186,8 +179,6 @@ class LiveMonitor:
         self.scoring.set_pump_config(config.get("pump", {}))
         self.sell_detector = SellDetector(config, self.scoring, aggressive=self.aggressive)
         self.alert_manager.update_from_config(config)
-        self._paper_local.reload_config(config)
-        self._futures_paper_local.reload_config(config)
         self.live_spot.reload_config(config)
         self.live_futures.reload_config(config)
         self._bind_executors(config)

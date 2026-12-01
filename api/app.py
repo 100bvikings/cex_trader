@@ -32,7 +32,6 @@ from api.positions import (
     close_all_positions_manual,
     close_position_manual,
     open_futures_manual,
-    purge_local_orphan_positions,
 )
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
@@ -329,28 +328,6 @@ def create_app(
             return close_all_positions_manual(_db, _rest, _monitor_ref, market=market)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    @app.post("/api/positions/purge-local")
-    async def purge_local_positions(request: Request):
-        """清理本地纸面残留开仓（无交易所订单号）。"""
-        assert _db
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        market = (body or {}).get("market")
-        market_s = str(market).lower() if market else None
-        if market_s is not None and market_s not in ("spot", "usdt_m"):
-            raise HTTPException(status_code=400, detail="market must be spot or usdt_m")
-        force = bool((body or {}).get("force"))
-        try:
-            return purge_local_orphan_positions(
-                _db, _monitor_ref, market=market_s, force=force
-            )
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/futures/open")
     async def futures_open(request: Request):
