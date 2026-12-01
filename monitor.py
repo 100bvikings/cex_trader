@@ -637,6 +637,7 @@ class LiveMonitor:
             alert_type=intent.alert_type,
             reason=intent.reason,
             signal_time=now,
+            score=float(intent.score or 0),
         )
 
     async def _maybe_open_futures_technical(
@@ -726,6 +727,7 @@ class LiveMonitor:
                 alert_type=intent.alert_type,
                 reason=intent.reason,
                 signal_time=now,
+                score=float(intent.score or 0),
             )
 
     async def _emit_sell_alert(self, hit: PatrolHit) -> None:

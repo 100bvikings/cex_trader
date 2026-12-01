@@ -342,12 +342,15 @@ def intents_from_technical(
 
     def _pack(side: Side, hits: list[ConfluenceHit], score: float) -> FuturesOpenIntent:
         reasons = [f"{h.kind}:{h.detail}" for h in hits]
+        # 将共振分映射到约 50–90 的开仓分，便于满仓替换比较
+        mapped = min(95.0, 50.0 + float(score) * 8.0)
         return FuturesOpenIntent(
             symbol=symbol,
             side=side,
             reason=f"技术共振{score:.1f} ({'; '.join(reasons)})",
             alert_type="FUT_TECH_LONG" if side == "LONG" else "FUT_TECH_SHORT",
             price=px,
+            score=mapped,
         )
 
     long_ok = _side_ready(ev, "LONG", tech)

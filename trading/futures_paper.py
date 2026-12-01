@@ -20,6 +20,7 @@ from trading.futures_fees import (
 )
 from trading.models import TradeRecord
 from trading.order_no import make_order_no
+from trading.position_slots import load_replace_policy, try_free_slot_for_better_signal
 from trading.wallets import DualWalletLedger
 
 logger = logging.getLogger(__name__)
@@ -53,9 +54,10 @@ class PaperFuturesExecutor:
         self.default_leverage = default_leverage(config)
         self.margin_type = str(fut.get("margin_type", "ISOLATED")).upper()
         self.mmr = maintenance_margin_rate(config)
-        self.max_open = int(fut.get("max_open_positions", 20))
+        self.max_open = int(fut.get("max_open_positions", 5))
         self.fixed_margin_usdt = float(fut.get("fixed_margin_usdt", 50))
         self.funding_enabled = bool(fut.get("funding_enabled", True))
+        self._replace_policy = load_replace_policy(config)
 
     def restore_from_db(self, conn: Any) -> None:
         rows = self.db.get_open_positions(conn, self.run_id, market="usdt_m")
@@ -77,6 +79,60 @@ class PaperFuturesExecutor:
             if p["symbol"] == symbol and str(p.get("position_side") or "").upper() == side:
                 return p
         return None
+
+    def _free_futures_slot_if_needed(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        price: float,
+        score: float,
+        signal_time: datetime | None,
+    ) -> bool:
+        opens = self.get_open_positions()
+        if len(opens) < self.max_open:
+            return True
+        policy = getattr(self, "_replace_policy", None) or load_replace_policy(self.config)
+        marks = {str(p["symbol"]): float(p.get("entry_price") or 0) for p in opens}
+        marks[symbol] = float(price)
+        # 用当前开仓价作为统一标记估算（纸面无实时行情时）
+        for p in opens:
+            marks[str(p["symbol"])] = float(price if p["symbol"] == symbol else p.get("entry_price") or 0)
+        victim = try_free_slot_for_better_signal(
+            positions=opens,
+            max_open=self.max_open,
+            new_score=float(score or 0),
+            mark_prices=marks,
+            market="usdt_m",
+            policy=policy,
+            db=self.db,
+            conn=conn,
+        )
+        if not victim:
+            logger.info(
+                "Skip futures open %s: max open (%d/%d) and signal not better",
+                symbol,
+                len(opens),
+                self.max_open,
+            )
+            return False
+        closed = self.close_position(
+            conn,
+            int(victim["id"]),
+            price=float(marks.get(victim["symbol"]) or price),
+            pct=100.0,
+            signal_time=signal_time,
+            alert_type="FUT_REPLACE_SLOT",
+        )
+        if not closed:
+            return False
+        logger.info(
+            "Paper futures replace closed %s for better %s score=%.1f",
+            victim.get("symbol"),
+            symbol,
+            float(score or 0),
+        )
+        return True
 
     def open_position(
         self,
@@ -100,8 +156,9 @@ class PaperFuturesExecutor:
         if self._find_open(symbol, side):
             logger.info("Skip futures open %s %s: already open", symbol, side)
             return None
-        if self._open_count() >= self.max_open:
-            logger.info("Skip futures open %s: max open positions", symbol)
+        if not self._free_futures_slot_if_needed(
+            conn, symbol=symbol, price=price, score=score, signal_time=signal_time
+        ):
             return None
 
         lev = max(1, int(leverage or self.default_leverage))

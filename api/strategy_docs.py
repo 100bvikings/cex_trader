@@ -259,7 +259,21 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             _position_size_desc(trading, paper),
                             {
                                 "label": "最大持仓数",
-                                "value": str(PaperTradingExecutor._resolve_max_open(paper, trading)),
+                                "value": (
+                                    f"现货 {PaperTradingExecutor._resolve_max_open(paper, trading)} · "
+                                    f"合约 {int((trading.get('futures_paper') or {}).get('max_open_positions', 5))}"
+                                ),
+                            },
+                            {
+                                "label": "满仓替换",
+                                "value": (
+                                    (
+                                        f"启用：新信号分≥{(trading.get('replace_when_full') or {}).get('min_new_score', 58)} "
+                                        "且不低于被替仓入场分时，平掉盈利最低仓再开新仓"
+                                    )
+                                    if (trading.get("replace_when_full") or {}).get("enabled", True)
+                                    else "关闭：满仓后跳过新开仓"
+                                ),
                             },
                             {
                                 "label": "单币最大笔数",

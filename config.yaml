@@ -303,16 +303,21 @@ trading:
     initial_balance_usdt: 10000
     position_size_mode: "fixed_usdt"
     fixed_usdt: 500
-    max_open_positions: 10
+    max_open_positions: 5
     max_position_per_symbol: 1
     fee_rate: 0.001
+  # 满仓时：更好分数/形态可替换盈利最低的仓
+  replace_when_full:
+    enabled: true
+    min_new_score: 58
+    score_edge: 0
   futures_paper:
     enabled: true
     initial_balance_usdt: 0
     default_leverage: 5
     margin_type: "ISOLATED"
     fixed_margin_usdt: 200
-    max_open_positions: 20
+    max_open_positions: 5
     fee_rate: 0.0004
     maker_fee_rate: 0.0002
     taker_fee_rate: 0.0004
@@ -457,8 +462,8 @@ runtime:
     enabled: false
     shanghai_hour: 0
     shanghai_minute: 5
-    trigger_min_open: 10
-    target_max_open: 8
+    trigger_min_open: 5
+    target_max_open: 5
     protect_min_profit_pct: 5.0
     deep_loss_pct: -12.0
     zombie_hours: 24.0
@@ -534,7 +539,7 @@ aggressive_mode:
       A: 0.05
     max_position_pct_equity: 0.15
     max_position_per_symbol: 1
-    max_open_positions: 10
+    max_open_positions: 5
     stop_buy_after_loss:
       enabled: true
       cooldown_hours: 24

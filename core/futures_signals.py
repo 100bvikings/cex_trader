@@ -16,6 +16,7 @@ class FuturesOpenIntent:
     reason: str
     alert_type: str
     price: float | None = None
+    score: float = 0.0
 
 
 def _cfg(config: dict[str, Any]) -> dict[str, Any]:
@@ -165,4 +166,5 @@ def check_short_exhaustion(
         reason=f"泵后回撤{pullback:.1f}%≥{need:g}% (peak={peak:.6g})",
         alert_type="SHORT_EXHAUSTION",
         price=price,
+        score=float(prev.get("score") or trig.get("min_pump_score") or 55),
     )

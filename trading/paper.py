@@ -18,6 +18,7 @@ from trading.buy_guards import passes_buy_guards
 from trading.models import TradeRecord, TradeSignal
 from trading.fees import buy_fill, realized_pnl, sell_fill
 from trading.order_no import make_order_no
+from trading.position_slots import load_replace_policy, try_free_slot_for_better_signal
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ class PaperTradingExecutor:
         self._restored = False
 
     @staticmethod
-    def _resolve_max_open(paper: dict[str, Any], trading: dict[str, Any] | None = None, *, fallback: int = 10) -> int:
+    def _resolve_max_open(paper: dict[str, Any], trading: dict[str, Any] | None = None, *, fallback: int = 5) -> int:
         """paper 段优先，避免 aggressive_mode 覆盖 trading.max_open_positions 后忽略用户改 paper 段。"""
         trading = trading or {}
         return int(paper.get("max_open_positions", trading.get("max_open_positions", fallback)))
@@ -375,7 +376,8 @@ class PaperTradingExecutor:
                 if not passes_tf_buy_confirm(metrics, self.buy_triggers, "4h"):
                     return f"no 4h confirm (chg_4h={metrics.change_4h_pct:.1f}%)"
         open_count = len(self.get_open_positions())
-        if open_count >= self.max_open:
+        # 满仓替换由 on_buy_signal 处理；此处仍拦截以便无替换策略时跳过
+        if open_count >= self.max_open and not self._replace_when_full_enabled():
             return f"max open positions ({open_count}/{self.max_open})"
         sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == symbol)
         if sym_open >= self.max_per_symbol:
@@ -414,10 +416,65 @@ class PaperTradingExecutor:
     def _can_buy(self, signal: TradeSignal) -> bool:
         return self._buy_skip_reason(signal) is None
 
+    def _replace_when_full_enabled(self) -> bool:
+        return load_replace_policy({"trading": self.cfg}).enabled
+
+    def _free_spot_slot_if_needed(self, signal: TradeSignal, conn: Any) -> bool:
+        """满仓时若新信号更好，平掉盈利最低仓腾出槽位。成功/未满返回 True。"""
+        opens = self.get_open_positions()
+        if len(opens) < self.max_open:
+            return True
+        policy = load_replace_policy({"trading": self.cfg})
+        new_score = float(getattr(signal.score, "total", signal.score) or 0)
+        marks = {p["symbol"]: float(signal.price if p["symbol"] == signal.symbol else p["entry_price"]) for p in opens}
+        # 用信号价估算同币；其它仓用 entry 会低估浮盈，尽量用 peak 近似
+        for p in opens:
+            if p["symbol"] != signal.symbol:
+                marks[p["symbol"]] = float(p.get("peak_price") or p["entry_price"])
+        marks[signal.symbol] = float(signal.price)
+        victim = try_free_slot_for_better_signal(
+            positions=opens,
+            max_open=self.max_open,
+            new_score=new_score,
+            mark_prices=marks,
+            market="spot",
+            policy=policy,
+            db=self.db,
+            conn=conn,
+        )
+        if not victim:
+            logger.info(
+                "Skip paper buy %s: max open (%d/%d) and signal not better",
+                signal.symbol,
+                len(opens),
+                self.max_open,
+            )
+            return False
+        closed = self.manual_close(
+            conn,
+            int(victim["id"]),
+            price=float(marks.get(victim["symbol"]) or victim["entry_price"]),
+            pct=100.0,
+            signal_time=signal.signal_time,
+        )
+        if not closed:
+            logger.info("Skip paper buy %s: failed to close victim %s", signal.symbol, victim.get("symbol"))
+            return False
+        logger.info(
+            "Paper replace closed %s pnl=%+.1f%% for better %s score=%.1f",
+            victim.get("symbol"),
+            closed.pnl_pct or 0,
+            signal.symbol,
+            new_score,
+        )
+        return True
+
     def on_buy_signal(self, signal: TradeSignal, conn: Any) -> TradeRecord | None:
         reason = self._buy_skip_reason(signal)
         if reason:
             logger.info("Skip paper buy %s: %s", signal.symbol, reason)
+            return None
+        if not self._free_spot_slot_if_needed(signal, conn):
             return None
 
         cost = min(self._position_size(signal), self.get_balance())
