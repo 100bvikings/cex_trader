@@ -3,11 +3,14 @@
 # ssl_certificate paths. The critical part is `location /` (NOT `location = /`)
 # so /login, /_next/static/*, and API proxy routes all reach Next.js.
 #
-# Symptom of `location = /` only:
-#   - / returns HTML (or 307 → /login)
-#   - /login and /_next/static/* return nginx 404
+# Symptoms of a broken proxy:
+#   - `location = /` only, OR `location /` with both proxy_pass AND
+#     `try_files $uri $uri/ =404` (try_files wins → /login & /_next 404)
+#   - / may still reach Next; /login and /_next/static/* return nginx 404
 #   - Browser shows: Application error: a client-side exception has occurred
 #     while loading <domain>  (JS/CSS chunks never load)
+#
+# Never put try_files in the same location block as proxy_pass.
 
 upstream binance_pump_web {
     server 127.0.0.1:3000;

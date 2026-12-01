@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # Repair nginx reverse-proxy so ALL paths reach the Next.js dashboard (:3000).
 #
-# Broken production pattern (confirmed on realmanyu.com):
-#   location = / { proxy_pass http://127.0.0.1:3000; ... }   # only exact "/"
-#   location /  { try_files $uri $uri/ =404; }               # everything else → nginx 404
-# Result: /login and /_next/static/* 404; browsers show Next.js
+# Confirmed production bug (realmanyu.com / the-ai-bubble.com default site):
+#   location / {
+#       proxy_pass http://127.0.0.1:3000;
+#       proxy_set_header ...;
+#       try_files $uri $uri/ =404;   # ← steals /login & /_next → nginx 404
+#   }
+# `/` may still reach Next; other paths 404. Browsers then show:
 #   "Application error: a client-side exception has occurred while loading …"
+#
+# Also handles: location = / { proxy } + location / { try_files }.
 #
 # Usage:
 #   ./deploy/fix-nginx-proxy.sh
 #   ./deploy/fix-nginx-proxy.sh --check
 #
-# Env:
-#   NGINX_CONF_GLOBS  (default: sites-enabled/available + conf.d)
-#   WEB_UPSTREAM      (default: 127.0.0.1:3000)
-#   WEB_PUBLIC_HOST   (default: realmanyu.com)
-#   SKIP_NGINX_RELOAD (default: 0)
+# Env: WEB_UPSTREAM (127.0.0.1:3000), WEB_PUBLIC_HOST (realmanyu.com),
+#      NGINX_CONF_GLOBS, SKIP_NGINX_RELOAD
 
 set -euo pipefail
 
@@ -84,24 +86,28 @@ diagnose() {
 dump_conf_snippet() {
   local f="$1"
   log "---- begin $f ----"
-  need_sudo sed -n '1,220p' "$f" 2>/dev/null | sed 's/^/[fix-nginx] /' || true
+  need_sudo sed -n '1,240p' "$f" 2>/dev/null | sed 's/^/[fix-nginx] /' || true
   log "---- end $f ----"
 }
 
-# Rewrite a conf file with Python for reliable block edits.
-# Returns 0 if file changed, 1 if unchanged, 2 on error.
+# Returns 0 if rewritten, 1 if unchanged.
 rewrite_conf_py() {
   local f="$1"
-  local upstream="$WEB_UPSTREAM"
-  need_sudo python3 - "$f" "$upstream" <<'PY'
+  need_sudo python3 - "$f" "$WEB_UPSTREAM" <<'PY'
 import re, sys, pathlib
 
 path = pathlib.Path(sys.argv[1])
 upstream = sys.argv[2]
 text = path.read_text(encoding="utf-8", errors="replace")
-orig = text
 
-# Match "location = / { ... }" or "location / { ... }" blocks (brace-balanced).
+def line_is_commented(s: str, idx: int) -> bool:
+    """True if idx sits on a line whose first non-space char is #."""
+    line_start = s.rfind("\n", 0, idx) + 1
+    j = line_start
+    while j < len(s) and s[j] in " \t":
+        j += 1
+    return j < len(s) and s[j] == "#"
+
 loc_re = re.compile(
     r"(?P<indent>[ \t]*)location(?P<eq>\s*=)?\s*/\s*\{",
     re.MULTILINE,
@@ -110,8 +116,10 @@ loc_re = re.compile(
 def find_blocks(s: str):
     blocks = []
     for m in loc_re.finditer(s):
+        if line_is_commented(s, m.start()):
+            continue
         start = m.start()
-        i = m.end() - 1  # at '{'
+        i = m.end() - 1
         depth = 0
         j = i
         while j < len(s):
@@ -131,11 +139,53 @@ def find_blocks(s: str):
                 "exact": bool(m.group("eq")),
                 "indent": m.group("indent"),
                 "body": body,
-                "full": s[start:j],
-                "proxies": upstream in body and "proxy_pass" in body,
+                "proxies": "proxy_pass" in body and upstream in body,
+                "has_try_files": bool(re.search(r"(?m)^\s*try_files\b", body)),
             }
         )
     return blocks
+
+def proxy_headers(indent: str) -> str:
+    pad = indent + "    "
+    return (
+        f"{pad}proxy_pass http://{upstream};\n"
+        f"{pad}proxy_http_version 1.1;\n"
+        f"{pad}proxy_set_header Host $host;\n"
+        f"{pad}proxy_set_header X-Real-IP $remote_addr;\n"
+        f"{pad}proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        f"{pad}proxy_set_header X-Forwarded-Proto $scheme;\n"
+        f"{pad}proxy_set_header Upgrade $http_upgrade;\n"
+        f"{pad}proxy_set_header Connection \"upgrade\";\n"
+    )
+
+def clean_proxy_body(indent: str, body: str) -> str:
+    """Keep proxy_* lines; drop try_files; ensure proxy_pass present."""
+    kept = []
+    for line in body.splitlines(keepends=True):
+        if re.match(r"^\s*try_files\b", line):
+            continue
+        # drop orphan comments left by removed try_files? keep other comments
+        kept.append(line)
+    body2 = "".join(kept)
+    if "proxy_pass" not in body2:
+        body2 = "\n" + proxy_headers(indent) + body2
+    # Ensure body starts/ends with newlines for readability
+    if not body2.startswith("\n"):
+        body2 = "\n" + body2
+    if not body2.endswith("\n"):
+        body2 = body2 + "\n"
+    return body2
+
+blocks = find_blocks(text)
+changed = False
+
+# 1) location / that already proxies but still has try_files → strip try_files
+for b in sorted([x for x in blocks if (not x["exact"]) and x["proxies"] and x["has_try_files"]],
+                key=lambda x: x["start"], reverse=True):
+    new_body = clean_proxy_body(b["indent"], b["body"])
+    repl = f"{b['indent']}location / {{{new_body}{b['indent']}}}"
+    text = text[: b["start"]] + repl + text[b["end"] :]
+    changed = True
 
 blocks = find_blocks(text)
 exact_proxy = [b for b in blocks if b["exact"] and b["proxies"]]
@@ -143,85 +193,34 @@ prefix = [b for b in blocks if not b["exact"]]
 prefix_proxy = [b for b in prefix if b["proxies"]]
 prefix_static = [b for b in prefix if not b["proxies"]]
 
-changed = False
-
-def proxy_block(indent: str, body_from: str | None = None) -> str:
-    if body_from and "proxy_pass" in body_from:
-        # Keep existing proxy_* lines; just ensure it's location /
-        return f"{indent}location / {{{body_from}}}"
-    return (
-        f"{indent}location / {{\n"
-        f"{indent}    proxy_pass http://{upstream};\n"
-        f"{indent}    proxy_http_version 1.1;\n"
-        f"{indent}    proxy_set_header Host $host;\n"
-        f"{indent}    proxy_set_header X-Real-IP $remote_addr;\n"
-        f"{indent}    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-        f"{indent}    proxy_set_header X-Forwarded-Proto $scheme;\n"
-        f"{indent}    proxy_set_header Upgrade $http_upgrade;\n"
-        f"{indent}    proxy_set_header Connection \"upgrade\";\n"
-        f"{indent}}}"
-    )
-
-# Case A: exact = / proxies, and there is a non-proxy location /
-# → turn exact into location /, remove static location / blocks
+# 2) location = / { proxy } + location / { static try_files }
 if exact_proxy and prefix_static:
-    # rebuild from the end so indices stay valid
     for b in sorted(prefix_static, key=lambda x: x["start"], reverse=True):
         text = text[: b["start"]] + text[b["end"] :]
         changed = True
-    # refresh after deletions
     blocks = find_blocks(text)
-    exact_proxy = [b for b in blocks if b["exact"] and b["proxies"]]
-    for b in sorted(exact_proxy, key=lambda x: x["start"], reverse=True):
-        repl = proxy_block(b["indent"], b["body"])
+    for b in sorted([x for x in blocks if x["exact"] and x["proxies"]],
+                    key=lambda x: x["start"], reverse=True):
+        new_body = clean_proxy_body(b["indent"], b["body"])
+        repl = f"{b['indent']}location / {{{new_body}{b['indent']}}}"
         text = text[: b["start"]] + repl + text[b["end"] :]
         changed = True
 
-# Case B: only exact = / proxies, no location / at all
+# 3) only location = / proxy, no prefix /
 elif exact_proxy and not prefix:
     for b in sorted(exact_proxy, key=lambda x: x["start"], reverse=True):
-        repl = proxy_block(b["indent"], b["body"])
+        new_body = clean_proxy_body(b["indent"], b["body"])
+        repl = f"{b['indent']}location / {{{new_body}{b['indent']}}}"
         text = text[: b["start"]] + repl + text[b["end"] :]
         changed = True
 
-# Case C: prefix location / exists but does NOT proxy, while somewhere
-# there is proxy to upstream (maybe wrong location). Force prefix to proxy.
-elif prefix_static and any(upstream in b["full"] for b in blocks):
-    # Prefer converting the first static location / into a proxy block,
-    # borrowing headers from any exact proxy if present.
-    donor = exact_proxy[0]["body"] if exact_proxy else (prefix_proxy[0]["body"] if prefix_proxy else None)
+# 4) static location / only, but file mentions upstream elsewhere → convert first static
+elif prefix_static and upstream in text and not prefix_proxy:
     b = prefix_static[0]
-    repl = proxy_block(b["indent"], donor)
+    new_body = "\n" + proxy_headers(b["indent"])
+    repl = f"{b['indent']}location / {{{new_body}{b['indent']}}}"
     text = text[: b["start"]] + repl + text[b["end"] :]
     changed = True
-    # drop leftover exact = / proxy to avoid duplicate location /
-    blocks = find_blocks(text)
-    for b in sorted([x for x in blocks if x["exact"]], key=lambda x: x["start"], reverse=True):
-        text = text[: b["start"]] + text[b["end"] :]
-        changed = True
-
-# Case D: no location / proxy at all, but file mentions upstream somehow
-elif upstream in text and not prefix_proxy and not exact_proxy:
-    # Insert a location / proxy before the last closing brace of first server {}
-    m = re.search(r"server\s*\{", text)
-    if m:
-        # find matching close of that server
-        i = m.end() - 1
-        depth = 0
-        j = i
-        while j < len(text):
-            if text[j] == "{":
-                depth += 1
-            elif text[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        insert = "\n    " + proxy_block("    ").lstrip() + "\n"
-        # fix indent
-        insert = "\n" + proxy_block("    ") + "\n"
-        text = text[:j] + insert + text[j:]
-        changed = True
 
 if not changed:
     sys.exit(1)
@@ -232,12 +231,30 @@ sys.exit(0)
 PY
 }
 
+nginx_test() {
+  need_sudo nginx -t
+}
+
+restore_bak() {
+  local real="$1"
+  local bak
+  bak="$(need_sudo ls -1t "${real}.bak."* 2>/dev/null | head -1 || true)"
+  if [[ -n "$bak" ]]; then
+    warn "restoring $real from $bak"
+    need_sudo cp -a "$bak" "$real"
+    return 0
+  fi
+  return 1
+}
+
 reload_nginx() {
   if [[ "$SKIP_NGINX_RELOAD" == "1" ]]; then
     return 0
   fi
   log "testing nginx config"
-  need_sudo nginx -t
+  if ! nginx_test; then
+    return 1
+  fi
   log "reloading nginx"
   if need_sudo systemctl reload nginx 2>/dev/null; then
     return 0
@@ -259,6 +276,20 @@ main() {
     exit 1
   fi
 
+  # If a previous run left an invalid conf, restore before diagnosing/editing.
+  if command -v nginx >/dev/null 2>&1; then
+    if ! nginx_test 2>/dev/null; then
+      warn "nginx -t currently failing — attempting restore from latest .bak"
+      # shellcheck disable=SC2086
+      for f in $NGINX_CONF_GLOBS; do
+        [[ -e "$f" ]] || continue
+        real="$(need_sudo readlink -f "$f" 2>/dev/null || echo "$f")"
+        restore_bak "$real" || true
+      done
+      nginx_test || warn "nginx -t still failing after restore"
+    fi
+  fi
+
   log "diagnose before"
   diagnose || true
 
@@ -276,8 +307,12 @@ main() {
     [[ -f "$real" ]] || continue
     [[ -n "${seen[$real]:-}" ]] && continue
     seen[$real]=1
-    # Prefer real files (skip dangling) and configs that mention the upstream
-    if need_sudo grep -qE "proxy_pass[[:space:]].*${WEB_UPSTREAM}|${WEB_UPSTREAM}" "$real" 2>/dev/null; then
+
+    if need_sudo grep -qE "proxy_pass[[:space:]].*${WEB_UPSTREAM}|try_files" "$real" 2>/dev/null; then
+      # Only touch files that look related to our dashboard proxy or try_files catch-all
+      if ! need_sudo grep -qE "proxy_pass[[:space:]].*${WEB_UPSTREAM}|listen[[:space:]]+443" "$real" 2>/dev/null; then
+        continue
+      fi
       found=1
       log "candidate: $f → $real"
       dump_conf_snippet "$real"
@@ -285,9 +320,14 @@ main() {
       log "backing up $real → $bak"
       need_sudo cp -a "$real" "$bak"
       if rewrite_conf_py "$real"; then
-        fixed=$((fixed + 1))
-        log "updated $real"
-        dump_conf_snippet "$real"
+        if nginx_test; then
+          fixed=$((fixed + 1))
+          log "updated $real"
+          dump_conf_snippet "$real"
+        else
+          warn "rewrite made nginx -t fail — restoring $bak"
+          need_sudo cp -a "$bak" "$real"
+        fi
       else
         log "no rewrite applied to $real"
         need_sudo rm -f "$bak" 2>/dev/null || true
@@ -296,21 +336,15 @@ main() {
   done
 
   if [[ "$found" -eq 0 ]]; then
-    warn "no nginx conf referencing ${WEB_UPSTREAM} under default paths"
+    warn "no matching nginx conf under default paths"
     warn "install/adapt deploy/nginx/dashboard.conf.example manually"
-    # Still dump enabled sites for operators
-    # shellcheck disable=SC2086
-    for f in /etc/nginx/sites-enabled/*; do
-      [[ -f "$f" ]] || continue
-      dump_conf_snippet "$f"
-    done
     exit 0
   fi
 
   if [[ "$fixed" -gt 0 ]]; then
     reload_nginx || exit 1
   else
-    log "nothing rewritten by heuristics"
+    log "nothing rewritten (or rewrites rolled back)"
   fi
 
   log "diagnose after"
@@ -319,7 +353,7 @@ main() {
     exit 0
   fi
 
-  warn "still unhealthy — see dumped configs above / deploy/nginx/dashboard.conf.example"
+  warn "still unhealthy — see dumped configs / deploy/nginx/dashboard.conf.example"
   exit 1
 }
 
