@@ -294,6 +294,7 @@ class LiveSpotExecutor:
             },
         )
         bal = self.get_balance()
+        self._mirror_wallet_snapshot(conn, balance=bal, trade_id=trade_id, event="buy")
         return TradeRecord(
             id=trade_id,
             symbol=signal.symbol,
@@ -395,6 +396,8 @@ class LiveSpotExecutor:
                 "client_order_id": client_oid,
             },
         )
+        bal = self.get_balance()
+        self._mirror_wallet_snapshot(conn, balance=bal, trade_id=trade_id, event="sell")
         return TradeRecord(
             id=trade_id,
             symbol=pos["symbol"],
@@ -402,7 +405,7 @@ class LiveSpotExecutor:
             price=avg,
             quantity=qty,
             cost_usdt=proceeds,
-            balance_after=self.get_balance(),
+            balance_after=bal,
             position_id=position_id,
             pnl_usdt=pnl_usdt,
             pnl_pct=pnl_pct,
@@ -511,3 +514,25 @@ class LiveSpotExecutor:
 
     def sync_spot_balance(self, balance: float | None = None) -> None:
         return
+
+    def _mirror_wallet_snapshot(
+        self,
+        conn: Any,
+        *,
+        balance: float,
+        trade_id: int | None = None,
+        event: str = "mark",
+    ) -> None:
+        """把交易所现货可用 USDT 写入本地快照，供只读 API / 曲线使用。"""
+        try:
+            self.db.insert_account_snapshot(
+                conn,
+                timestamp=datetime.now(timezone.utc),
+                balance_usdt=float(balance),
+                event=event,
+                trade_id=trade_id,
+                run_id=self.run_id,
+                wallet="spot",
+            )
+        except Exception as exc:
+            logger.warning("Mirror spot wallet snapshot failed: %s", exc)

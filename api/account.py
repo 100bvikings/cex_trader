@@ -82,10 +82,17 @@ def transfer_wallets(
     return result
 
 
-def list_wallets(monitor_ref: Any) -> dict[str, Any]:
+def list_wallets(monitor_ref: Any, config: dict[str, Any] | None = None) -> dict[str, Any]:
     if monitor_ref is not None and hasattr(monitor_ref, "exchange_wallets"):
         snap = monitor_ref.exchange_wallets()
         return {"ok": True, "wallets": snap, "cash_usdt": snap.get("spot", 0.0)}
+    cfg = config or getattr(monitor_ref, "config", None) or {}
+    if is_binance_demo(cfg) or trading_mode(cfg) == "live":
+        from trading.exchange_balances import fetch_exchange_wallets
+
+        snap = fetch_exchange_wallets(cfg)
+        if snap:
+            return {"ok": True, "wallets": snap, "cash_usdt": snap.get("spot", 0.0)}
     wallets = _wallets(monitor_ref)
     snap = wallets.snapshot()
     return {"ok": True, "wallets": snap, "cash_usdt": snap["spot"]}

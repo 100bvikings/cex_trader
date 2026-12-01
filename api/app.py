@@ -213,7 +213,7 @@ def create_app(
         )
 
         def _load() -> dict[str, Any]:
-            spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref)
+            spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref, _config)
             with _db.session() as conn:
                 return build_portfolio(
                     conn,
@@ -412,18 +412,25 @@ def create_app(
     @app.get("/api/account/wallets")
     async def account_wallets():
         try:
-            return list_wallets(_monitor_ref)
+            return list_wallets(_monitor_ref, _config)
         except RuntimeError:
-            # 只读 API 进程：从 DB 读余额
+            # 只读 API 进程：优先交易所余额，否则本地快照
             assert _db
             initial = float(
                 _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
             )
 
             def _load() -> dict[str, Any]:
+                spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref, _config)
                 with _db.session() as conn:
                     port = build_portfolio(
-                        conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
+                        conn,
+                        rest=_rest,
+                        run_id="live",
+                        initial_balance=initial,
+                        config=_config,
+                        spot_cash_override=spot_ov,
+                        futures_cash_override=fut_ov,
                     )
                 return {
                     "ok": True,

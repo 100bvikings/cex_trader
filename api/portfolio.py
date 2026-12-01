@@ -17,31 +17,46 @@ from trading.futures_fees import unrealized_pnl_futures
 from trading.mode_util import is_binance_demo, is_exchange_execution, trading_mode
 
 
-def exchange_cash_overrides(monitor_ref: Any | None) -> tuple[float | None, float | None]:
-    """Demo/实盘时从 monitor 取交易所余额；否则 (None, None) 走本地快照。"""
-    if monitor_ref is None:
-        return None, None
-    cfg = getattr(monitor_ref, "config", None) or {}
+def exchange_cash_overrides(
+    monitor_ref: Any | None,
+    config: dict[str, Any] | None = None,
+) -> tuple[float | None, float | None]:
+    """Demo/实盘时取交易所可用余额；否则 (None, None) 走本地快照。
+
+    独立 api 进程没有 monitor_ref，会直连币安 Demo/实盘签名接口，
+    避免「现货现金」一直停在启动时写入的本地种子余额。
+    """
+    cfg = config or getattr(monitor_ref, "config", None) or {}
     if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
         return None, None
-    if hasattr(monitor_ref, "exchange_wallets"):
+    if monitor_ref is not None and hasattr(monitor_ref, "exchange_wallets"):
         snap = monitor_ref.exchange_wallets()
         return float(snap.get("spot", 0)), float(snap.get("usdt_m", 0))
-    spot = None
-    fut = None
-    paper = getattr(monitor_ref, "paper", None)
-    if paper is not None and hasattr(paper, "get_balance"):
-        try:
-            spot = float(paper.get_balance())
-        except Exception:
-            spot = None
-    fut_ex = getattr(monitor_ref, "futures_paper", None)
-    if fut_ex is not None and hasattr(fut_ex, "get_wallet_balance"):
-        try:
-            fut = float(fut_ex.get_wallet_balance())
-        except Exception:
-            fut = None
-    return spot, fut
+    if monitor_ref is not None:
+        spot = None
+        fut = None
+        paper = getattr(monitor_ref, "paper", None)
+        if paper is not None and hasattr(paper, "get_balance"):
+            try:
+                spot = float(paper.get_balance())
+            except Exception:
+                spot = None
+        fut_ex = getattr(monitor_ref, "futures_paper", None) or getattr(
+            monitor_ref, "live_futures", None
+        )
+        if fut_ex is not None and hasattr(fut_ex, "get_wallet_balance"):
+            try:
+                fut = float(fut_ex.get_wallet_balance())
+            except Exception:
+                fut = None
+        if spot is not None or fut is not None:
+            return spot, fut
+    from trading.exchange_balances import fetch_exchange_wallets
+
+    snap = fetch_exchange_wallets(cfg)
+    if not snap:
+        return None, None
+    return float(snap.get("spot", 0)), float(snap.get("usdt_m", 0))
 
 
 def paper_initial_balance(config: dict[str, Any] | None) -> float:
@@ -54,7 +69,8 @@ def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
     """现货可用 + 合约钱包权益（优先 totalWalletBalance）。"""
     if monitor_ref is None:
         return None
-    spot_ov, fut_ov = exchange_cash_overrides(monitor_ref)
+    cfg = getattr(monitor_ref, "config", None) if monitor_ref is not None else None
+    spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, cfg)
     if spot_ov is None and fut_ov is None:
         return None
     spot = float(spot_ov or 0.0)
