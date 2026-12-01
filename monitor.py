@@ -1115,38 +1115,91 @@ class LiveMonitor:
         logger.info("Wiped legacy trading data for exchange mode: %s", counts)
 
     def _seed_exchange_balance_snapshots(self, conn) -> None:
-        """把交易所余额写入 account_snapshots，供资金曲线起点。"""
+        """首次成功读取模拟盘资金后写入快照 + 月初/总盈亏基准。
+
+        - 余额为 0 / 读失败不写（避免把月初基准污染成 0）
+        - 已有有效 exchange_baseline_equity 则跳过
+        - 无现货快照时才补 exchange_sync
+        """
         if not (is_binance_demo(self.config) or trading_mode(self.config) == "live"):
             return
         from datetime import datetime, timezone
 
-        now = datetime.now(timezone.utc)
+        existing = self.db.get_runtime_state(conn, "exchange_baseline_equity")
+        existing_eq = 0.0
+        if isinstance(existing, dict):
+            try:
+                existing_eq = float(existing.get("equity") or 0)
+            except (TypeError, ValueError):
+                existing_eq = 0.0
+
         try:
             spot = float(self.live_spot.get_balance())
-            self.db.insert_account_snapshot(
-                conn,
-                timestamp=now,
-                balance_usdt=spot,
-                event="exchange_sync",
-                run_id="live",
-                delta_usdt=0.0,
-                wallet="spot",
-            )
         except Exception as exc:
-            logger.warning("Seed spot balance snapshot failed: %s", exc)
+            logger.warning("Read spot Demo balance failed: %s", exc)
+            spot = 0.0
         try:
-            fut = float(self.live_futures.get_wallet_balance())
-            self.db.insert_account_snapshot(
-                conn,
-                timestamp=now,
-                balance_usdt=fut,
-                event="exchange_sync",
-                run_id="live",
-                delta_usdt=0.0,
-                wallet="usdt_m",
+            fut_equity = float(self.live_futures.get_wallet_equity())
+        except Exception:
+            try:
+                fut_equity = float(self.live_futures.get_wallet_balance())
+            except Exception as exc:
+                logger.warning("Read futures Demo balance failed: %s", exc)
+                fut_equity = 0.0
+
+        total = spot + fut_equity
+        if total <= 0:
+            logger.warning(
+                "Skip exchange baseline seed: spot=%.2f futures=%.2f (wait for Demo funds)",
+                spot,
+                fut_equity,
             )
-        except Exception as exc:
-            logger.warning("Seed futures balance snapshot failed: %s", exc)
+            return
+
+        if existing_eq <= 0:
+            self.db.set_runtime_state(
+                conn,
+                "exchange_baseline_equity",
+                {
+                    "equity": round(total, 2),
+                    "spot": round(spot, 2),
+                    "usdt_m": round(fut_equity, 2),
+                    "mode": trading_mode(self.config),
+                },
+            )
+            logger.info(
+                "Exchange equity baseline set to %.2f U (spot=%.2f futures=%.2f)",
+                total,
+                spot,
+                fut_equity,
+            )
+
+        has_spot_snap = conn.execute(
+            """SELECT 1 FROM account_snapshots
+               WHERE run_id='live' AND COALESCE(wallet,'spot')='spot' LIMIT 1"""
+        ).fetchone()
+        if has_spot_snap:
+            return
+
+        now = datetime.now(timezone.utc)
+        self.db.insert_account_snapshot(
+            conn,
+            timestamp=now,
+            balance_usdt=spot,
+            event="exchange_sync",
+            run_id="live",
+            delta_usdt=0.0,
+            wallet="spot",
+        )
+        self.db.insert_account_snapshot(
+            conn,
+            timestamp=now,
+            balance_usdt=fut_equity,
+            event="exchange_sync",
+            run_id="live",
+            delta_usdt=0.0,
+            wallet="usdt_m",
+        )
 
     async def run(self) -> None:
         Path("logs").mkdir(exist_ok=True)

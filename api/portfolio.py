@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
@@ -13,7 +14,7 @@ from core.timezone_util import (
 )
 from trading.fees import spot_fee_rate, unrealized_pnl
 from trading.futures_fees import unrealized_pnl_futures
-from trading.mode_util import is_binance_demo, trading_mode
+from trading.mode_util import is_binance_demo, is_exchange_execution, trading_mode
 
 
 def exchange_cash_overrides(monitor_ref: Any | None) -> tuple[float | None, float | None]:
@@ -41,6 +42,91 @@ def exchange_cash_overrides(monitor_ref: Any | None) -> tuple[float | None, floa
         except Exception:
             fut = None
     return spot, fut
+
+
+def paper_initial_balance(config: dict[str, Any] | None) -> float:
+    return float(
+        (config or {}).get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
+    )
+
+
+def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
+    """现货可用 + 合约钱包权益（优先 totalWalletBalance）。"""
+    if monitor_ref is None:
+        return None
+    spot_ov, fut_ov = exchange_cash_overrides(monitor_ref)
+    if spot_ov is None and fut_ov is None:
+        return None
+    spot = float(spot_ov or 0.0)
+    fut = float(fut_ov or 0.0)
+    # 合约侧尽量用权益（含未实现），否则用可用余额
+    fut_ex = getattr(monitor_ref, "live_futures", None) or getattr(
+        monitor_ref, "futures_paper", None
+    )
+    if fut_ex is not None and hasattr(fut_ex, "get_wallet_equity"):
+        try:
+            equity = float(fut_ex.get_wallet_equity())
+            if equity > 0:
+                fut = equity
+        except Exception:
+            pass
+    total = spot + fut
+    return total if total > 0 else None
+
+
+def resolve_equity_baseline(
+    conn: sqlite3.Connection,
+    *,
+    config: dict[str, Any] | None = None,
+    monitor_ref: Any | None = None,
+    run_id: str = "live",
+) -> float:
+    """月初/总盈亏基准：交易所模式读模拟盘资金，否则用 paper.initial。"""
+    paper_initial = paper_initial_balance(config)
+    if not is_exchange_execution(config):
+        return paper_initial
+
+    # 1) 启动时写入的交易所基准
+    row = conn.execute(
+        "SELECT value_json FROM runtime_state WHERE key=?",
+        ("exchange_baseline_equity",),
+    ).fetchone()
+    if row:
+        try:
+            payload = json.loads(row["value_json"])
+            val = float(payload.get("equity") or 0)
+            if val > 0:
+                return val
+        except Exception:
+            pass
+
+    # 2) 首次 exchange_sync 快照（现货+合约）
+    spot_row = conn.execute(
+        """SELECT balance_usdt FROM account_snapshots
+           WHERE run_id=? AND COALESCE(wallet,'spot')='spot' AND event='exchange_sync'
+           ORDER BY id ASC LIMIT 1""",
+        (run_id,),
+    ).fetchone()
+    fut_row = conn.execute(
+        """SELECT balance_usdt FROM account_snapshots
+           WHERE run_id=? AND wallet='usdt_m' AND event='exchange_sync'
+           ORDER BY id ASC LIMIT 1""",
+        (run_id,),
+    ).fetchone()
+    synced = 0.0
+    if spot_row:
+        synced += float(spot_row["balance_usdt"] or 0)
+    if fut_row:
+        synced += float(fut_row["balance_usdt"] or 0)
+    if synced > 0:
+        return synced
+
+    # 3) 实时读模拟盘
+    live = exchange_equity_from_monitor(monitor_ref)
+    if live is not None and live > 0:
+        return live
+
+    return paper_initial
 
 
 def _snapshot_prices(
@@ -342,8 +428,10 @@ def month_start_equity(
     curve: list[dict[str, Any]],
     month_start: str,
     initial_balance: float,
+    *,
+    exchange_baseline: float | None = None,
 ) -> float:
-    """月初基准资产：上月末最后一点，或本月首个快照，或初始资金。"""
+    """月初基准资产：上月末最后一点，或交易所基准，或本月首个有效快照，或初始资金。"""
     last_before: float | None = None
     first_in_month: float | None = None
     for pt in curve:
@@ -351,10 +439,13 @@ def month_start_equity(
         bal = float(pt["balance"])
         if ts < month_start:
             last_before = bal
-        elif first_in_month is None:
+        elif first_in_month is None and bal > 0:
             first_in_month = bal
-    if last_before is not None:
+    if last_before is not None and last_before > 0:
         return last_before
+    # 切到 Demo 当月：优先用模拟盘资金基准，避免落到本地 paper.initial(如 1500)
+    if exchange_baseline is not None and exchange_baseline > 0:
+        return float(exchange_baseline)
     if first_in_month is not None:
         return first_in_month
     return initial_balance
@@ -368,8 +459,14 @@ def build_month_stats(
     initial_balance: float = 100_000.0,
     rest: BinanceRestClient | None = None,
     config: dict[str, Any] | None = None,
+    monitor_ref: Any | None = None,
 ) -> dict[str, Any]:
     start = month_start_iso()
+    baseline = resolve_equity_baseline(
+        conn, config=config, monitor_ref=monitor_ref, run_id=run_id
+    )
+    if baseline > 0:
+        initial_balance = baseline
 
     row = conn.execute(
         """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
@@ -389,7 +486,12 @@ def build_month_stats(
         initial_balance=initial_balance,
         config=config,
     )
-    start_equity = month_start_equity(curve, start, initial_balance)
+    start_equity = month_start_equity(
+        curve,
+        start,
+        initial_balance,
+        exchange_baseline=baseline if is_exchange_execution(config) else None,
+    )
     sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
              FROM account_snapshots
              WHERE run_id=? AND event IN ('deposit', 'withdraw')
