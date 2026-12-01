@@ -331,6 +331,112 @@ def detect_ma_pullback_hold(
     }
 
 
+def detect_ma25_hold_at_ma99(
+    candles: list[Candle],
+    *,
+    fast_period: int = 25,
+    slow_period: int = 99,
+    kind: str = "sma",
+    approach_tol_pct: float = 1.5,
+    break_tol_pct: float = 0.25,
+    approach_lookback: int = 8,
+) -> dict[str, Any] | None:
+    """上升趋势中：MA25 回踩 MA99 附近且未有效跌破 → 做多结构。
+
+    条件：快线在慢线上方（或仅轻微刺穿后收回）；近期间距收窄（回踩）；
+    当前间距落在 approach_tol 内；收盘判定未有效跌破慢线。
+    """
+    need = max(fast_period, slow_period) + approach_lookback + 2
+    if len(candles) < need:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    fast = ma_line(closes, fast_period, kind=kind)
+    slow = ma_line(closes, slow_period, kind=kind)
+    if np.isnan(fast[-1]) or np.isnan(slow[-1]):
+        return None
+    f_now, s_now = float(fast[-1]), float(slow[-1])
+    if s_now <= 0:
+        return None
+    # 未有效跌破：快线仍在慢线上方（允许 break_tol 内轻微刺穿）
+    if f_now < s_now * (1 - break_tol_pct / 100):
+        return None
+    gap_now = (f_now - s_now) / s_now * 100
+    if gap_now > approach_tol_pct:
+        return None
+    # 回踩：lookback 前快线明显高于慢线，间距收窄
+    idx = -(approach_lookback + 1)
+    if np.isnan(fast[idx]) or np.isnan(slow[idx]) or float(slow[idx]) <= 0:
+        return None
+    gap_prev = (float(fast[idx]) - float(slow[idx])) / float(slow[idx]) * 100
+    if gap_prev < gap_now - 0.05:
+        # 间距在扩大而非回踩
+        return None
+    if gap_prev < 0.15 and gap_now < 0.15:
+        # 一直粘合，不算回踩
+        return None
+    return {
+        "fast_ma": f_now,
+        "slow_ma": s_now,
+        "gap_pct": gap_now,
+        "gap_prev_pct": gap_prev,
+        "fast_period": fast_period,
+        "slow_period": slow_period,
+        "kind": kind,
+    }
+
+
+def detect_ma25_reject_at_ma99(
+    candles: list[Candle],
+    *,
+    fast_period: int = 25,
+    slow_period: int = 99,
+    kind: str = "sma",
+    approach_tol_pct: float = 1.5,
+    break_tol_pct: float = 0.25,
+    approach_lookback: int = 8,
+) -> dict[str, Any] | None:
+    """下跌趋势中：MA25 向上接近 MA99 附近但未有效突破 → 做空结构。
+
+    条件：快线在慢线下方（或仅轻微刺穿后压回）；近期间距收窄（上抽）；
+    当前间距落在 approach_tol 内；收盘判定未有效突破慢线。
+    """
+    need = max(fast_period, slow_period) + approach_lookback + 2
+    if len(candles) < need:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    fast = ma_line(closes, fast_period, kind=kind)
+    slow = ma_line(closes, slow_period, kind=kind)
+    if np.isnan(fast[-1]) or np.isnan(slow[-1]):
+        return None
+    f_now, s_now = float(fast[-1]), float(slow[-1])
+    if s_now <= 0:
+        return None
+    # 未有效突破：快线仍在慢线下方（允许 break_tol 内轻微刺穿）
+    if f_now > s_now * (1 + break_tol_pct / 100):
+        return None
+    gap_now = (s_now - f_now) / s_now * 100
+    if gap_now > approach_tol_pct:
+        return None
+    idx = -(approach_lookback + 1)
+    if np.isnan(fast[idx]) or np.isnan(slow[idx]) or float(slow[idx]) <= 0:
+        return None
+    gap_prev = (float(slow[idx]) - float(fast[idx])) / float(slow[idx]) * 100
+    if gap_prev < gap_now - 0.05:
+        # 间距在扩大（快线继续远离慢线下方），非上抽接近
+        return None
+    if gap_prev < 0.15 and gap_now < 0.15:
+        return None
+    return {
+        "fast_ma": f_now,
+        "slow_ma": s_now,
+        "gap_pct": gap_now,
+        "gap_prev_pct": gap_prev,
+        "fast_period": fast_period,
+        "slow_period": slow_period,
+        "kind": kind,
+    }
+
+
 def detect_ma_breakdown(
     candles: list[Candle],
     *,
