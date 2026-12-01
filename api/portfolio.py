@@ -441,13 +441,24 @@ def build_balance_curve(
     if limit and len(snapshots) > limit:
         snapshots = snapshots[-limit:]
 
-    trades = conn.execute(
-        """SELECT side, price, quantity, position_id, signal_time, market
-           FROM trade_records
-           WHERE mode IN ('paper', 'binance_demo', 'live') AND run_id=? AND market='spot'
-           ORDER BY signal_time ASC, id ASC""",
-        (run_id,),
-    ).fetchall()
+    if is_exchange_execution(config):
+        trades = conn.execute(
+            """SELECT side, price, quantity, position_id, signal_time, market
+               FROM trade_records
+               WHERE mode IN ('binance_demo', 'live') AND run_id=? AND market='spot'
+                 AND exchange_order_id IS NOT NULL
+                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
+               ORDER BY signal_time ASC, id ASC""",
+            (run_id,),
+        ).fetchall()
+    else:
+        trades = conn.execute(
+            """SELECT side, price, quantity, position_id, signal_time, market
+               FROM trade_records
+               WHERE mode='paper' AND run_id=? AND market='spot'
+               ORDER BY signal_time ASC, id ASC""",
+            (run_id,),
+        ).fetchall()
 
     curve: list[dict[str, Any]] = []
     for snap in snapshots:
@@ -532,13 +543,27 @@ def build_month_stats(
     if baseline > 0:
         initial_balance = baseline
 
-    row = conn.execute(
-        """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
-                  SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-           FROM trade_records
-           WHERE mode IN ('paper', 'binance_demo', 'live') AND side='sell' AND signal_time >= ?""",
-        (start,),
-    ).fetchone()
+    if is_exchange_execution(config):
+        row = conn.execute(
+            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
+                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
+               FROM trade_records
+               WHERE mode IN ('binance_demo', 'live', 'live_futures')
+                 AND side IN ('sell', 'close_long', 'close_short')
+                 AND pnl_usdt IS NOT NULL
+                 AND exchange_order_id IS NOT NULL
+                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
+                 AND signal_time >= ?""",
+            (start,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
+                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
+               FROM trade_records
+               WHERE mode='paper' AND side='sell' AND signal_time >= ?""",
+            (start,),
+        ).fetchone()
     closed = int(row["n"] or 0)
     wins = int(row["wins"] or 0)
 

@@ -36,22 +36,36 @@ def _alert_no_for_trade(conn: sqlite3.Connection, order_no: str | None, symbol: 
         return None
 
 
+# 交易所成交模式；报表默认只认这些（不再把旧 paper 本地单算进来）
+EXCHANGE_TRADE_MODES = ("binance_demo", "live", "live_futures")
+CLOSE_SIDES = ("sell", "close_long", "close_short")
+OPEN_SIDES = ("buy", "open_long", "open_short")
+
+
 def fetch_sell_trades_for_day(
     conn: sqlite3.Connection,
     report_date: str,
     *,
     run_id: str = "live",
-    mode: str = "paper",
+    modes: tuple[str, ...] | list[str] | None = None,
+    require_exchange_order: bool = True,
 ) -> list[sqlite3.Row]:
+    """按日拉取平仓成交。默认只统计币安 Demo/实盘且带 exchange_order_id 的单。"""
     date_expr = sqlite_shanghai_date("signal_time")
-    return conn.execute(
-        f"""SELECT * FROM trade_records
-            WHERE mode=? AND side='sell' AND pnl_usdt IS NOT NULL
+    use_modes = tuple(modes) if modes else EXCHANGE_TRADE_MODES
+    placeholders = ",".join("?" for _ in use_modes)
+    side_ph = ",".join("?" for _ in CLOSE_SIDES)
+    sql = f"""SELECT * FROM trade_records
+            WHERE mode IN ({placeholders})
+              AND side IN ({side_ph})
+              AND pnl_usdt IS NOT NULL
               AND {date_expr}=?
-              AND (run_id=? OR run_id IS NULL)
-            ORDER BY signal_time ASC, id ASC""",
-        (mode, report_date, run_id),
-    ).fetchall()
+              AND (run_id=? OR run_id IS NULL)"""
+    params: list[Any] = [*use_modes, *CLOSE_SIDES, report_date, run_id]
+    if require_exchange_order:
+        sql += " AND exchange_order_id IS NOT NULL AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"
+    sql += " ORDER BY signal_time ASC, id ASC"
+    return conn.execute(sql, params).fetchall()
 
 
 def build_round_trip_item(
@@ -61,9 +75,12 @@ def build_round_trip_item(
     pos_id = sell["position_id"]
     if pos_id is None:
         return None
+    open_ph = ",".join("?" for _ in OPEN_SIDES)
     buy = conn.execute(
-        "SELECT * FROM trade_records WHERE position_id=? AND side='buy' ORDER BY id ASC LIMIT 1",
-        (pos_id,),
+        f"""SELECT * FROM trade_records
+            WHERE position_id=? AND side IN ({open_ph})
+            ORDER BY id ASC LIMIT 1""",
+        (pos_id, *OPEN_SIDES),
     ).fetchone()
     if not buy:
         return None

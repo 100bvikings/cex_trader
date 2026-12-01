@@ -799,11 +799,26 @@ class LiveMonitor:
             interval,
             "+".join(patrol_list),
         )
+        ticks = 0
         while not stop.is_set():
             try:
+                # 约每 5 分钟把本地 open 仓对齐到交易所
+                if ticks % max(1, int(300 / max(interval, 1))) == 0:
+                    from trading.reconcile_positions import (
+                        reconcile_local_positions_from_exchange,
+                    )
+
+                    await asyncio.to_thread(
+                        reconcile_local_positions_from_exchange,
+                        self.db,
+                        self.config,
+                        rest=self.rest,
+                        monitor_ref=self,
+                    )
                 await self._run_position_patrol()
             except Exception as exc:
                 logger.warning("Position patrol loop error: %s", exc)
+            ticks += 1
             interval = float(self.config.get("runtime", {}).get("position_patrol_seconds", 60))
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -1199,6 +1214,17 @@ class LiveMonitor:
             self.paper.init_run(conn)
             self.futures_paper.restore_from_db(conn)
             self._seed_exchange_balance_snapshots(conn)
+        try:
+            from trading.reconcile_positions import reconcile_local_positions_from_exchange
+
+            reconcile_local_positions_from_exchange(
+                self.db,
+                self.config,
+                rest=self.rest,
+                monitor_ref=self,
+            )
+        except Exception as exc:
+            logger.warning("Initial exchange position reconcile failed: %s", exc)
 
         ws = BinanceWSClient(
             self.on_ticker,

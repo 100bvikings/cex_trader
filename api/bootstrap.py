@@ -47,11 +47,16 @@ def build_dashboard_summary(
                WHERE {date_expr} = ?""",
             (today,),
         ).fetchone()["n"]
+        # 胜率只统计交易所真实成交（有 exchange_order_id），不含旧本地 paper
         cur = conn.execute(
             """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
                       SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
                FROM trade_records
-               WHERE mode IN ('paper', 'binance_demo', 'live') AND side='sell'"""
+               WHERE mode IN ('binance_demo', 'live', 'live_futures')
+                 AND side IN ('sell', 'close_long', 'close_short')
+                 AND pnl_usdt IS NOT NULL
+                 AND exchange_order_id IS NOT NULL
+                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"""
         )
         row = cur.fetchone()
         sells = row["n"] or 0
