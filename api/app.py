@@ -28,11 +28,14 @@ from api.portfolio import (
     exchange_cash_overrides,
     resolve_mark_prices,
 )
+from api.exchange_positions import list_exchange_open_positions
 from api.positions import (
     close_all_positions_manual,
+    close_exchange_position_manual,
     close_position_manual,
     open_futures_manual,
 )
+from trading.mode_util import is_exchange_execution
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
@@ -244,47 +247,91 @@ def create_app(
     @app.get("/api/positions/open")
     async def open_positions(market: str | None = Query(None)):
         assert _db
-        with _db.session() as conn:
-            market_filter = market if market in ("spot", "usdt_m") else None
-            rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
-            positions = [dict(r) for r in rows]
-            fee_rate = spot_fee_rate(_config)
-            by_market: dict[str, list[dict[str, Any]]] = {"spot": [], "usdt_m": []}
-            for p in positions:
-                mkt = str(p.get("market") or "spot")
-                by_market.setdefault(mkt, []).append(p)
+        market_filter = market if market in ("spot", "usdt_m") else None
 
-            for mkt, group in by_market.items():
-                if not group:
-                    continue
-                symbols = sorted({p["symbol"] for p in group})
-                fallbacks = {p["symbol"]: float(p["entry_price"]) for p in group}
-                mark_prices = resolve_mark_prices(
-                    conn, symbols, _rest, fallbacks, market=mkt if mkt in ("spot", "usdt_m") else "spot"
-                )
-                for p in group:
-                    price = mark_prices.get(p["symbol"], float(p["entry_price"]))
-                    qty = float(p["quantity"])
-                    if mkt == "usdt_m":
-                        side = str(p.get("position_side") or "LONG").upper()
-                        if side not in ("LONG", "SHORT"):
-                            side = "LONG"
-                        pnl_usdt, pnl_pct = unrealized_pnl_futures(
-                            side=side,  # type: ignore[arg-type]
-                            entry_price=float(p["entry_price"]),
-                            mark_price=price,
-                            quantity=qty,
-                        )
-                        value = abs(qty * price)
-                    else:
-                        entry = float(p["entry_cost_usdt"])
-                        pnl_usdt, pnl_pct = unrealized_pnl(entry, qty, price, fee_rate)
-                        value = qty * price
-                    p["mark_price"] = price
-                    p["value_usdt"] = round(value, 2)
-                    p["pnl_usdt"] = round(pnl_usdt, 2)
-                    p["pnl_pct"] = round(pnl_pct, 2)
-        return positions
+        def _load() -> list[dict[str, Any]]:
+            with _db.session() as conn:
+                if is_exchange_execution(_config):
+                    return list_exchange_open_positions(
+                        conn,
+                        rest=_rest,
+                        config=_config,
+                        market=market_filter,
+                        run_id="live",
+                    )
+                rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
+                positions = [dict(r) for r in rows]
+                fee_rate = spot_fee_rate(_config)
+                by_market: dict[str, list[dict[str, Any]]] = {"spot": [], "usdt_m": []}
+                for p in positions:
+                    mkt = str(p.get("market") or "spot")
+                    by_market.setdefault(mkt, []).append(p)
+
+                for mkt, group in by_market.items():
+                    if not group:
+                        continue
+                    symbols = sorted({p["symbol"] for p in group})
+                    fallbacks = {p["symbol"]: float(p["entry_price"]) for p in group}
+                    mark_prices = resolve_mark_prices(
+                        conn,
+                        symbols,
+                        _rest,
+                        fallbacks,
+                        market=mkt if mkt in ("spot", "usdt_m") else "spot",
+                    )
+                    for p in group:
+                        price = mark_prices.get(p["symbol"], float(p["entry_price"]))
+                        qty = float(p["quantity"])
+                        if mkt == "usdt_m":
+                            side = str(p.get("position_side") or "LONG").upper()
+                            if side not in ("LONG", "SHORT"):
+                                side = "LONG"
+                            pnl_usdt, pnl_pct = unrealized_pnl_futures(
+                                side=side,  # type: ignore[arg-type]
+                                entry_price=float(p["entry_price"]),
+                                mark_price=price,
+                                quantity=qty,
+                            )
+                            value = abs(qty * price)
+                        else:
+                            entry = float(p["entry_cost_usdt"])
+                            pnl_usdt, pnl_pct = unrealized_pnl(entry, qty, price, fee_rate)
+                            value = qty * price
+                        p["mark_price"] = price
+                        p["value_usdt"] = round(value, 2)
+                        p["pnl_usdt"] = round(pnl_usdt, 2)
+                        p["pnl_pct"] = round(pnl_pct, 2)
+                return positions
+
+        return await asyncio.to_thread(_load)
+
+    @app.post("/api/positions/close-exchange")
+    async def close_exchange_position(request: Request):
+        """按交易所 symbol 平仓（总览/持仓以交易所为准时使用）。"""
+        assert _db and _rest
+        body = await request.json()
+        market = str(body.get("market", "spot")).lower()
+        symbol = str(body.get("symbol", "")).upper().strip()
+        position_side = body.get("position_side")
+        pct = float(body.get("pct", 100))
+        if market not in ("spot", "usdt_m") or not symbol:
+            raise HTTPException(status_code=400, detail="market and symbol required")
+        if pct <= 0 or pct > 100:
+            raise HTTPException(status_code=400, detail="pct must be 1–100")
+        try:
+            return close_exchange_position_manual(
+                _db,
+                _rest,
+                _monitor_ref,
+                market=market,
+                symbol=symbol,
+                position_side=str(position_side) if position_side else None,
+                pct=pct,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/positions/{position_id}/close")
     async def close_position(position_id: int, request: Request):
@@ -299,6 +346,28 @@ def create_app(
             raise HTTPException(status_code=400, detail="pct must be 1–100")
         if price_mode == "limit" and (price is None or float(price) <= 0):
             raise HTTPException(status_code=400, detail="price required for limit mode")
+        # 交易所合成负 id：改走 symbol 平仓
+        if int(position_id) < 0:
+            symbol = str(body.get("symbol") or "").upper().strip()
+            market = str(body.get("market") or "spot").lower()
+            if not symbol:
+                raise HTTPException(
+                    status_code=400, detail="symbol required for exchange-only position"
+                )
+            try:
+                return close_exchange_position_manual(
+                    _db,
+                    _rest,
+                    _monitor_ref,
+                    market=market,
+                    symbol=symbol,
+                    position_side=body.get("position_side"),
+                    pct=pct,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             return close_position_manual(
                 _db,

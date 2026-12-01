@@ -463,6 +463,85 @@ class LiveSpotExecutor:
         floored = math.floor(qty / step + 1e-12) * step
         return float(f"{floored:.{precision}f}")
 
+    def sell_exchange_asset(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        pct: float = 100.0,
+        signal_time: datetime | None = None,
+    ) -> TradeRecord | None:
+        """按交易所 free 余额市价卖出单个现货币（可无本地仓）。"""
+        if not self.enabled:
+            return None
+        symbol = str(symbol).upper()
+        asset = symbol[:-4] if symbol.endswith("USDT") else symbol
+        pct_clamped = max(1.0, min(100.0, float(pct)))
+        try:
+            data = self.client.request("GET", "/api/v3/account", signed=True)
+        except Exception as exc:
+            logger.warning("sell_exchange_asset account fetch failed: %s", exc)
+            return None
+        free = 0.0
+        for bal in data.get("balances", []) or []:
+            if str(bal.get("asset") or "").upper() == asset:
+                free = float(bal.get("free") or 0)
+                break
+        qty_raw = free * (pct_clamped / 100.0)
+        if qty_raw <= 0:
+            return None
+        try:
+            step, min_qty, min_notional = self._lot_filters(symbol)
+            qty = self._floor_to_step(qty_raw, step)
+            if qty < min_qty or qty <= 0:
+                return None
+            order = self._market_sell_qty(symbol, qty)
+        except Exception as exc:
+            logger.warning("sell_exchange_asset SELL %s failed: %s", symbol, exc)
+            return None
+        avg, sold_qty, fee = self._parse_fills(order)
+        if sold_qty <= 0:
+            return None
+        proceeds = float(order.get("cummulativeQuoteQty") or (avg * sold_qty))
+        now = signal_time or datetime.now(timezone.utc)
+        order_no = make_order_no("sell", symbol, now)
+        trade_id = self.db.insert_trade(
+            conn,
+            {
+                "mode": self.mode,
+                "symbol": symbol,
+                "market": "spot",
+                "side": "sell",
+                "price": avg,
+                "quantity": sold_qty,
+                "cost_usdt": proceeds,
+                "fee_usdt": fee,
+                "alert_type": "EXCHANGE_CLOSE",
+                "alert_level": "A",
+                "score": 0.0,
+                "score_breakdown": {"exchange_only": True, "close_pct": pct_clamped},
+                "signal_time": now.isoformat(),
+                "position_id": None,
+                "run_id": self.run_id,
+                "order_no": order_no,
+                "exchange_order_id": order.get("orderId"),
+                "client_order_id": order.get("clientOrderId"),
+            },
+        )
+        bal = self.get_balance()
+        self._mirror_wallet_snapshot(conn, balance=bal, trade_id=trade_id, event="sell")
+        return TradeRecord(
+            id=trade_id,
+            symbol=symbol,
+            side="sell",
+            price=avg,
+            quantity=sold_qty,
+            cost_usdt=proceeds,
+            balance_after=bal,
+            order_no=order_no,
+            fee_usdt=fee,
+        )
+
     def liquidate_exchange_free_assets(
         self,
         conn: Any,
