@@ -508,8 +508,8 @@ docker compose run --rm monitor analysis summary --mode paper
 
 | 现象 | 可能原因 | 处理 |
 |------|----------|------|
-| **Application error: a client-side exception…**（域名 HTTPS） | nginx 只反代了 `location = /`，`/login` 与 `/_next/static/*` 404 | 在 VPS 执行 `./deploy/fix-nginx-proxy.sh`；或对照 `deploy/nginx/dashboard.conf.example` 把 `location = /` 改成 `location /` 后 `nginx -t && systemctl reload nginx` |
-| `/` 能开、登录页 nginx 404 | 同上 | 同上；可用 `curl -I http://127.0.0.1:3000/login`（应 200）对比 `curl -Ik https://域名/login` |
+| **Application error: a client-side exception…**（域名 HTTPS） | nginx `location /` 里 `proxy_pass` 与 `try_files … =404` 并存（或只有 `location = /`），`/login` 与 `/_next/static/*` 404 | 在 VPS 执行 `./deploy/fix-nginx-proxy.sh`；删掉与 `proxy_pass` 同块的 `try_files`，保证前缀 `location /` 反代后 `nginx -t && systemctl reload nginx` |
+| `/` 能开、登录页 nginx 404 | 同上（常见是 `try_files` 抢在 `proxy_pass` 前返回 404） | 同上；可用 `curl -I http://127.0.0.1:3000/login`（应 200）对比 `curl -Ik https://域名/login` |
 | Dashboard 空白 / 401 | 未登录或 cookie 过期 | 重新登录 `:3000` |
 | API 写操作失败 | monitor internal 未就绪 | `logs monitor`，确认 `:8081` |
 | WS 无推送 | 安全组未放行 8000，或 event forward 失败 | 查 SG、`event_forward_url`、两端 `internal_api_secret` |
