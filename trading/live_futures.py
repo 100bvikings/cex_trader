@@ -511,6 +511,117 @@ class LiveFuturesExecutor:
             fee_usdt=fee,
         )
 
+    def close_exchange_position(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        side: str,
+        price: float,
+        pct: float = 100.0,
+        signal_time: datetime | None = None,
+        alert_type: str = "EXCHANGE_CLOSE",
+    ) -> TradeRecord | None:
+        """按交易所仓位市价平仓（可无本地镜像）。"""
+        if not self.enabled or self.db is None:
+            return None
+        symbol = str(symbol).upper()
+        side_u = str(side or "LONG").upper()
+        if side_u not in ("LONG", "SHORT"):
+            side_u = "LONG"
+        pct_clamped = max(1.0, min(100.0, float(pct)))
+        try:
+            rows = self.client.request(
+                "GET", "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
+            )
+        except Exception as exc:
+            logger.warning("positionRisk for close %s failed: %s", symbol, exc)
+            return None
+        qty = 0.0
+        entry = float(price or 0)
+        for row in rows if isinstance(rows, list) else []:
+            amt = float(row.get("positionAmt") or 0)
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            if pos_side == "BOTH":
+                if side_u == "LONG" and amt > 0:
+                    qty = abs(amt)
+                    entry = float(row.get("entryPrice") or entry)
+                    break
+                if side_u == "SHORT" and amt < 0:
+                    qty = abs(amt)
+                    entry = float(row.get("entryPrice") or entry)
+                    break
+            elif pos_side == side_u and abs(amt) > 0:
+                qty = abs(amt)
+                entry = float(row.get("entryPrice") or entry)
+                break
+        sell_qty = qty * (pct_clamped / 100.0)
+        if sell_qty <= 0:
+            return None
+        try:
+            if side_u == "LONG":
+                order = self.place_market_order(
+                    symbol=symbol, side="SELL", position_side="LONG", quantity=sell_qty
+                )
+            else:
+                order = self.place_market_order(
+                    symbol=symbol, side="BUY", position_side="SHORT", quantity=sell_qty
+                )
+        except Exception as exc:
+            logger.warning("Live futures exchange CLOSE failed %s: %s", symbol, exc)
+            return None
+        avg, filled, fee = self._parse_order(order)
+        if filled <= 0:
+            return None
+        if side_u == "LONG":
+            gross = (avg - entry) * filled
+        else:
+            gross = (entry - avg) * filled
+        pnl_usdt = gross - fee
+        margin = (filled * entry) / max(1, int(self.default_leverage))
+        pnl_pct = (pnl_usdt / margin * 100) if margin else 0.0
+        now = signal_time or datetime.now(timezone.utc)
+        trade_side = "close_long" if side_u == "LONG" else "close_short"
+        order_no = make_order_no(trade_side, symbol, now)
+        trade_id = self.db.insert_trade(
+            conn,
+            {
+                "mode": self.mode,
+                "symbol": symbol,
+                "market": self.market,
+                "side": trade_side,
+                "price": avg,
+                "quantity": filled,
+                "cost_usdt": margin,
+                "fee_usdt": fee,
+                "alert_type": alert_type,
+                "alert_level": "A",
+                "score": 0.0,
+                "score_breakdown": {"exchange_only": True, "close_pct": pct_clamped},
+                "signal_time": now.isoformat(),
+                "position_id": None,
+                "pnl_usdt": pnl_usdt,
+                "pnl_pct": pnl_pct,
+                "run_id": self.run_id,
+                "order_no": order_no,
+                "exchange_order_id": order.get("orderId"),
+                "client_order_id": order.get("clientOrderId"),
+            },
+        )
+        return TradeRecord(
+            id=trade_id,
+            symbol=symbol,
+            side=trade_side,
+            price=avg,
+            quantity=filled,
+            cost_usdt=margin,
+            balance_after=self.get_wallet_balance(),
+            pnl_usdt=pnl_usdt,
+            pnl_pct=pnl_pct,
+            order_no=order_no,
+            fee_usdt=fee,
+        )
+
     def close_all(
         self,
         conn: Any,
@@ -520,12 +631,49 @@ class LiveFuturesExecutor:
     ) -> list[TradeRecord]:
         records: list[TradeRecord] = []
         now = signal_time or datetime.now(timezone.utc)
+        closed_keys: set[str] = set()
         for pos in list(self.get_open_positions()):
             sym = pos["symbol"]
             px = prices.get(sym) or float(pos["entry_price"])
             rec = self.close_position(
                 conn,
                 int(pos["id"]),
+                price=float(px),
+                pct=100.0,
+                signal_time=now,
+                alert_type="CLOSE_ALL",
+            )
+            if rec:
+                records.append(rec)
+                side = str(pos.get("position_side") or "LONG").upper()
+                closed_keys.add(f"{sym}:{side}")
+
+        # 补平交易所仍有、本地已无镜像的合约仓
+        try:
+            rows = self.client.request("GET", "/fapi/v2/positionRisk", signed=True)
+        except Exception as exc:
+            logger.warning("close_all positionRisk failed: %s", exc)
+            rows = []
+        for row in rows if isinstance(rows, list) else []:
+            amt = float(row.get("positionAmt") or 0)
+            if abs(amt) <= 0:
+                continue
+            symbol = str(row.get("symbol") or "").upper()
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            if pos_side == "BOTH":
+                side = "LONG" if amt > 0 else "SHORT"
+            else:
+                side = pos_side
+            key = f"{symbol}:{side}"
+            if key in closed_keys:
+                continue
+            px = prices.get(symbol) or float(row.get("markPrice") or row.get("entryPrice") or 0)
+            if px <= 0:
+                continue
+            rec = self.close_exchange_position(
+                conn,
+                symbol=symbol,
+                side=side,
                 price=float(px),
                 pct=100.0,
                 signal_time=now,

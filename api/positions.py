@@ -49,6 +49,10 @@ def close_position_manual(
     price: float | None = None,
     pct: float = 100.0,
 ) -> dict[str, Any]:
+    # 合成负 id：按交易所仓平仓（无本地镜像）
+    if int(position_id) < 0:
+        raise ValueError("exchange-only position: use close-exchange with symbol")
+
     with db.session() as conn:
         row = db.get_position_by_id(conn, position_id)
         if not row or row["status"] != "open":
@@ -89,6 +93,127 @@ def close_position_manual(
     }
 
 
+def close_exchange_position_manual(
+    db: Any,
+    rest: BinanceRestClient,
+    monitor_ref: Any,
+    *,
+    market: str,
+    symbol: str,
+    position_side: str | None = None,
+    pct: float = 100.0,
+) -> dict[str, Any]:
+    """按交易所符号平仓（无本地 id / 合成负 id 时用）。"""
+    market = (market or "spot").lower()
+    symbol = str(symbol or "").upper().strip()
+    if market not in ("spot", "usdt_m") or not symbol:
+        raise ValueError("market and symbol required")
+    pct_clamped = max(1.0, min(100.0, float(pct)))
+    now = datetime.now(timezone.utc)
+
+    with db.session() as conn:
+        if market == "spot":
+            paper = _paper_executor(monitor_ref)
+            row = conn.execute(
+                """SELECT id FROM positions
+                   WHERE status='open' AND run_id='live' AND symbol=?
+                     AND (market IS NULL OR market='' OR market='spot')
+                   ORDER BY id LIMIT 1""",
+                (symbol,),
+            ).fetchone()
+            marks = resolve_mark_prices(conn, [symbol], rest, {}, market="spot")
+            sell_price = float(marks.get(symbol) or 0) or 1.0
+            if row:
+                rec = paper.manual_close(
+                    conn, int(row["id"]), price=sell_price, pct=pct_clamped, signal_time=now
+                )
+                if not rec:
+                    raise ValueError("Close failed")
+                return {
+                    "ok": True,
+                    "position_id": int(row["id"]),
+                    "market": market,
+                    "symbol": symbol,
+                    "pct": pct_clamped,
+                    "trade": _trade_payload(rec),
+                }
+            if not hasattr(paper, "sell_exchange_asset"):
+                raise ValueError("Spot executor cannot sell exchange asset")
+            rec = paper.sell_exchange_asset(
+                conn, symbol=symbol, pct=pct_clamped, signal_time=now
+            )
+            if not rec:
+                raise ValueError("Close failed")
+            return {
+                "ok": True,
+                "position_id": None,
+                "market": market,
+                "symbol": symbol,
+                "pct": pct_clamped,
+                "trade": _trade_payload(rec),
+            }
+
+        fut = _futures_executor(monitor_ref)
+        side = (position_side or "LONG").upper()
+        if side not in ("LONG", "SHORT"):
+            side = "LONG"
+        row = conn.execute(
+            """SELECT id, position_side FROM positions
+               WHERE status='open' AND run_id='live' AND market='usdt_m' AND symbol=?
+               ORDER BY id""",
+            (symbol,),
+        ).fetchall()
+        matched = None
+        for r in row:
+            ps = str(r["position_side"] or "LONG").upper()
+            if ps == side:
+                matched = r
+                break
+        marks = resolve_mark_prices(conn, [symbol], rest, {}, market="usdt_m")
+        sell_price = float(marks.get(symbol) or 0)
+        if sell_price <= 0 and rest:
+            try:
+                sell_price = float(rest.get_futures_mark_price(symbol))
+            except Exception:
+                sell_price = 0.0
+        if sell_price <= 0:
+            raise ValueError("no price")
+        if matched:
+            rec = fut.close_position(
+                conn, int(matched["id"]), price=sell_price, pct=pct_clamped, signal_time=now
+            )
+            if not rec:
+                raise ValueError("Close failed")
+            return {
+                "ok": True,
+                "position_id": int(matched["id"]),
+                "market": market,
+                "symbol": symbol,
+                "pct": pct_clamped,
+                "trade": _trade_payload(rec),
+            }
+        if not hasattr(fut, "close_exchange_position"):
+            raise ValueError("Futures executor cannot close exchange-only position")
+        rec = fut.close_exchange_position(
+            conn,
+            symbol=symbol,
+            side=side,
+            price=sell_price,
+            pct=pct_clamped,
+            signal_time=now,
+        )
+        if not rec:
+            raise ValueError("Close failed")
+        return {
+            "ok": True,
+            "position_id": None,
+            "market": market,
+            "symbol": symbol,
+            "pct": pct_clamped,
+            "trade": _trade_payload(rec),
+        }
+
+
 def close_all_positions_manual(
     db: Any,
     rest: BinanceRestClient,
@@ -110,15 +235,13 @@ def close_all_positions_manual(
         failed: list[dict[str, Any]] = []
 
         if market == "usdt_m":
-            if not positions:
-                return {"ok": True, "market": market, "closed": [], "failed": []}
             symbols = sorted({p["symbol"] for p in positions})
             fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
             prices = resolve_mark_prices(conn, symbols, rest, fallbacks, market="usdt_m")
             fut = _futures_executor(monitor_ref)
             records = fut.close_all(conn, prices, signal_time=now)
             closed = [_trade_payload(rec) for rec in records]
-            closed_ids = {r.position_id for r in records}
+            closed_ids = {r.position_id for r in records if r.position_id is not None}
             for pos in positions:
                 if int(pos["id"]) in closed_ids:
                     continue

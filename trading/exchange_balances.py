@@ -139,3 +139,45 @@ def fetch_exchange_wallets(config: dict[str, Any] | None) -> dict[str, float] | 
         "spot": round(float(spot or 0.0), 2),
         "usdt_m": round(float(fut or 0.0), 2),
     }
+
+
+def fetch_futures_position_risk(config: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """USDT-M 持仓（positionAmt != 0）。失败返回 None。"""
+    client = None
+    try:
+        client = _futures_client(config)
+        data = client.request("GET", "/fapi/v2/positionRisk", signed=True)
+        rows = data if isinstance(data, list) else []
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            amt = float(row.get("positionAmt") or 0)
+            if abs(amt) <= 0:
+                continue
+            out.append(dict(row))
+        return out
+    except Exception as exc:
+        logger.warning("Direct futures positionRisk fetch failed: %s", exc)
+        return None
+    finally:
+        if client is not None:
+            client.close()
+
+
+def fetch_futures_account_equity(config: dict[str, Any]) -> float | None:
+    client = None
+    try:
+        client = _futures_client(config)
+        data = client.request("GET", "/fapi/v2/account", signed=True)
+        if not isinstance(data, dict):
+            return None
+        # totalMarginBalance ≈ 钱包 + 未实现；优先用它做合约权益
+        for key in ("totalMarginBalance", "totalWalletBalance"):
+            if data.get(key) is not None:
+                return float(data.get(key) or 0)
+        return 0.0
+    except Exception as exc:
+        logger.warning("Direct futures account equity fetch failed: %s", exc)
+        return None
+    finally:
+        if client is not None:
+            client.close()

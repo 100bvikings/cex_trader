@@ -26,6 +26,8 @@ type Position = {
   margin_usdt?: number | null;
   liquidation_price?: number | null;
   funding_paid_usdt?: number | null;
+  exchange_sourced?: boolean;
+  local_mirrored?: boolean;
 };
 
 type CloseResult = {
@@ -94,11 +96,21 @@ function CloseModal({
       const body: Record<string, unknown> = {
         price_mode: priceMode,
         pct: effectivePct,
+        symbol: position.symbol,
+        market: position.market || "spot",
       };
+      if (position.position_side) {
+        body.position_side = position.position_side;
+      }
       if (priceMode === "limit") {
         body.price = Number(limitPrice);
       }
-      const res = await apiFetch<CloseResult>(`/api/positions/${position.id}/close`, {
+      const useExchangeClose =
+        position.id < 0 || (Boolean(position.exchange_sourced) && !position.local_mirrored);
+      const path = useExchangeClose
+        ? "/api/positions/close-exchange"
+        : `/api/positions/${position.id}/close`;
+      const res = await apiFetch<CloseResult>(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -472,10 +484,6 @@ export default function PositionsPage() {
     (wallets.spot + (portfolio?.positions_value_usdt ?? 0));
   const futuresEquity = portfolio?.futures_equity_usdt ?? wallets.usdt_m;
   const spotHoldingsValue = portfolio?.positions_value_usdt ?? 0;
-  const exchangeSpotHoldings = (portfolio?.holdings ?? []).filter(
-    (h) => h.symbol !== "USDT" && h.symbol !== "USDT-M" && (h.market || "spot") === "spot"
-  );
-  // 本地仓为空时，仍可用交易所余额市值触发一键平仓
   const canCloseSpot = spotCount > 0 || spotHoldingsValue >= 1;
 
   const closeAll = async () => {
@@ -581,26 +589,9 @@ export default function PositionsPage() {
       <BalanceChart data={curve} />
 
       {!visible.length ? (
-        exchangeSpotHoldings.length > 0 ? (
-          <div className="card space-y-3 p-4">
-            <p className="text-sm text-bn-muted">
-              本地无开仓记录，但币安现货账户仍有以下资产（折合约 {fmtUsd(spotHoldingsValue)} U）。可用上方「现货一键平仓」向交易所市价卖出。
-            </p>
-            <div className="space-y-2">
-              {exchangeSpotHoldings.map((h) => (
-                <div
-                  key={h.symbol}
-                  className="flex items-center justify-between border-b border-bn-border/60 py-2 font-mono text-sm last:border-0"
-                >
-                  <span>{displaySymbol(h.symbol)}</span>
-                  <span>{fmtUsd(h.value_usdt)} U</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="card py-16 text-center text-bn-muted">当前无持仓</div>
-        )
+        <div className="card py-16 text-center text-bn-muted">
+          当前无持仓（与币安账户一致）
+        </div>
       ) : (
         <PositionsCarousel positions={visible} onCloseClick={setClosingPosition} />
       )}
