@@ -27,8 +27,8 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center px-4">
-      <div className="card w-full max-w-md p-8">
+    <div className="flex min-h-screen min-h-[100dvh] items-center justify-center px-4 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <div className="card w-full max-w-md p-6 sm:p-8">
         <div className="mb-8 text-center">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-bn-yellow/10">
             <span className="h-3 w-3 rounded-full bg-bn-yellow shadow-[0_0_12px_#f0b90b]" />

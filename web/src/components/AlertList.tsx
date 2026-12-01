@@ -19,8 +19,8 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+    <div className="touch-scroll-x">
+      <table className="table-mobile w-full text-sm md:min-w-0">
         <thead>
           <tr className="border-b border-bn-border text-left text-xs text-bn-muted">
             <th className="px-4 py-3 font-medium">时间</th>

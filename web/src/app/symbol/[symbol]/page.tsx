@@ -165,13 +165,15 @@ export default function SymbolPage() {
     (detail?.snapshot?.change_24h_pct != null ? Number(detail.snapshot.change_24h_pct) : null);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <h1 className="font-mono text-2xl font-bold text-bn-yellow">{displaySymbol(symbol)}</h1>
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:gap-x-4">
+            <h1 className="font-mono text-xl font-bold text-bn-yellow sm:text-2xl">
+              {displaySymbol(symbol)}
+            </h1>
             {snapshotPrice != null && (
-              <span className="font-mono text-2xl font-semibold text-bn-text">
+              <span className="font-mono text-xl font-semibold text-bn-text sm:text-2xl">
                 ${fmtPrice(snapshotPrice)}
               </span>
             )}
@@ -185,12 +187,12 @@ export default function SymbolPage() {
               </span>
             )}
           </div>
-          <p className="mt-1 text-sm text-bn-muted">
-            EMA / RSI / MACD / 成交量 / 形态 / 告警·买卖标记 · 动量固定 5m
-            {ticker ? " · 价格每 5s 刷新" : ""}
+          <p className="mt-1 text-xs text-bn-muted sm:text-sm">
+            EMA / RSI / MACD · 动量 5m
+            {ticker ? " · 5s 刷新" : ""}
           </p>
         </div>
-        <div className="flex flex-col items-end gap-2">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
           <div className="flex gap-2">
             {(
               [
@@ -202,7 +204,7 @@ export default function SymbolPage() {
                 key={id}
                 type="button"
                 onClick={() => setMarket(id)}
-                className={`rounded px-3 py-1 text-sm ${
+                className={`min-h-9 flex-1 rounded px-3 py-1.5 text-sm sm:flex-none ${
                   market === id ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
                 }`}
               >
@@ -210,13 +212,14 @@ export default function SymbolPage() {
               </button>
             ))}
           </div>
-          <div className="flex gap-2">
+          <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-0.5">
             {CHART_INTERVALS.map((iv) => (
               <button
                 key={iv}
+                type="button"
                 onMouseEnter={() => symbol && prefetchChart(symbol, iv, market)}
                 onClick={() => setInterval_(iv)}
-                className={`rounded px-3 py-1 text-sm ${
+                className={`min-h-9 shrink-0 rounded px-3 py-1.5 text-sm ${
                   interval === iv ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
                 }`}
               >

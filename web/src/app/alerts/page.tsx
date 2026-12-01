@@ -60,11 +60,11 @@ export default function AlertsPage() {
   }, [alerts]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">告警</h1>
-          <p className="mt-1 text-sm text-bn-muted">共 {total} 条 · WebSocket 实时推送</p>
+          <h1 className="text-xl font-semibold sm:text-2xl">告警</h1>
+          <p className="mt-1 text-sm text-bn-muted">共 {total} 条 · 实时推送</p>
         </div>
         <div className="flex gap-2">
           {["", "S", "A", "B"].map((l) => (
@@ -72,7 +72,7 @@ export default function AlertsPage() {
               key={l || "all"}
               type="button"
               onClick={() => setLevel(l)}
-              className={`rounded px-3 py-1 text-sm ${
+              className={`min-h-9 flex-1 rounded px-3 py-1.5 text-sm sm:flex-none ${
                 level === l ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
               }`}
             >

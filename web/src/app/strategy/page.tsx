@@ -34,24 +34,24 @@ export default function StrategyPage() {
   const activeDoc = docTabs.find((t) => t.id === tab);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">策略说明</h1>
+        <h1 className="text-xl font-semibold sm:text-2xl">策略说明</h1>
         <p className="mt-1 text-sm text-bn-muted">
-          查看当前策略逻辑，或在「策略配置」中直接修改参数（写入 config.yaml 并热加载）。
+          查看策略逻辑，或在「策略配置」中改参数并热加载。
           {docs?.aggressive_mode && (
             <span className="ml-2 text-bn-yellow">· 妖币激进模式已生效</span>
           )}
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2 border-b border-bn-border pb-1">
+      <div className="mobile-nav-scroll flex gap-2 overflow-x-auto border-b border-bn-border pb-1">
         {allTabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-t px-4 py-2 text-sm transition ${
+            className={`shrink-0 rounded-t px-3 py-2 text-sm transition sm:px-4 ${
               tab === t.id
                 ? "bg-bn-panel text-bn-yellow"
                 : "text-bn-muted hover:text-bn-text"
