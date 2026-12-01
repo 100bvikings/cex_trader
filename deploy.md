@@ -508,7 +508,7 @@ docker compose run --rm monitor analysis summary --mode paper
 
 | 现象 | 可能原因 | 处理 |
 |------|----------|------|
-| **Application error: a client-side exception…**（域名 HTTPS） | nginx `location /` 里 `proxy_pass` 与 `try_files … =404` 并存（或只有 `location = /`），`/login` 与 `/_next/static/*` 404 | 在 VPS 执行 `./deploy/fix-nginx-proxy.sh`；删掉与 `proxy_pass` 同块的 `try_files`，保证前缀 `location /` 反代后 `nginx -t && systemctl reload nginx` |
+| **Application error: a client-side exception…**（域名 HTTPS） | nginx `location /` 里 `proxy_pass` 与 `try_files … =404` 并存（或只有 `location = /`），`/login` 与 `/_next/static/*` 404 | 对照 `deploy/nginx/dashboard.conf.example`：用前缀 `location /` 反代 `:3000`，**不要**在同块写 `try_files`；改完 `nginx -t && systemctl reload nginx` |
 | `/` 能开、登录页 nginx 404 | 同上（常见是 `try_files` 抢在 `proxy_pass` 前返回 404） | 同上；可用 `curl -I http://127.0.0.1:3000/login`（应 200）对比 `curl -Ik https://域名/login` |
 | Dashboard 空白 / 401 | 未登录或 cookie 过期 | 重新登录 `:3000` |
 | API 写操作失败 | monitor internal 未就绪 | `logs monitor`，确认 `:8081` |
@@ -523,7 +523,7 @@ docker compose run --rm monitor analysis summary --mode paper
 
 ## 八、可选加固（建议后续做）
 
-1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`（必须用前缀 `location /`，不要用 `location = /`），参考 `deploy/nginx/dashboard.conf.example`。部署脚本会尝试跑 `deploy/fix-nginx-proxy.sh`；也可设 `FIX_NGINX_PROXY=0` 跳过。
+1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`（必须用前缀 `location /`，不要用 `location = /`，也不要在同块加 `try_files`），参考 `deploy/nginx/dashboard.conf.example`。
 2. **不要把 8080 暴露公网**：仅本机或 VPN 健康检查。
 3. **EC2 IAM / 密钥**：SSH 限制来源 IP；定期轮换 Telegram token 与 Dashboard 密码。
 4. **CloudWatch / 磁盘告警**：关注 `data/` 增长与实例磁盘。
