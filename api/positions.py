@@ -35,8 +35,15 @@ def _drop_position_memory(monitor_ref: Any, market: str, position_id: int) -> No
             strategy._positions = dict(positions)
 
 
-def _position_is_local_orphan(conn: Any, pos: dict[str, Any]) -> bool:
-    """无交易所订单号 / paper 开仓 → 本地残留，不能走 Demo 市价平仓。"""
+def _spot_base_asset(symbol: str) -> str:
+    sym = str(symbol or "").upper()
+    if sym.endswith("USDT"):
+        return sym[:-4]
+    return sym
+
+
+def _position_is_paper_orphan(conn: Any, pos: dict[str, Any]) -> bool:
+    """无交易所订单号 / paper 开仓。"""
     if pos.get("exchange_order_id"):
         return False
     row = conn.execute(
@@ -55,6 +62,73 @@ def _position_is_local_orphan(conn: Any, pos: dict[str, Any]) -> bool:
     return False
 
 
+def _exchange_spot_qty(monitor_ref: Any, asset: str) -> float | None:
+    try:
+        spot = _paper_executor(monitor_ref)
+        if not hasattr(spot, "get_account_balances"):
+            return None
+        bals = spot.get_account_balances() or {}
+        return float(bals.get(asset, 0) or 0)
+    except Exception:
+        return None
+
+
+def _exchange_futures_amt(monitor_ref: Any, symbol: str, side: str) -> float | None:
+    """返回带符号仓位数量；读失败返回 None。"""
+    try:
+        fut = _futures_executor(monitor_ref)
+        client = getattr(fut, "client", None)
+        if client is None:
+            return None
+        data = client.request(
+            "GET",
+            "/fapi/v2/positionRisk",
+            {"symbol": str(symbol).upper()},
+            signed=True,
+        )
+        side_u = (side or "LONG").upper()
+        rows = data if isinstance(data, list) else []
+        for row in rows:
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            amt = float(row.get("positionAmt") or 0)
+            if pos_side == "BOTH":
+                if side_u == "SHORT":
+                    return abs(amt) if amt < 0 else 0.0
+                return abs(amt) if amt > 0 else 0.0
+            if pos_side == side_u:
+                return abs(amt)
+        return 0.0
+    except Exception:
+        return None
+
+
+def _position_missing_on_exchange(monitor_ref: Any, pos: dict[str, Any]) -> bool:
+    """本地有仓但交易所已无对应资产/仓位（常见于 Demo 重置后）。"""
+    market = str(pos.get("market") or "spot")
+    local_qty = abs(float(pos.get("quantity") or 0))
+    if local_qty <= 0:
+        return True
+    if market == "usdt_m":
+        side = str(pos.get("position_side") or "LONG")
+        exch = _exchange_futures_amt(monitor_ref, str(pos["symbol"]), side)
+        if exch is None:
+            return False
+        return exch < local_qty * 0.1
+    asset = _spot_base_asset(str(pos["symbol"]))
+    exch = _exchange_spot_qty(monitor_ref, asset)
+    if exch is None:
+        return False
+    return exch < local_qty * 0.1
+
+
+def _should_discard_stale_position(conn: Any, monitor_ref: Any, pos: dict[str, Any]) -> str | None:
+    if _position_is_paper_orphan(conn, pos):
+        return "paper_orphan"
+    if _position_missing_on_exchange(monitor_ref, pos):
+        return "missing_on_exchange"
+    return None
+
+
 def _discard_local_position(
     db: Any,
     monitor_ref: Any,
@@ -62,6 +136,7 @@ def _discard_local_position(
     pos: dict[str, Any],
     *,
     now: datetime,
+    reason: str = "local_orphan",
 ) -> dict[str, Any]:
     pid = int(pos["id"])
     market = str(pos.get("market") or "spot")
@@ -71,7 +146,7 @@ def _discard_local_position(
         "position_id": pid,
         "symbol": pos["symbol"],
         "market": market,
-        "reason": "local_orphan",
+        "reason": reason,
     }
 
 
@@ -175,9 +250,16 @@ def close_all_positions_manual(
             for pos in positions:
                 if int(pos["id"]) in closed_ids:
                     continue
-                if exchange_mode and _position_is_local_orphan(conn, pos):
+                reason = (
+                    _should_discard_stale_position(conn, monitor_ref, pos)
+                    if exchange_mode
+                    else None
+                )
+                if reason:
                     discarded.append(
-                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                        _discard_local_position(
+                            db, monitor_ref, conn, pos, now=now, reason=reason
+                        )
                     )
                 else:
                     failed.append(
@@ -192,9 +274,16 @@ def close_all_positions_manual(
             for pos in positions:
                 sym = pos["symbol"]
                 pid = int(pos["id"])
-                if exchange_mode and _position_is_local_orphan(conn, pos):
+                reason = (
+                    _should_discard_stale_position(conn, monitor_ref, pos)
+                    if exchange_mode
+                    else None
+                )
+                if reason:
                     discarded.append(
-                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                        _discard_local_position(
+                            db, monitor_ref, conn, pos, now=now, reason=reason
+                        )
                     )
                     continue
                 sell_price = prices.get(sym)
@@ -206,9 +295,18 @@ def close_all_positions_manual(
                 )
                 if rec:
                     closed.append(_trade_payload(rec))
-                elif exchange_mode and _position_is_local_orphan(conn, pos):
+                    continue
+                # 下单失败后再核对交易所；Demo 重置后常见
+                reason2 = (
+                    _should_discard_stale_position(conn, monitor_ref, pos)
+                    if exchange_mode
+                    else None
+                )
+                if reason2:
                     discarded.append(
-                        _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                        _discard_local_position(
+                            db, monitor_ref, conn, pos, now=now, reason=reason2
+                        )
                     )
                 else:
                     failed.append({"position_id": pid, "symbol": sym, "error": "close failed"})
@@ -227,23 +325,50 @@ def purge_local_orphan_positions(
     monitor_ref: Any,
     *,
     market: str | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """清空本地纸面残留开仓（无 exchange_order_id / mode=paper）。"""
+    """清理本地开仓：paper 残留、或交易所已无对应币/仓；force 则清空全部本地开仓记录。"""
     cfg = getattr(monitor_ref, "config", None) or {}
     if not is_exchange_execution(cfg):
         raise ValueError("仅币安模拟盘/实盘模式可清理本地残留仓")
     market_filter = market if market in ("spot", "usdt_m") else None
     now = datetime.now(timezone.utc)
     discarded: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
     with db.session() as conn:
         rows = db.get_open_positions(conn, run_id="live", market=market_filter)
         for row in rows:
             pos = dict(row)
-            if _position_is_local_orphan(conn, pos):
+            if force:
                 discarded.append(
-                    _discard_local_position(db, monitor_ref, conn, pos, now=now)
+                    _discard_local_position(
+                        db, monitor_ref, conn, pos, now=now, reason="force"
+                    )
                 )
-    return {"ok": True, "discarded": discarded, "count": len(discarded)}
+                continue
+            reason = _should_discard_stale_position(conn, monitor_ref, pos)
+            if reason:
+                discarded.append(
+                    _discard_local_position(
+                        db, monitor_ref, conn, pos, now=now, reason=reason
+                    )
+                )
+            else:
+                kept.append(
+                    {
+                        "position_id": int(pos["id"]),
+                        "symbol": pos["symbol"],
+                        "market": str(pos.get("market") or "spot"),
+                        "reason": "present_on_exchange",
+                    }
+                )
+    return {
+        "ok": True,
+        "discarded": discarded,
+        "kept": kept,
+        "count": len(discarded),
+        "force": force,
+    }
 
 
 def open_futures_manual(

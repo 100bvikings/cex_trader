@@ -342,9 +342,10 @@ def create_app(
         market_s = str(market).lower() if market else None
         if market_s is not None and market_s not in ("spot", "usdt_m"):
             raise HTTPException(status_code=400, detail="market must be spot or usdt_m")
+        force = bool((body or {}).get("force"))
         try:
             return purge_local_orphan_positions(
-                _db, _monitor_ref, market=market_s
+                _db, _monitor_ref, market=market_s, force=force
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

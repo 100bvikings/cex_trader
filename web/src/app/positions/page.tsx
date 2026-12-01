@@ -48,7 +48,9 @@ type CloseAllResult = {
 type PurgeLocalResult = {
   ok: boolean;
   count: number;
+  force?: boolean;
   discarded: { symbol: string; reason?: string }[];
+  kept?: { symbol: string; reason?: string }[];
 };
 
 type Portfolio = {
@@ -488,14 +490,14 @@ export default function PositionsPage() {
     }
   };
 
-  const purgeLocal = async () => {
+  const purgeLocal = async (force = false) => {
     setPurgeError("");
     setPurgeLoading(true);
     try {
       const res = await apiFetch<PurgeLocalResult>("/api/positions/purge-local", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ force }),
       });
       setPurgeResult(res);
       refresh();
@@ -698,14 +700,30 @@ export default function PositionsPage() {
             <h2 className="text-lg font-semibold">清理本地残留仓</h2>
             {purgeResult ? (
               <div className="mt-4 space-y-2 text-sm">
-                <p className="text-bn-green">已清理 {purgeResult.count} 笔本地残留</p>
+                <p className="text-bn-green">已清理 {purgeResult.count} 笔</p>
                 {purgeResult.discarded.map((t) => (
-                  <div key={t.symbol} className="font-mono text-xs text-bn-muted">
+                  <div key={`d-${t.symbol}-${t.reason}`} className="font-mono text-xs text-bn-muted">
                     {displaySymbol(t.symbol)}
+                    {t.reason ? ` · ${t.reason}` : ""}
                   </div>
                 ))}
-                {purgeResult.count === 0 && (
-                  <p className="text-bn-muted">没有可清理的本地残留仓（可能已是交易所真实仓）。</p>
+                {(purgeResult.kept?.length ?? 0) > 0 && (
+                  <p className="pt-2 text-bn-muted">
+                    仍保留 {purgeResult.kept!.length} 笔（交易所账户里还能查到对应币/仓）。若一键平仓仍失败，可用「强制清空本地开仓」。
+                  </p>
+                )}
+                {purgeResult.count === 0 && (purgeResult.kept?.length ?? 0) === 0 && (
+                  <p className="text-bn-muted">当前没有开仓记录。</p>
+                )}
+                {purgeResult.count === 0 && (purgeResult.kept?.length ?? 0) > 0 && !purgeResult.force && (
+                  <button
+                    type="button"
+                    disabled={purgeLoading}
+                    onClick={() => purgeLocal(true)}
+                    className="mt-3 w-full rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
+                  >
+                    {purgeLoading ? "清空中…" : "强制清空本地开仓（不向交易所下单）"}
+                  </button>
                 )}
                 <button
                   type="button"
@@ -718,25 +736,33 @@ export default function PositionsPage() {
             ) : (
               <>
                 <p className="mt-3 text-sm text-bn-muted">
-                  仅删除无交易所订单号 / 旧本地纸面开仓记录，不会向币安下单。一键平仓失败时多半是这类残留。
+                  会核对币安 Demo 账户：清理旧纸面仓，以及交易所已没有对应币/仓的本地记录（例如 Demo 重置后）。不会向币安下卖单。
                 </p>
                 {purgeError && <p className="mt-2 text-sm text-bn-red">{purgeError}</p>}
-                <div className="mt-5 flex gap-3">
+                <div className="mt-5 flex flex-col gap-2">
                   <button
                     type="button"
                     disabled={purgeLoading}
-                    onClick={() => setPurgeOpen(false)}
-                    className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted disabled:opacity-50"
+                    onClick={() => purgeLocal(false)}
+                    className="w-full rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
                   >
-                    取消
+                    {purgeLoading ? "清理中…" : "核对交易所并清理"}
                   </button>
                   <button
                     type="button"
                     disabled={purgeLoading}
-                    onClick={purgeLocal}
-                    className="flex-1 rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
+                    onClick={() => purgeLocal(true)}
+                    className="w-full rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
                   >
-                    {purgeLoading ? "清理中…" : "确认清理"}
+                    强制清空全部本地开仓
+                  </button>
+                  <button
+                    type="button"
+                    disabled={purgeLoading}
+                    onClick={() => setPurgeOpen(false)}
+                    className="w-full rounded border border-bn-border py-2 text-sm hover:border-bn-muted disabled:opacity-50"
+                  >
+                    取消
                   </button>
                 </div>
               </>
