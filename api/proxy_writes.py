@@ -12,7 +12,6 @@ from fastapi.responses import JSONResponse, Response
 WRITE_ROUTES = frozenset(
     {
         ("POST", "/api/positions/close-all"),
-        ("POST", "/api/positions/purge-local"),
         ("POST", "/api/account/deposit"),
         ("POST", "/api/account/withdraw"),
         ("POST", "/api/account/transfer"),

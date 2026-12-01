@@ -214,7 +214,7 @@ backtest:
 
 trading:
   enabled: true
-  # paper | binance_demo | live（密钥一律走环境变量，见 .env.example）
+  # Live 监控只走交易所：binance_demo | live（密钥见 .env.example；不再支持本地 paper 开仓）
   mode: "binance_demo"
   buy_triggers:
     alert_levels: [A]
@@ -229,7 +229,7 @@ trading:
     repeat_alert_hours: 12
     repeat_pullback_4h_pct: 2.0
   paper:
-    # binance_demo / live：基准以交易所账户为准；此项仅本地 paper 回退
+    # 交易所读失败时的展示/基准回退；开仓仓位参数见 fixed_usdt 等
     initial_balance_usdt: 10000
     position_size_mode: "fixed_usdt"
     fixed_usdt: 500

@@ -42,15 +42,6 @@ type CloseAllResult = {
   ok: boolean;
   closed: { symbol: string; pnl_usdt: number }[];
   failed: { symbol: string; error: string }[];
-  discarded?: { symbol: string; reason?: string }[];
-};
-
-type PurgeLocalResult = {
-  ok: boolean;
-  count: number;
-  force?: boolean;
-  discarded: { symbol: string; reason?: string }[];
-  kept?: { symbol: string; reason?: string }[];
 };
 
 type Portfolio = {
@@ -441,10 +432,6 @@ export default function PositionsPage() {
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchResult, setBatchResult] = useState<CloseAllResult | null>(null);
   const [batchError, setBatchError] = useState("");
-  const [purgeOpen, setPurgeOpen] = useState(false);
-  const [purgeLoading, setPurgeLoading] = useState(false);
-  const [purgeResult, setPurgeResult] = useState<PurgeLocalResult | null>(null);
-  const [purgeError, setPurgeError] = useState("");
 
   const refresh = useCallback(() => {
     apiFetch<Position[]>("/api/positions/open").then(setPositions);
@@ -487,24 +474,6 @@ export default function PositionsPage() {
       setBatchError(e instanceof Error ? e.message : "批量平仓失败");
     } finally {
       setBatchLoading(false);
-    }
-  };
-
-  const purgeLocal = async (force = false) => {
-    setPurgeError("");
-    setPurgeLoading(true);
-    try {
-      const res = await apiFetch<PurgeLocalResult>("/api/positions/purge-local", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force }),
-      });
-      setPurgeResult(res);
-      refresh();
-    } catch (e) {
-      setPurgeError(e instanceof Error ? e.message : "清理失败");
-    } finally {
-      setPurgeLoading(false);
     }
   };
 
@@ -555,19 +524,6 @@ export default function PositionsPage() {
           >
             合约一键平仓{futCount > 0 ? ` (${futCount})` : ""}
           </button>
-          {positions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setPurgeOpen(true);
-                setPurgeResult(null);
-                setPurgeError("");
-              }}
-              className="shrink-0 rounded border border-bn-border px-3 py-2 text-sm text-bn-muted hover:border-bn-yellow hover:text-bn-text sm:px-4"
-            >
-              清理本地残留仓
-            </button>
-          )}
         </div>
       </div>
 
@@ -624,8 +580,6 @@ export default function PositionsPage() {
               <div className="mt-4 space-y-2 text-sm">
                 <p>
                   已平仓 {batchResult.closed.length} 笔
-                  {(batchResult.discarded?.length ?? 0) > 0 &&
-                    `，清理本地残留 ${batchResult.discarded!.length} 笔`}
                   {batchResult.failed.length > 0 && `，失败 ${batchResult.failed.length} 笔`}
                 </p>
                 {batchResult.closed.map((t) => (
@@ -634,12 +588,6 @@ export default function PositionsPage() {
                     <span className={t.pnl_usdt >= 0 ? "text-bn-green" : "text-bn-red"}>
                       {fmtUsd(t.pnl_usdt)} U
                     </span>
-                  </div>
-                ))}
-                {(batchResult.discarded ?? []).map((t) => (
-                  <div key={`d-${t.symbol}`} className="flex justify-between font-mono text-xs text-bn-muted">
-                    <span>{displaySymbol(t.symbol)}</span>
-                    <span>已清本地残留</span>
                   </div>
                 ))}
                 {batchResult.failed.map((t) => (
@@ -659,7 +607,7 @@ export default function PositionsPage() {
             ) : (
               <>
                 <p className="mt-3 text-sm text-bn-muted">
-                  将以市价平掉全部{" "}
+                  将向币安以市价平掉全部{" "}
                   {batchMarket === "usdt_m" ? futCount : spotCount} 个
                   {batchMarket === "usdt_m" ? "合约" : "现货"}持仓，此操作不可撤销。
                 </p>
@@ -680,89 +628,6 @@ export default function PositionsPage() {
                     className="flex-1 rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
                   >
                     {batchLoading ? "平仓中…" : "确认全部平仓"}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {purgeOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
-          onClick={() => !purgeLoading && setPurgeOpen(false)}
-        >
-          <div
-            className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 className="text-lg font-semibold">清理本地残留仓</h2>
-            {purgeResult ? (
-              <div className="mt-4 space-y-2 text-sm">
-                <p className="text-bn-green">已清理 {purgeResult.count} 笔</p>
-                {purgeResult.discarded.map((t) => (
-                  <div key={`d-${t.symbol}-${t.reason}`} className="font-mono text-xs text-bn-muted">
-                    {displaySymbol(t.symbol)}
-                    {t.reason ? ` · ${t.reason}` : ""}
-                  </div>
-                ))}
-                {(purgeResult.kept?.length ?? 0) > 0 && (
-                  <p className="pt-2 text-bn-muted">
-                    仍保留 {purgeResult.kept!.length} 笔（交易所账户里还能查到对应币/仓）。若一键平仓仍失败，可用「强制清空本地开仓」。
-                  </p>
-                )}
-                {purgeResult.count === 0 && (purgeResult.kept?.length ?? 0) === 0 && (
-                  <p className="text-bn-muted">当前没有开仓记录。</p>
-                )}
-                {purgeResult.count === 0 && (purgeResult.kept?.length ?? 0) > 0 && !purgeResult.force && (
-                  <button
-                    type="button"
-                    disabled={purgeLoading}
-                    onClick={() => purgeLocal(true)}
-                    className="mt-3 w-full rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
-                  >
-                    {purgeLoading ? "清空中…" : "强制清空本地开仓（不向交易所下单）"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPurgeOpen(false)}
-                  className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
-                >
-                  关闭
-                </button>
-              </div>
-            ) : (
-              <>
-                <p className="mt-3 text-sm text-bn-muted">
-                  会核对币安 Demo 账户：清理旧纸面仓，以及交易所已没有对应币/仓的本地记录（例如 Demo 重置后）。不会向币安下卖单。
-                </p>
-                {purgeError && <p className="mt-2 text-sm text-bn-red">{purgeError}</p>}
-                <div className="mt-5 flex flex-col gap-2">
-                  <button
-                    type="button"
-                    disabled={purgeLoading}
-                    onClick={() => purgeLocal(false)}
-                    className="w-full rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
-                  >
-                    {purgeLoading ? "清理中…" : "核对交易所并清理"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={purgeLoading}
-                    onClick={() => purgeLocal(true)}
-                    className="w-full rounded border border-bn-red/50 bg-bn-red/10 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:opacity-50"
-                  >
-                    强制清空全部本地开仓
-                  </button>
-                  <button
-                    type="button"
-                    disabled={purgeLoading}
-                    onClick={() => setPurgeOpen(false)}
-                    className="w-full rounded border border-bn-border py-2 text-sm hover:border-bn-muted disabled:opacity-50"
-                  >
-                    取消
                   </button>
                 </div>
               </>
