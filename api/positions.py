@@ -96,24 +96,25 @@ def close_all_positions_manual(
     *,
     market: str = "spot",
 ) -> dict[str, Any]:
-    """一键平仓：只向币安下市价平仓单，失败不删本地仓。"""
+    """一键平仓：向币安下市价平仓单。
+
+    现货还会把账户里仍有 free 余额、但本地已无仓位的币一并卖掉
+   （补上「只清本地、没在交易所卖」留下的敞口）。
+    """
     market = (market or "spot").lower()
     with db.session() as conn:
         rows = db.get_open_positions(conn, run_id="live", market=market)
-        if not rows:
-            return {"ok": True, "market": market, "closed": [], "failed": []}
         positions = [dict(r) for r in rows]
-        symbols = sorted({p["symbol"] for p in positions})
-        fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
-        prices = resolve_mark_prices(
-            conn, symbols, rest, fallbacks, market=market if market in ("spot", "usdt_m") else "spot"
-        )
-
         now = datetime.now(timezone.utc)
         closed: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []
 
         if market == "usdt_m":
+            if not positions:
+                return {"ok": True, "market": market, "closed": [], "failed": []}
+            symbols = sorted({p["symbol"] for p in positions})
+            fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
+            prices = resolve_mark_prices(conn, symbols, rest, fallbacks, market="usdt_m")
             fut = _futures_executor(monitor_ref)
             records = fut.close_all(conn, prices, signal_time=now)
             closed = [_trade_payload(rec) for rec in records]
@@ -130,20 +131,40 @@ def close_all_positions_manual(
                 )
         else:
             paper = _paper_executor(monitor_ref)
-            for pos in positions:
-                sym = pos["symbol"]
-                pid = int(pos["id"])
-                sell_price = prices.get(sym)
-                if not sell_price or sell_price <= 0:
-                    failed.append({"position_id": pid, "symbol": sym, "error": "no price"})
-                    continue
-                rec = paper.manual_close(
-                    conn, pid, price=float(sell_price), pct=100.0, signal_time=now
+            sold_symbols: set[str] = set()
+            if positions:
+                symbols = sorted({p["symbol"] for p in positions})
+                fallbacks = {p["symbol"]: float(p["entry_price"]) for p in positions}
+                prices = resolve_mark_prices(conn, symbols, rest, fallbacks, market="spot")
+                for pos in positions:
+                    sym = pos["symbol"]
+                    pid = int(pos["id"])
+                    sell_price = prices.get(sym)
+                    if not sell_price or sell_price <= 0:
+                        failed.append(
+                            {"position_id": pid, "symbol": sym, "error": "no price"}
+                        )
+                        continue
+                    rec = paper.manual_close(
+                        conn, pid, price=float(sell_price), pct=100.0, signal_time=now
+                    )
+                    if rec:
+                        closed.append(_trade_payload(rec))
+                        sold_symbols.add(str(sym).upper())
+                    else:
+                        failed.append(
+                            {"position_id": pid, "symbol": sym, "error": "close failed"}
+                        )
+
+            # 本地无仓 / 漏仓：直接按交易所 free 余额市价清仓
+            if hasattr(paper, "liquidate_exchange_free_assets"):
+                extra, extra_failed = paper.liquidate_exchange_free_assets(
+                    conn,
+                    signal_time=now,
+                    skip_symbols=sold_symbols,
                 )
-                if rec:
-                    closed.append(_trade_payload(rec))
-                else:
-                    failed.append({"position_id": pid, "symbol": sym, "error": "close failed"})
+                closed.extend(_trade_payload(rec) for rec in extra)
+                failed.extend(extra_failed)
 
     return {
         "ok": True,

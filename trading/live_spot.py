@@ -432,6 +432,161 @@ class LiveSpotExecutor:
                 records.append(rec)
         return records
 
+    def _lot_filters(self, symbol: str) -> tuple[float, float, float]:
+        """返回 (step_size, min_qty, min_notional)。"""
+        data = self.client.request(
+            "GET", "/api/v3/exchangeInfo", {"symbol": str(symbol).upper()}
+        )
+        symbols = data.get("symbols") if isinstance(data, dict) else None
+        info = (symbols or [{}])[0] if symbols else {}
+        step = 0.00000001
+        min_qty = 0.0
+        min_notional = 5.0
+        for f in info.get("filters") or []:
+            ftype = str(f.get("filterType") or "")
+            if ftype == "LOT_SIZE":
+                step = float(f.get("stepSize") or step)
+                min_qty = float(f.get("minQty") or 0)
+            elif ftype in ("NOTIONAL", "MIN_NOTIONAL"):
+                min_notional = float(
+                    f.get("minNotional") or f.get("notional") or min_notional
+                )
+        return step, min_qty, min_notional
+
+    @staticmethod
+    def _floor_to_step(qty: float, step: float) -> float:
+        if step <= 0:
+            return qty
+        import math
+
+        precision = max(0, min(12, int(round(-math.log10(step)))) if step < 1 else 0)
+        floored = math.floor(qty / step + 1e-12) * step
+        return float(f"{floored:.{precision}f}")
+
+    def liquidate_exchange_free_assets(
+        self,
+        conn: Any,
+        *,
+        signal_time: datetime | None = None,
+        min_notional_usdt: float = 5.0,
+        skip_symbols: set[str] | None = None,
+    ) -> tuple[list[TradeRecord], list[dict[str, Any]]]:
+        """市价卖掉交易所现货账户里所有非 USDT 的 free 余额（本地无仓也会卖）。
+
+        用于「本地已清、币安仍有币」的一键平仓补全。
+        """
+        if not self.enabled:
+            return [], [{"symbol": "*", "error": "spot executor disabled"}]
+        skip = {s.upper() for s in (skip_symbols or set())}
+        closed: list[TradeRecord] = []
+        failed: list[dict[str, Any]] = []
+        try:
+            data = self.client.request("GET", "/api/v3/account", signed=True)
+        except Exception as exc:
+            return [], [{"symbol": "*", "error": f"account fetch failed: {exc}"}]
+
+        now = signal_time or datetime.now(timezone.utc)
+        for bal in data.get("balances", []) or []:
+            asset = str(bal.get("asset") or "").upper()
+            if not asset or asset == "USDT":
+                continue
+            free = float(bal.get("free") or 0)
+            if free <= 0:
+                continue
+            symbol = f"{asset}USDT"
+            if symbol in skip:
+                continue
+            try:
+                step, min_qty, min_notional = self._lot_filters(symbol)
+                qty = self._floor_to_step(free, step)
+                if qty < min_qty or qty <= 0:
+                    failed.append(
+                        {"symbol": symbol, "error": f"qty below lot size ({qty})"}
+                    )
+                    continue
+                # 粗估名义：用 bookTicker 中间价
+                try:
+                    tick = self.client.request(
+                        "GET", "/api/v3/ticker/bookTicker", {"symbol": symbol}
+                    )
+                    bid = float(tick.get("bidPrice") or 0)
+                    ask = float(tick.get("askPrice") or 0)
+                    px = ((bid + ask) / 2) if bid and ask else (bid or ask)
+                except Exception:
+                    px = 0.0
+                notional = qty * px if px > 0 else 0.0
+                floor_notional = max(float(min_notional_usdt), float(min_notional or 0))
+                if px > 0 and notional < floor_notional:
+                    failed.append(
+                        {
+                            "symbol": symbol,
+                            "error": f"dust notional {notional:.4f} < {floor_notional}",
+                        }
+                    )
+                    continue
+                order = self._market_sell_qty(symbol, qty)
+                avg, sold_qty, fee = self._parse_fills(order)
+                if sold_qty <= 0:
+                    failed.append({"symbol": symbol, "error": "empty fill"})
+                    continue
+                proceeds = float(order.get("cummulativeQuoteQty") or (avg * sold_qty))
+                exch_oid = order.get("orderId")
+                client_oid = order.get("clientOrderId")
+                order_no = make_order_no("sell", symbol, now)
+                trade_id = self.db.insert_trade(
+                    conn,
+                    {
+                        "mode": self.mode,
+                        "symbol": symbol,
+                        "market": "spot",
+                        "side": "sell",
+                        "price": avg,
+                        "quantity": sold_qty,
+                        "cost_usdt": proceeds,
+                        "fee_usdt": fee,
+                        "alert_type": "EXCHANGE_LIQUIDATE",
+                        "alert_level": "A",
+                        "score": 0.0,
+                        "score_breakdown": {"exchange_only": True},
+                        "signal_time": now.isoformat(),
+                        "position_id": None,
+                        "pnl_usdt": None,
+                        "pnl_pct": None,
+                        "run_id": self.run_id,
+                        "order_no": order_no,
+                        "exchange_order_id": exch_oid,
+                        "client_order_id": client_oid,
+                    },
+                )
+                bal_usdt = self.get_balance()
+                self._mirror_wallet_snapshot(
+                    conn, balance=bal_usdt, trade_id=trade_id, event="sell"
+                )
+                closed.append(
+                    TradeRecord(
+                        id=trade_id,
+                        symbol=symbol,
+                        side="sell",
+                        price=avg,
+                        quantity=sold_qty,
+                        cost_usdt=proceeds,
+                        balance_after=bal_usdt,
+                        position_id=None,
+                        order_no=order_no,
+                        fee_usdt=fee,
+                    )
+                )
+                logger.info(
+                    "Exchange liquidate SELL %s qty=%s proceeds=%.2f",
+                    symbol,
+                    sold_qty,
+                    proceeds,
+                )
+            except Exception as exc:
+                logger.warning("Exchange liquidate SELL %s failed: %s", symbol, exc)
+                failed.append({"symbol": symbol, "error": str(exc)})
+        return closed, failed
+
     def update_peak(self, position_id: int, price: float, conn: Any | None = None) -> None:
         pos = self._positions.get(position_id)
         if pos and pos["status"] == "open":

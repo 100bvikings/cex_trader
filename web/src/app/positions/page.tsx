@@ -44,13 +44,23 @@ type CloseAllResult = {
   failed: { symbol: string; error: string }[];
 };
 
+type PortfolioHolding = {
+  symbol: string;
+  market?: string;
+  value_usdt: number;
+  quantity?: number;
+  price?: number;
+};
+
 type Portfolio = {
   cash_usdt: number;
   total_usdt: number;
   positions_value_usdt: number;
   wallets?: { spot: number; usdt_m: number };
+  spot_equity_usdt?: number;
   futures_equity_usdt?: number;
   open_futures_positions?: number;
+  holdings?: PortfolioHolding[];
 };
 
 const PCT_PRESETS = [25, 50, 75, 100];
@@ -457,6 +467,16 @@ export default function PositionsPage() {
     spot: portfolio?.cash_usdt ?? 0,
     usdt_m: 0,
   };
+  const spotEquity =
+    portfolio?.spot_equity_usdt ??
+    (wallets.spot + (portfolio?.positions_value_usdt ?? 0));
+  const futuresEquity = portfolio?.futures_equity_usdt ?? wallets.usdt_m;
+  const spotHoldingsValue = portfolio?.positions_value_usdt ?? 0;
+  const exchangeSpotHoldings = (portfolio?.holdings ?? []).filter(
+    (h) => h.symbol !== "USDT" && h.symbol !== "USDT-M" && (h.market || "spot") === "spot"
+  );
+  // 本地仓为空时，仍可用交易所余额市值触发一键平仓
+  const canCloseSpot = spotCount > 0 || spotHoldingsValue >= 1;
 
   const closeAll = async () => {
     if (!batchMarket) return;
@@ -485,12 +505,15 @@ export default function PositionsPage() {
           <div className="grid grid-cols-3 gap-2 rounded border border-bn-border bg-bn-bg/50 p-3 text-center text-xs sm:flex sm:flex-wrap sm:items-center sm:gap-0 sm:px-3 sm:py-1.5 sm:text-left sm:text-sm">
             <div className="sm:inline">
               <div className="text-bn-muted sm:inline">现货 </div>
-              <div className="font-mono font-medium sm:inline">{fmtUsd(wallets.spot)} U</div>
+              <div className="font-mono font-medium sm:inline">{fmtUsd(spotEquity)} U</div>
+              <div className="mt-0.5 text-[10px] text-bn-muted sm:ml-1 sm:mt-0 sm:inline">
+                （可用 {fmtUsd(wallets.spot)} · 持仓 {fmtUsd(spotHoldingsValue)}）
+              </div>
             </div>
             <div className="hidden text-bn-border sm:mx-2 sm:inline">|</div>
             <div className="sm:inline">
               <div className="text-bn-muted sm:inline">合约 </div>
-              <div className="font-mono font-medium sm:inline">{fmtUsd(wallets.usdt_m)} U</div>
+              <div className="font-mono font-medium sm:inline">{fmtUsd(futuresEquity)} U</div>
             </div>
             <div className="hidden text-bn-border sm:mx-2 sm:inline">|</div>
             <div className="sm:inline">
@@ -502,7 +525,7 @@ export default function PositionsPage() {
         <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
-            disabled={spotCount <= 0}
+            disabled={!canCloseSpot}
             onClick={() => {
               setBatchMarket("spot");
               setBatchResult(null);
@@ -510,7 +533,12 @@ export default function PositionsPage() {
             }}
             className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
           >
-            现货一键平仓{spotCount > 0 ? ` (${spotCount})` : ""}
+            现货一键平仓
+            {spotCount > 0
+              ? ` (${spotCount})`
+              : spotHoldingsValue >= 1
+                ? ` (交易所持仓 ${fmtUsd(spotHoldingsValue)}U)`
+                : ""}
           </button>
           <button
             type="button"
@@ -553,7 +581,26 @@ export default function PositionsPage() {
       <BalanceChart data={curve} />
 
       {!visible.length ? (
-        <div className="card py-16 text-center text-bn-muted">当前无持仓</div>
+        exchangeSpotHoldings.length > 0 ? (
+          <div className="card space-y-3 p-4">
+            <p className="text-sm text-bn-muted">
+              本地无开仓记录，但币安现货账户仍有以下资产（折合约 {fmtUsd(spotHoldingsValue)} U）。可用上方「现货一键平仓」向交易所市价卖出。
+            </p>
+            <div className="space-y-2">
+              {exchangeSpotHoldings.map((h) => (
+                <div
+                  key={h.symbol}
+                  className="flex items-center justify-between border-b border-bn-border/60 py-2 font-mono text-sm last:border-0"
+                >
+                  <span>{displaySymbol(h.symbol)}</span>
+                  <span>{fmtUsd(h.value_usdt)} U</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="card py-16 text-center text-bn-muted">当前无持仓</div>
+        )
       ) : (
         <PositionsCarousel positions={visible} onCloseClick={setClosingPosition} />
       )}
@@ -607,9 +654,11 @@ export default function PositionsPage() {
             ) : (
               <>
                 <p className="mt-3 text-sm text-bn-muted">
-                  将向币安以市价平掉全部{" "}
-                  {batchMarket === "usdt_m" ? futCount : spotCount} 个
-                  {batchMarket === "usdt_m" ? "合约" : "现货"}持仓，此操作不可撤销。
+                  {batchMarket === "usdt_m"
+                    ? `将向币安以市价平掉全部 ${futCount} 个合约持仓，此操作不可撤销。`
+                    : spotCount > 0
+                      ? `将向币安以市价平掉本地 ${spotCount} 笔现货仓，并清理账户里仍有的其它现货币，此操作不可撤销。`
+                      : `本地已无仓位记录。将按币安现货账户余额市价卖掉非 USDT 资产（约 ${fmtUsd(spotHoldingsValue)} U），此操作不可撤销。`}
                 </p>
                 {batchError && <p className="mt-2 text-sm text-bn-red">{batchError}</p>}
                 <div className="mt-5 flex gap-3">
