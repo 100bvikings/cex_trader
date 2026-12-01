@@ -72,7 +72,10 @@ CREATE TABLE IF NOT EXISTS trade_records (
     pnl_pct REAL,
     run_id TEXT,
     created_at TEXT NOT NULL,
-    order_no TEXT
+    order_no TEXT,
+    fee_usdt REAL DEFAULT 0,
+    exchange_order_id TEXT,
+    client_order_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS alert_log (
@@ -208,6 +211,14 @@ class Database:
             )
         if "fee_usdt" not in trade_cols:
             conn.execute("ALTER TABLE trade_records ADD COLUMN fee_usdt REAL DEFAULT 0")
+        if "exchange_order_id" not in trade_cols:
+            conn.execute("ALTER TABLE trade_records ADD COLUMN exchange_order_id TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trade_records_exchange_order_id "
+                "ON trade_records(exchange_order_id)"
+            )
+        if "client_order_id" not in trade_cols:
+            conn.execute("ALTER TABLE trade_records ADD COLUMN client_order_id TEXT")
         alert_cols = {row[1] for row in conn.execute("PRAGMA table_info(alert_log)")}
         if "trade_order_no" not in alert_cols:
             conn.execute("ALTER TABLE alert_log ADD COLUMN trade_order_no TEXT")
@@ -262,6 +273,7 @@ class Database:
             ("funding_paid_usdt", "REAL DEFAULT 0"),
             ("trough_price", "REAL"),
             ("open_fee_usdt", "REAL DEFAULT 0"),
+            ("exchange_order_id", "TEXT"),
         ):
             if col not in pos_cols:
                 conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {decl}")
@@ -419,8 +431,9 @@ class Database:
             """INSERT INTO trade_records
                (mode, symbol, market, side, price, quantity, cost_usdt,
                 alert_type, alert_level, score, score_breakdown, signal_time,
-                position_id, pnl_usdt, pnl_pct, run_id, created_at, order_no, fee_usdt)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                position_id, pnl_usdt, pnl_pct, run_id, created_at, order_no, fee_usdt,
+                exchange_order_id, client_order_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record["mode"],
                 record["symbol"],
@@ -441,6 +454,10 @@ class Database:
                 datetime.utcnow().isoformat(),
                 record.get("order_no"),
                 record.get("fee_usdt", 0),
+                str(record["exchange_order_id"])
+                if record.get("exchange_order_id") is not None
+                else None,
+                record.get("client_order_id"),
             ),
         )
         return int(cur.lastrowid)
@@ -450,8 +467,9 @@ class Database:
             """INSERT INTO positions
                (symbol, market, entry_price, entry_cost_usdt, quantity, peak_price,
                 status, entry_time, run_id, position_side, leverage, margin_type,
-                margin_usdt, liquidation_price, funding_paid_usdt, trough_price, open_fee_usdt)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                margin_usdt, liquidation_price, funding_paid_usdt, trough_price,
+                open_fee_usdt, exchange_order_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 pos["symbol"],
                 pos.get("market", "spot"),
@@ -470,9 +488,61 @@ class Database:
                 pos.get("funding_paid_usdt", 0.0),
                 pos.get("trough_price"),
                 pos.get("open_fee_usdt", 0.0),
+                str(pos["exchange_order_id"])
+                if pos.get("exchange_order_id") is not None
+                else None,
             ),
         )
         return int(cur.lastrowid)
+
+    def wipe_trading_data(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        keep_alerts: bool = True,
+        keep_market_snapshots: bool = True,
+    ) -> dict[str, int]:
+        """清空本地开单/持仓/钱包快照（切换币安 Demo 时用）。
+
+        默认保留告警日志与行情快照；会清空 alert 上的成交关联。
+        """
+        counts: dict[str, int] = {}
+
+        def _count(table: str) -> int:
+            row = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
+            return int(row["n"] if row else 0)
+
+        for table in (
+            "trade_records",
+            "positions",
+            "account_snapshots",
+            "wallet_transfers",
+            "daily_pnl_items",
+            "daily_pnl_reports",
+        ):
+            counts[table] = _count(table)
+            conn.execute(f"DELETE FROM {table}")
+
+        if not keep_alerts:
+            counts["alert_log"] = _count("alert_log")
+            conn.execute("DELETE FROM alert_log")
+        else:
+            conn.execute("UPDATE alert_log SET trade_order_no=NULL")
+
+        if not keep_market_snapshots:
+            counts["market_snapshots"] = _count("market_snapshots")
+            conn.execute("DELETE FROM market_snapshots")
+
+        # 交易相关 runtime 状态
+        for key in (
+            "paper_locks",
+            "futures_funding",
+            "futures_pump_store",
+            "monitor_stats",
+        ):
+            conn.execute("DELETE FROM runtime_state WHERE key=?", (key,))
+
+        return counts
 
     def close_position(
         self,

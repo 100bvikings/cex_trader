@@ -214,7 +214,8 @@ backtest:
 
 trading:
   enabled: true
-  mode: "paper"
+  # paper | binance_demo | live（密钥一律走环境变量，见 .env.example）
+  mode: "binance_demo"
   buy_triggers:
     alert_levels: [A]
     alert_types: [PUMP_SPOT, RESONANCE]
@@ -270,8 +271,8 @@ trading:
     enabled: false
     api_key: ""
     api_secret: ""
-    spot_enabled: false
-    usdt_m_enabled: false
+    spot_enabled: true
+    usdt_m_enabled: true
     require_env_confirm: "LIVE_TRADING_CONFIRM=YES"
 
 onchain:

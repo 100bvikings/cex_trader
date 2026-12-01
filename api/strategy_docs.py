@@ -213,8 +213,17 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                 "title": "买入策略",
                 "sections": [
                     {
-                        "title": "模拟盘是否启用",
-                        "body": f"{'已启用' if trading.get('enabled') else '未启用'} · 模式 {trading.get('mode', 'paper')}",
+                        "title": "交易是否启用",
+                        "body": (
+                            f"{'已启用' if trading.get('enabled') else '未启用'} · "
+                            f"模式 {trading.get('mode', 'paper')}"
+                            + (
+                                "（币安 Demo：手续费/资金费以交易所为准）"
+                                if str(trading.get("mode", "")).lower()
+                                in ("binance_demo", "demo")
+                                else ""
+                            )
+                        ),
                     },
                     {
                         "title": "买入触发条件（须全部满足）",

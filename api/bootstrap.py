@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from analysis.db import Database
-from api.portfolio import build_month_stats, build_portfolio
+from api.portfolio import build_month_stats, build_portfolio, exchange_cash_overrides
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import effective_config
 from binance.rest_client import BinanceRestClient
@@ -32,14 +32,22 @@ def build_dashboard_summary(
         cur = conn.execute(
             """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
                       SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-               FROM trade_records WHERE mode='paper' AND side='sell'"""
+               FROM trade_records
+               WHERE mode IN ('paper', 'binance_demo', 'live') AND side='sell'"""
         )
         row = cur.fetchone()
         sells = row["n"] or 0
         wins = row["wins"] or 0
         win_rate = wins / sells * 100 if sells else 0
+        spot_ov, fut_ov = exchange_cash_overrides(monitor_ref)
         portfolio = build_portfolio(
-            conn, rest=rest, run_id="live", initial_balance=initial, config=config
+            conn,
+            rest=rest,
+            run_id="live",
+            initial_balance=initial,
+            config=config,
+            spot_cash_override=spot_ov,
+            futures_cash_override=fut_ov,
         )
         month = build_month_stats(
             conn,

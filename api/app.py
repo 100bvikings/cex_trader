@@ -22,7 +22,12 @@ from api.proxy_writes import is_write_route, proxy_write_request
 from core.chart_cache import configure_chart_cache, get_chart_payload, get_symbol_meta, set_chart_payload, set_symbol_meta
 from api.market_quotes import fetch_market_quotes_all, fetch_market_quotes_paged
 from api.bootstrap import build_dashboard_bootstrap, build_dashboard_summary
-from api.portfolio import build_balance_curve, build_portfolio, resolve_mark_prices
+from api.portfolio import (
+    build_balance_curve,
+    build_portfolio,
+    exchange_cash_overrides,
+    resolve_mark_prices,
+)
 from api.positions import close_all_positions_manual, close_position_manual, open_futures_manual
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
@@ -190,9 +195,16 @@ def create_app(
         )
 
         def _load() -> dict[str, Any]:
+            spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref)
             with _db.session() as conn:
                 return build_portfolio(
-                    conn, rest=_rest, run_id="live", initial_balance=initial, config=_config
+                    conn,
+                    rest=_rest,
+                    run_id="live",
+                    initial_balance=initial,
+                    config=_config,
+                    spot_cash_override=spot_ov,
+                    futures_cash_override=fut_ov,
                 )
 
         return await asyncio.to_thread(_load)

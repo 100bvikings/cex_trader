@@ -1,84 +1,170 @@
-"""实盘 USDT-M 执行器骨架 — 默认关闭，需 LIVE_TRADING_CONFIRM + usdt_m_enabled。"""
+"""币安 USDT-M 执行（默认 Demo Trading；手续费/资金费由交易所结算）。"""
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import logging
-import os
-import time
+from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlencode
 
-import httpx
+from trading.binance_signed import (
+    BinanceSignedClient,
+    demo_futures_base_url,
+    resolve_demo_credentials,
+)
+from trading.futures_fees import (
+    PositionSide,
+    estimate_liquidation_price,
+    maintenance_margin_rate,
+    unrealized_pnl_futures,
+)
+from trading.models import TradeRecord
+from trading.mode_util import is_binance_demo, trading_mode
+from trading.order_no import make_order_no
 
 logger = logging.getLogger(__name__)
 
 
 class LiveFuturesExecutor:
-    """fapi 下单骨架：杠杆 / 保证金模式 / 市价开平。未启用时所有写操作拒绝。"""
+    """Hedge Mode 市价开平；本地 DB 仅镜像仓位供巡仓/UI，不计本地手续费。"""
 
-    mode = "live_futures"
+    mode = "binance_demo"
     market = "usdt_m"
 
-    def __init__(self, config: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        db: Any | None = None,
+        wallets: Any | None = None,
+        *,
+        run_id: str = "live",
+    ) -> None:
+        self.db = db
+        self.wallets = wallets  # demo 模式下不用于扣款，仅兼容接口
+        self.run_id = run_id
+        self._positions: dict[int, dict[str, Any]] = {}
+        self._client: BinanceSignedClient | None = None
+        self._hedge_ensured = False
         self.reload_config(config)
 
     def reload_config(self, config: dict[str, Any]) -> None:
-        live = config.get("trading", {}).get("live", {})
-        self.enabled = bool(live.get("enabled", False) and live.get("usdt_m_enabled", False))
-        confirm = str(live.get("require_env_confirm") or "")
-        if self.enabled and confirm:
-            key, _, expect = confirm.partition("=")
-            if os.environ.get(key) != expect:
-                logger.warning("Live futures disabled: missing env confirm %s", confirm)
-                self.enabled = False
-        self.api_key = str(live.get("api_key") or os.environ.get("BINANCE_API_KEY") or "")
-        self.api_secret = str(live.get("api_secret") or os.environ.get("BINANCE_API_SECRET") or "")
-        bcfg = config.get("binance", {})
-        self.base_url = str(bcfg.get("futures_base_url") or "https://fapi.binance.com").rstrip("/")
-        self.default_leverage = int(
-            config.get("trading", {}).get("futures_paper", {}).get("default_leverage", 5)
+        self.config = config
+        trading = config.get("trading", {})
+        fut = trading.get("futures_paper", {})
+        live = trading.get("live", {})
+        mode = trading_mode(config)
+
+        # binance_demo：默认启用；live 需显式开关
+        if mode == "binance_demo":
+            self.enabled = bool(fut.get("enabled", True)) and bool(
+                live.get("usdt_m_enabled", True)
+            )
+        elif mode == "live":
+            self.enabled = bool(live.get("enabled")) and bool(live.get("usdt_m_enabled"))
+            confirm = str(live.get("require_env_confirm") or "")
+            if self.enabled and confirm:
+                import os
+
+                key, _, expect = confirm.partition("=")
+                if os.environ.get(key) != expect:
+                    logger.warning("Live futures disabled: missing env confirm %s", confirm)
+                    self.enabled = False
+        else:
+            self.enabled = False
+
+        # 资金费由交易所结算，本地循环跳过
+        self.funding_enabled = False
+        self.default_leverage = int(fut.get("default_leverage", 5))
+        self.margin_type = str(fut.get("margin_type", "ISOLATED")).upper()
+        self.mmr = maintenance_margin_rate(config)
+        self.max_open = int(fut.get("max_open_positions", 20))
+        self.fixed_margin_usdt = float(fut.get("fixed_margin_usdt", 50))
+
+        import os
+
+        if mode == "live":
+            key = os.environ.get("BINANCE_API_KEY", "").strip()
+            secret = os.environ.get("BINANCE_API_SECRET", "").strip()
+            base = str(
+                config.get("binance", {}).get("futures_base_url") or "https://fapi.binance.com"
+            )
+        else:
+            key, secret = resolve_demo_credentials()
+            base = demo_futures_base_url()
+
+        delay = float(config.get("binance", {}).get("request_delay", 0.05))
+        if self._client:
+            self._client.close()
+        self._client = BinanceSignedClient(
+            api_key=key,
+            api_secret=secret,
+            base_url=base.rstrip("/"),
+            request_delay=delay,
         )
-        self.margin_type = str(
-            config.get("trading", {}).get("futures_paper", {}).get("margin_type", "ISOLATED")
-        ).upper()
+        self._hedge_ensured = False
+        self.mode = "binance_demo" if is_binance_demo(config) else "live_futures"
 
-    def _require_enabled(self) -> None:
-        if not self.enabled:
-            raise RuntimeError("Live USDT-M trading is disabled")
-        if not self.api_key or not self.api_secret:
-            raise RuntimeError("Missing Binance futures API credentials")
+    @property
+    def client(self) -> BinanceSignedClient:
+        assert self._client is not None
+        return self._client
 
-    def _sign(self, params: dict[str, Any]) -> str:
-        query = urlencode(params, doseq=True)
-        return hmac.new(
-            self.api_secret.encode(), query.encode(), hashlib.sha256
-        ).hexdigest()
+    def restore_from_db(self, conn: Any) -> None:
+        if self.db is None:
+            return
+        rows = self.db.get_open_positions(conn, self.run_id, market="usdt_m")
+        self._positions = {int(r["id"]): dict(r) for r in rows}
 
-    def _request(
-        self,
-        method: str,
-        path: str,
-        params: dict[str, Any] | None = None,
-        *,
-        signed: bool = False,
-    ) -> Any:
-        self._require_enabled()
-        params = dict(params or {})
-        headers = {"X-MBX-APIKEY": self.api_key}
-        if signed:
-            params["timestamp"] = int(time.time() * 1000)
-            params["signature"] = self._sign(params)
-        url = f"{self.base_url}{path}"
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.request(method, url, params=params, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
+    def get_wallet_balance(self) -> float:
+        """合约钱包可用 USDT（availableBalance）。"""
+        try:
+            data = self.client.request("GET", "/fapi/v2/balance", signed=True)
+            for row in data if isinstance(data, list) else []:
+                if row.get("asset") == "USDT":
+                    return float(row.get("availableBalance") or row.get("balance") or 0)
+        except Exception as exc:
+            logger.warning("Fetch futures USDT balance failed: %s", exc)
+        return 0.0
+
+    def get_wallet_equity(self) -> float:
+        try:
+            data = self.client.request("GET", "/fapi/v2/account", signed=True)
+            return float(data.get("totalWalletBalance") or 0)
+        except Exception as exc:
+            logger.warning("Fetch futures equity failed: %s", exc)
+            return self.get_wallet_balance()
+
+    def get_open_positions(self) -> list[dict[str, Any]]:
+        return [p for p in self._positions.values() if p.get("status") == "open"]
+
+    def _open_count(self) -> int:
+        return len(self.get_open_positions())
+
+    def _find_open(self, symbol: str, side: PositionSide) -> dict[str, Any] | None:
+        for p in self.get_open_positions():
+            if p["symbol"] == symbol and str(p.get("position_side") or "").upper() == side:
+                return p
+        return None
+
+    def _ensure_hedge_mode(self) -> None:
+        if self._hedge_ensured:
+            return
+        try:
+            self.client.request(
+                "POST",
+                "/fapi/v1/positionSide/dual",
+                {"dualSidePosition": "true"},
+                signed=True,
+            )
+        except Exception as exc:
+            # 已是 hedge 时常见报错，忽略
+            msg = str(exc)
+            if "No need to change" not in msg and "-4059" not in msg:
+                logger.debug("Set hedge mode: %s", exc)
+        self._hedge_ensured = True
 
     def set_leverage(self, symbol: str, leverage: int | None = None) -> dict[str, Any]:
-        lev = int(leverage or self.default_leverage)
-        return self._request(
+        lev = max(1, int(leverage or self.default_leverage))
+        return self.client.request(
             "POST",
             "/fapi/v1/leverage",
             {"symbol": symbol.upper(), "leverage": lev},
@@ -88,17 +174,21 @@ class LiveFuturesExecutor:
     def set_margin_type(self, symbol: str, margin_type: str | None = None) -> dict[str, Any]:
         mt = (margin_type or self.margin_type).upper()
         try:
-            return self._request(
+            return self.client.request(
                 "POST",
                 "/fapi/v1/marginType",
                 {"symbol": symbol.upper(), "marginType": mt},
                 signed=True,
             )
-        except httpx.HTTPStatusError as exc:
-            # -4046 already set
-            if exc.response is not None and "No need to change" in exc.response.text:
+        except Exception as exc:
+            if "No need to change" in str(exc) or "-4046" in str(exc):
                 return {"msg": "unchanged", "marginType": mt}
             raise
+
+    @staticmethod
+    def _fmt_qty(q: float) -> str:
+        s = f"{q:.8f}".rstrip("0").rstrip(".")
+        return s or "0"
 
     def place_market_order(
         self,
@@ -107,29 +197,391 @@ class LiveFuturesExecutor:
         side: str,
         position_side: str,
         quantity: float,
-        reduce_only: bool = False,
     ) -> dict[str, Any]:
-        """side=BUY/SELL；position_side=LONG/SHORT（Hedge Mode）。"""
+        if not self.enabled:
+            raise RuntimeError("Live USDT-M trading is disabled")
+        if not self.client.api_key or not self.client.api_secret:
+            raise RuntimeError("Missing Binance futures API credentials")
         params: dict[str, Any] = {
             "symbol": symbol.upper(),
             "side": side.upper(),
             "type": "MARKET",
-            "quantity": quantity,
+            "quantity": self._fmt_qty(quantity),
             "positionSide": position_side.upper(),
+            "newOrderRespType": "RESULT",
         }
-        if reduce_only:
-            params["reduceOnly"] = "true"
         logger.info(
-            "Live futures MARKET %s %s %s qty=%s reduce=%s",
+            "Demo futures MARKET %s %s %s qty=%s",
             params["symbol"],
             params["side"],
             params["positionSide"],
-            quantity,
-            reduce_only,
+            params["quantity"],
         )
-        return self._request("POST", "/fapi/v1/order", params, signed=True)
+        return self.client.request("POST", "/fapi/v1/order", params, signed=True)
 
+    @staticmethod
+    def _parse_order(order: dict[str, Any]) -> tuple[float, float, float]:
+        """(avg_price, qty, fee_usdt)。手续费优先读 cumCommission 类字段，否则 0。"""
+        qty = float(order.get("executedQty") or 0)
+        avg = float(order.get("avgPrice") or 0)
+        if avg <= 0 and qty > 0:
+            cum = float(order.get("cumQuote") or 0)
+            avg = cum / qty if qty else 0.0
+        fee = float(order.get("commission") or 0)
+        return avg, qty, fee
+
+    def open_position(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        side: PositionSide,
+        price: float,
+        margin_usdt: float | None = None,
+        leverage: int | None = None,
+        signal_time: datetime | None = None,
+        alert_type: str = "MANUAL_OPEN",
+        alert_level: str = "A",
+        score: float = 0.0,
+    ) -> TradeRecord | None:
+        if not self.enabled:
+            logger.info("Skip futures open %s: live futures disabled", symbol)
+            return None
+        if self.db is None:
+            raise RuntimeError("LiveFuturesExecutor requires db for position mirror")
+        if price <= 0:
+            return None
+        if self._find_open(symbol, side):
+            logger.info("Skip futures open %s %s: already open", symbol, side)
+            return None
+        if self._open_count() >= self.max_open:
+            logger.info("Skip futures open %s: max open positions", symbol)
+            return None
+
+        lev = max(1, int(leverage or self.default_leverage))
+        margin = float(margin_usdt if margin_usdt is not None else self.fixed_margin_usdt)
+        if margin <= 0:
+            return None
+        notional = margin * lev
+        qty = notional / price
+        if qty <= 0:
+            return None
+
+        avail = self.get_wallet_balance()
+        if avail < margin * 0.5:
+            raise ValueError(f"insufficient futures wallet ({avail:.2f} < ~{margin:.2f})")
+
+        self._ensure_hedge_mode()
+        try:
+            self.set_margin_type(symbol)
+            self.set_leverage(symbol, lev)
+            if side == "LONG":
+                order = self.place_market_order(
+                    symbol=symbol, side="BUY", position_side="LONG", quantity=qty
+                )
+            else:
+                order = self.place_market_order(
+                    symbol=symbol, side="SELL", position_side="SHORT", quantity=qty
+                )
+        except Exception as exc:
+            logger.warning("Live futures OPEN failed %s %s: %s", symbol, side, exc)
+            return None
+
+        avg, filled, fee = self._parse_order(order)
+        if filled <= 0 or avg <= 0:
+            return None
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
+        # 实际占用保证金 ≈ 名义 / 杠杆
+        actual_margin = (filled * avg) / lev
+        now = signal_time or datetime.now(timezone.utc)
+        liq = estimate_liquidation_price(
+            side=side, entry_price=avg, leverage=lev, mmr=self.mmr
+        )
+        pos_id = self.db.insert_position(
+            conn,
+            {
+                "symbol": symbol,
+                "market": self.market,
+                "entry_price": avg,
+                "entry_cost_usdt": actual_margin,
+                "quantity": filled,
+                "peak_price": avg,
+                "entry_time": now.isoformat(),
+                "run_id": self.run_id,
+                "position_side": side,
+                "leverage": lev,
+                "margin_type": self.margin_type,
+                "margin_usdt": actual_margin,
+                "liquidation_price": liq,
+                "funding_paid_usdt": 0.0,
+                "trough_price": avg,
+                "open_fee_usdt": fee,
+                "exchange_order_id": exch_oid,
+            },
+        )
+        self._positions[pos_id] = {
+            "id": pos_id,
+            "symbol": symbol,
+            "market": self.market,
+            "entry_price": avg,
+            "entry_cost_usdt": actual_margin,
+            "quantity": filled,
+            "peak_price": avg,
+            "trough_price": avg,
+            "entry_time": now.isoformat(),
+            "status": "open",
+            "position_side": side,
+            "leverage": lev,
+            "margin_type": self.margin_type,
+            "margin_usdt": actual_margin,
+            "liquidation_price": liq,
+            "funding_paid_usdt": 0.0,
+            "open_fee_usdt": fee,
+            "run_id": self.run_id,
+            "exchange_order_id": exch_oid,
+        }
+        trade_side = "open_long" if side == "LONG" else "open_short"
+        order_no = make_order_no(trade_side, symbol, now)
+        trade_id = self.db.insert_trade(
+            conn,
+            {
+                "mode": self.mode,
+                "symbol": symbol,
+                "market": self.market,
+                "side": trade_side,
+                "price": avg,
+                "quantity": filled,
+                "cost_usdt": actual_margin,
+                "fee_usdt": fee,
+                "alert_type": alert_type,
+                "alert_level": alert_level,
+                "score": score,
+                "score_breakdown": {
+                    "leverage": lev,
+                    "notional": filled * avg,
+                    "position_side": side,
+                    "exchange": True,
+                },
+                "signal_time": now.isoformat(),
+                "position_id": pos_id,
+                "run_id": self.run_id,
+                "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
+            },
+        )
+        return TradeRecord(
+            id=trade_id,
+            symbol=symbol,
+            side=trade_side,
+            price=avg,
+            quantity=filled,
+            cost_usdt=actual_margin,
+            balance_after=self.get_wallet_balance(),
+            position_id=pos_id,
+            order_no=order_no,
+            fee_usdt=fee,
+        )
+
+    def close_position(
+        self,
+        conn: Any,
+        position_id: int,
+        *,
+        price: float,
+        pct: float = 100.0,
+        signal_time: datetime | None = None,
+        alert_type: str = "MANUAL_CLOSE",
+    ) -> TradeRecord | None:
+        if not self.enabled or self.db is None:
+            return None
+        pos = self._positions.get(position_id)
+        if not pos or pos.get("status") != "open":
+            row = self.db.get_position_by_id(conn, position_id)
+            if not row or row["status"] != "open" or row["market"] != self.market:
+                return None
+            pos = dict(row)
+            self._positions[position_id] = pos
+
+        side = str(pos.get("position_side") or "LONG").upper()
+        if side not in ("LONG", "SHORT"):
+            side = "LONG"
+        pct_clamped = max(1.0, min(100.0, float(pct)))
+        ratio = pct_clamped / 100.0
+        total_qty = float(pos["quantity"])
+        total_margin = float(pos.get("margin_usdt") or pos["entry_cost_usdt"])
+        sell_qty = total_qty * ratio
+        if sell_qty <= 0:
+            return None
+
+        try:
+            if side == "LONG":
+                order = self.place_market_order(
+                    symbol=pos["symbol"], side="SELL", position_side="LONG", quantity=sell_qty
+                )
+            else:
+                order = self.place_market_order(
+                    symbol=pos["symbol"], side="BUY", position_side="SHORT", quantity=sell_qty
+                )
+        except Exception as exc:
+            logger.warning("Live futures CLOSE failed %s: %s", pos["symbol"], exc)
+            return None
+
+        avg, filled, fee = self._parse_order(order)
+        if filled <= 0:
+            return None
+        exch_oid = order.get("orderId")
+        client_oid = order.get("clientOrderId")
+        # 用成交价算实现盈亏（交易所已扣费；fee 能拿到则并入）
+        entry = float(pos["entry_price"])
+        if side == "LONG":
+            gross = (avg - entry) * filled
+        else:
+            gross = (entry - avg) * filled
+        open_fee = float(pos.get("open_fee_usdt") or 0.0) * (filled / total_qty)
+        pnl_usdt = gross - fee - open_fee
+        sell_margin = total_margin * (filled / total_qty)
+        pnl_pct = (pnl_usdt / sell_margin * 100) if sell_margin else 0.0
+        now = signal_time or datetime.now(timezone.utc)
+
+        full_close = pct_clamped >= 99.99
+        if full_close:
+            pos["status"] = "closed"
+            self.db.close_position(conn, position_id, now)
+        else:
+            remain_qty = total_qty - filled
+            remain_margin = total_margin - sell_margin
+            pos["quantity"] = remain_qty
+            pos["margin_usdt"] = remain_margin
+            pos["entry_cost_usdt"] = remain_margin
+            pos["open_fee_usdt"] = float(pos.get("open_fee_usdt") or 0) - open_fee
+            self.db.update_position_size(
+                conn,
+                position_id,
+                quantity=remain_qty,
+                entry_cost_usdt=remain_margin,
+            )
+            self.db.update_position_futures_fields(
+                conn,
+                position_id,
+                margin_usdt=remain_margin,
+                open_fee_usdt=pos["open_fee_usdt"],
+            )
+
+        trade_side = "close_long" if side == "LONG" else "close_short"
+        order_no = make_order_no(trade_side, pos["symbol"], now)
+        trade_id = self.db.insert_trade(
+            conn,
+            {
+                "mode": self.mode,
+                "symbol": pos["symbol"],
+                "market": self.market,
+                "side": trade_side,
+                "price": avg,
+                "quantity": filled,
+                "cost_usdt": sell_margin,
+                "fee_usdt": fee,
+                "alert_type": alert_type,
+                "alert_level": "A",
+                "score": 0.0,
+                "score_breakdown": {"exchange": True, "close_pct": pct_clamped},
+                "signal_time": now.isoformat(),
+                "position_id": position_id,
+                "pnl_usdt": pnl_usdt,
+                "pnl_pct": pnl_pct,
+                "run_id": self.run_id,
+                "order_no": order_no,
+                "exchange_order_id": exch_oid,
+                "client_order_id": client_oid,
+            },
+        )
+        return TradeRecord(
+            id=trade_id,
+            symbol=pos["symbol"],
+            side=trade_side,
+            price=avg,
+            quantity=filled,
+            cost_usdt=sell_margin,
+            balance_after=self.get_wallet_balance(),
+            position_id=position_id,
+            pnl_usdt=pnl_usdt,
+            pnl_pct=pnl_pct,
+            order_no=order_no,
+            fee_usdt=fee,
+        )
+
+    def close_all(
+        self,
+        conn: Any,
+        prices: dict[str, float],
+        *,
+        signal_time: datetime | None = None,
+    ) -> list[TradeRecord]:
+        records: list[TradeRecord] = []
+        now = signal_time or datetime.now(timezone.utc)
+        for pos in list(self.get_open_positions()):
+            sym = pos["symbol"]
+            px = prices.get(sym) or float(pos["entry_price"])
+            rec = self.close_position(
+                conn,
+                int(pos["id"]),
+                price=float(px),
+                pct=100.0,
+                signal_time=now,
+                alert_type="CLOSE_ALL",
+            )
+            if rec:
+                records.append(rec)
+        return records
+
+    def mark_unrealized(self, pos: dict[str, Any], mark_price: float) -> dict[str, Any]:
+        side = str(pos.get("position_side") or "LONG").upper()
+        if side not in ("LONG", "SHORT"):
+            side = "LONG"
+        pnl_usdt, pnl_pct = unrealized_pnl_futures(
+            side=side,  # type: ignore[arg-type]
+            entry_price=float(pos["entry_price"]),
+            mark_price=mark_price,
+            quantity=float(pos["quantity"]),
+        )
+        notional = abs(float(pos["quantity"]) * mark_price)
+        out = dict(pos)
+        out["mark_price"] = mark_price
+        out["value_usdt"] = round(notional, 2)
+        out["pnl_usdt"] = round(pnl_usdt, 2)
+        out["pnl_pct"] = round(pnl_pct, 2)
+        return out
+
+    def update_extremes(
+        self,
+        conn: Any,
+        position_id: int,
+        *,
+        mark_price: float,
+    ) -> None:
+        if self.db is None:
+            return
+        pos = self._positions.get(position_id)
+        if not pos or pos.get("status") != "open":
+            return
+        mark = float(mark_price)
+        peak = float(pos.get("peak_price") or pos["entry_price"])
+        trough = float(pos.get("trough_price") or pos["entry_price"])
+        if mark > peak:
+            pos["peak_price"] = mark
+            self.db.update_position_peak(conn, position_id, mark)
+        if mark < trough:
+            pos["trough_price"] = mark
+            self.db.update_position_trough(conn, position_id, mark)
+
+    def settle_funding(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        """交易所自行结算资金费；本地不再扣减。"""
+        return []
+
+    # 兼容旧骨架调用
     def open_long(self, symbol: str, quantity: float, leverage: int | None = None) -> dict[str, Any]:
+        self._ensure_hedge_mode()
         self.set_margin_type(symbol)
         self.set_leverage(symbol, leverage)
         return self.place_market_order(
@@ -137,6 +589,7 @@ class LiveFuturesExecutor:
         )
 
     def open_short(self, symbol: str, quantity: float, leverage: int | None = None) -> dict[str, Any]:
+        self._ensure_hedge_mode()
         self.set_margin_type(symbol)
         self.set_leverage(symbol, leverage)
         return self.place_market_order(
@@ -145,18 +598,10 @@ class LiveFuturesExecutor:
 
     def close_long(self, symbol: str, quantity: float) -> dict[str, Any]:
         return self.place_market_order(
-            symbol=symbol,
-            side="SELL",
-            position_side="LONG",
-            quantity=quantity,
-            reduce_only=True,
+            symbol=symbol, side="SELL", position_side="LONG", quantity=quantity
         )
 
     def close_short(self, symbol: str, quantity: float) -> dict[str, Any]:
         return self.place_market_order(
-            symbol=symbol,
-            side="BUY",
-            position_side="SHORT",
-            quantity=quantity,
-            reduce_only=True,
+            symbol=symbol, side="BUY", position_side="SHORT", quantity=quantity
         )

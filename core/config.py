@@ -66,6 +66,37 @@ def apply_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
     if secret:
         cfg.setdefault("runtime", {})["internal_api_secret"] = secret
 
+    trading = cfg.setdefault("trading", {})
+    mode = os.environ.get("TRADING_MODE", "").strip().lower()
+    if mode:
+        if mode in ("demo", "binance-demo", "binance_demo_trading"):
+            mode = "binance_demo"
+        trading["mode"] = mode
+
+    live = trading.setdefault("live", {})
+    # Demo Trading 密钥（勿写入 config.yaml）
+    demo_key = os.environ.get("BINANCE_DEMO_API_KEY", "").strip()
+    demo_secret = os.environ.get("BINANCE_DEMO_API_SECRET", "").strip()
+    if demo_key:
+        live["demo_api_key"] = demo_key
+    if demo_secret:
+        live["demo_api_secret"] = demo_secret
+    # 实盘密钥（仅 trading.mode=live 时使用）
+    live_key = os.environ.get("BINANCE_API_KEY", "").strip()
+    live_secret = os.environ.get("BINANCE_API_SECRET", "").strip()
+    if live_key:
+        live["api_key"] = live_key
+    if live_secret:
+        live["api_secret"] = live_secret
+
+    spot_demo = os.environ.get("BINANCE_DEMO_SPOT_BASE_URL", "").strip()
+    fut_demo = os.environ.get("BINANCE_DEMO_FUTURES_BASE_URL", "").strip()
+    bcfg = cfg.setdefault("binance", {})
+    if spot_demo:
+        bcfg["demo_spot_base_url"] = spot_demo
+    if fut_demo:
+        bcfg["demo_futures_base_url"] = fut_demo
+
     return cfg
 
 

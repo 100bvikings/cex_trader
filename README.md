@@ -27,7 +27,7 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 > cp .env.example .env
 > ```
 >
-> 编辑 `.env` 填入 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`、`TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`、`INTERNAL_API_SECRET`。`.env` 含密钥，已在 `.gitignore` 中忽略；`config.yaml` 可直接提交与 pull。
+> 编辑 `.env` 填入 `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`、`TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`、`INTERNAL_API_SECRET`，以及币安 Demo Trading 的 `BINANCE_DEMO_API_KEY` / `BINANCE_DEMO_API_SECRET`（在 [demo.binance.com → API Management](https://demo.binance.com/en/my/settings/api-management) 创建）。`.env` 含密钥，已在 `.gitignore` 中忽略；**切勿把密钥贴到聊天**。
 
 ---
 
@@ -44,6 +44,8 @@ cp .env.example .env
 #   DASHBOARD_USERNAME / DASHBOARD_PASSWORD
 #   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
 #   INTERNAL_API_SECRET（生产务必改成随机串）
+#   TRADING_MODE=binance_demo
+#   BINANCE_DEMO_API_KEY / BINANCE_DEMO_API_SECRET（demo.binance.com 创建）
 
 # 2. VPS 公网访问：编辑 .env 中的 NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
 #    例如 http://YOUR_VPS_IP:8000 和 ws://YOUR_VPS_IP:8000
