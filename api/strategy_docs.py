@@ -25,6 +25,10 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
     telegram = cfg.get("telegram", {})
     buy = trading.get("buy_triggers", {})
     paper = trading.get("paper", {})
+    fut = trading.get("futures_paper", {})
+    fut_long = (fut.get("open_triggers") or {}).get("long", {}) or {}
+    fut_short = (fut.get("open_triggers") or {}).get("short", {}) or {}
+    fut_tech = fut.get("technical", {}) or {}
     sell_risk = scoring.get("sell_risk", {})
     sell_scoring = scoring.get("sell", {})
     resonance = alerts.get("resonance", {})
@@ -363,6 +367,93 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "value": "卖出告警发出后即刻调用模拟盘平仓，并关联 order_no",
                             },
                         ],
+                    },
+                ],
+            },
+            {
+                "id": "futures",
+                "title": "合约多空",
+                "sections": [
+                    {
+                        "title": "方向原则",
+                        "body": (
+                            "合约多空同时启用，不设固定偏好；由告警跟多、泵后衰竭开空、"
+                            "以及 K 线/均线/斐波那契/RSI/量能技术共振共同决定方向。"
+                            "多空共振分数接近时观望，避免强行偏多或偏空。"
+                        ),
+                        "items": [
+                            {
+                                "label": "开多",
+                                "value": (
+                                    f"{'开启' if fut_long.get('enabled', True) else '关闭'} · "
+                                    f"模式 {', '.join(fut_long.get('modes') or ['alert_follow', 'technical'])}"
+                                ),
+                            },
+                            {
+                                "label": "开空",
+                                "value": (
+                                    f"{'开启' if fut_short.get('enabled', True) else '关闭'} · "
+                                    f"模式 {', '.join(fut_short.get('modes') or ['exhaustion', 'technical'])}"
+                                ),
+                            },
+                            {
+                                "label": "保证金",
+                                "value": (
+                                    f"{fut.get('fixed_margin_usdt', 200)} USDT × "
+                                    f"{fut.get('default_leverage', 5)}x · "
+                                    f"{fut.get('margin_type', 'ISOLATED')}"
+                                ),
+                            },
+                        ],
+                    },
+                    {
+                        "title": "技术共振开仓",
+                        "formula": "同向信号数 ≥ min_signal_count 且 权重和 ≥ min_confluence → 开对应方向",
+                        "body": (
+                            f"{'已启用' if fut_tech.get('enabled', True) else '未启用'} · "
+                            f"周期 {fut_tech.get('interval', '1h')} · "
+                            f"冷却 {fut_tech.get('cooldown_minutes', 45)} 分钟 · "
+                            f"最少 {fut_tech.get('min_signal_count', 2)} 个同向信号。"
+                        ),
+                        "items": [
+                            {
+                                "label": "K 线形态",
+                                "value": (
+                                    "锤子/倒锤/吊颈/流星、乌云盖顶/刺透、晨星/暮星、"
+                                    "三白兵/三乌鸦、长上影/长下影、M顶/W底、突破/跌破等"
+                                ),
+                            },
+                            {
+                                "label": "均线",
+                                "value": "EMA 金叉偏多、死叉偏空",
+                            },
+                            {
+                                "label": "斐波那契",
+                                "value": (
+                                    f"回撤位 {fut_tech.get('fibonacci', {}).get('levels', [0.382, 0.5, 0.618])} "
+                                    "触支撑偏多、触阻力偏空"
+                                ),
+                            },
+                            {
+                                "label": "RSI",
+                                "value": (
+                                    f"≤{fut_tech.get('rsi', {}).get('oversold', 30)} 超卖偏多 · "
+                                    f"≥{fut_tech.get('rsi', {}).get('overbought', 70)} 超买偏空"
+                                ),
+                            },
+                            {
+                                "label": "量能",
+                                "value": "缩量下跌见底偏多 · 无量上涨见顶偏空",
+                            },
+                        ],
+                    },
+                    {
+                        "title": "泵后衰竭开空",
+                        "body": (
+                            f"记录 PUMP_USDT_M/RESONANCE 峰值后，"
+                            f"{fut_short.get('pump_lookback_hours', 6)} 小时内回撤 ≥ "
+                            f"{fut_short.get('pullback_pct', 8)}% 则开空。"
+                        ),
                     },
                 ],
             },

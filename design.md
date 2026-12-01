@@ -264,27 +264,25 @@ Spot / USDT-M 分开配置阈值（合约默认更高）。
 | 价 > EMA20 > EMA50 | +15 |
 | 价刚突破 EMA20 | +10 |
 
-**K 线形态（首期 6 种，插件式扩展）：**
+**K 线形态（插件式，默认启用常用高胜率反转/延续形态）：**
 
-| ID | 形态 | 得分 |
-|----|------|------|
-| `bullish_engulfing` | 看涨吞没 | +12 |
-| `bearish_engulfing` | 看跌吞没 | -8 |
-| `hammer` | 锤子线 | +8 |
-| `shooting_star` | 射击之星 | -10 |
-| `three_white_soldiers` | 三白兵：短影线 + 开盘高于前收 + 实体等高 + 收盘递增 | +10 |
-| `breakout_high` | 突破前高且收高位 | +10 |
+| ID | 形态 | 方向 | 典型得分 |
+|----|------|------|----------|
+| `bullish_engulfing` / `bearish_engulfing` | 吞没 | 多/空 | +12 / -8 |
+| `hammer` / `inverted_hammer` | 锤子 / 倒锤（底部） | 多 | +8 |
+| `hanging_man` / `shooting_star` | 吊颈 / 流星（顶部） | 空 | -8 / -10 |
+| `long_lower_shadow` / `long_upper_shadow` | 长下影 / 长上影 | 多/空 | ±8 |
+| `piercing_line` / `dark_cloud_cover` | 刺透 / 乌云盖顶 | 多/空 | ±12 |
+| `morning_star` / `evening_star` | 晨星 / 暮星 | 多/空 | ±12 |
+| `three_white_soldiers` / `three_black_crows` | 三白兵 / 三乌鸦 | 多/空 | ±10 |
+| `breakout_high` / `breakdown_low` | 突破前高 / 跌破前低 | 多/空 | ±10 |
+| `double_bottom` / `double_top` | W 底 / M 顶 | 多/空 | ±14 |
 
-各形态检测阈值在 `patterns.params.<pattern_id>` 配置（分值在 `patterns.scores`）。吞没形态为结构判定，无额外数值参数。
-
-| 形态 ID | 可配参数 |
-|---------|----------|
-| `hammer` | `min_lower_shadow_body_ratio`, `max_upper_shadow_body_ratio` |
-| `shooting_star` | `min_upper_shadow_body_ratio`, `max_lower_shadow_body_ratio` |
-| `three_white_soldiers` | `max_shadow_body_ratio`, `max_body_size_ratio` |
-| `breakout_high` | `lookback_bars`, `min_close_position` |
+各形态检测阈值在 `patterns.params.<pattern_id>` 配置（分值在 `patterns.scores`）。
 
 扩展方式：实现 `PatternDetector` 接口 → 注册到 registry → 在 config `active` 列表启用。
+
+**合约开仓（多空对称）：** `trading.futures_paper.open_triggers` 同时启用 long/short；`technical` 用形态+EMA 金叉/死叉+斐波那契支撑阻力+RSI+量能（缩量下跌/无量上涨）共振开仓，无固定方向偏好。
 
 ### 5.5 维度 4：筹码与杠杆
 
@@ -833,7 +831,7 @@ money/
 │   ├── patterns/
 │   │   ├── base.py                 # PatternDetector 接口
 │   │   ├── registry.py
-│   │   └── builtin.py              # 6 种形态
+│   │   └── builtin.py              # K 线形态插件（18+）
 │   ├── scoring/
 │   │   ├── engine.py
 │   │   ├── momentum.py
@@ -1147,7 +1145,7 @@ markers: []                        # 主图合并标记（见 18.3）
 | `web/src/components/SymbolChart.tsx` | 三图渲染、联动、focusTime |
 | `web/src/app/symbol/[symbol]/page.tsx` | 周期切换、告警定位状态 |
 | `core/indicators.py` | EMA / RSI / MACD |
-| `core/patterns/builtin.py` | 6 种 K 线形态 |
+| `core/patterns/builtin.py` | K 线形态插件（含乌云盖顶/M顶/锤子等） |
 
 ### 18.7 后续可扩展
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from core.models import Candle
@@ -34,6 +36,164 @@ def detect_ema_death_cross(
     price_cross_down = prev_close >= prev_slow and curr_close < curr_slow
     ema_cross_down = prev_fast >= prev_slow and curr_fast < curr_slow
     return price_cross_down and ema_cross_down
+
+
+def detect_ema_golden_cross(
+    closes: np.ndarray,
+    *,
+    fast_period: int = 20,
+    slow_period: int = 50,
+    skip_forming_bar: bool = False,
+) -> bool:
+    """收盘价上穿慢线，且快线上穿慢线（金叉）。"""
+    if skip_forming_bar:
+        i, j = -3, -2
+        need = slow_period + 3
+    else:
+        i, j = -2, -1
+        need = slow_period + 2
+    if len(closes) < need:
+        return False
+    ema_fast = ema(closes, fast_period)
+    ema_slow = ema(closes, slow_period)
+    prev_close = float(closes[i])
+    curr_close = float(closes[j])
+    prev_fast = float(ema_fast[i])
+    curr_fast = float(ema_fast[j])
+    prev_slow = float(ema_slow[i])
+    curr_slow = float(ema_slow[j])
+    price_cross_up = prev_close <= prev_slow and curr_close > curr_slow
+    ema_cross_up = prev_fast <= prev_slow and curr_fast > curr_slow
+    return price_cross_up and ema_cross_up
+
+
+def fibonacci_retracement_levels(
+    candles: list[Candle],
+    *,
+    lookback_bars: int = 48,
+    levels: list[float] | None = None,
+) -> dict[str, Any] | None:
+    """基于近 lookback 波段高低点计算回撤位。
+
+    若近端更接近高点（回撤中），按高→低算支撑位；更接近低点则按低→高算阻力位。
+    """
+    if len(candles) < max(10, lookback_bars // 2):
+        return None
+    window = candles[-lookback_bars:] if len(candles) >= lookback_bars else candles
+    hi = max(c.high for c in window)
+    lo = min(c.low for c in window)
+    if hi <= lo:
+        return None
+    price = float(window[-1].close)
+    span = hi - lo
+    lvl = levels or [0.236, 0.382, 0.5, 0.618, 0.786]
+    # 当前更靠近高点 → 下行回撤看支撑；更靠近低点 → 上行回撤看阻力
+    near_high = (hi - price) <= (price - lo)
+    out_levels: dict[str, float] = {}
+    for r in lvl:
+        if near_high:
+            out_levels[f"{r:g}"] = hi - span * r
+        else:
+            out_levels[f"{r:g}"] = lo + span * r
+    return {
+        "swing_high": hi,
+        "swing_low": lo,
+        "near_high": near_high,
+        "levels": out_levels,
+        "price": price,
+    }
+
+
+def nearest_fib_touch(
+    candles: list[Candle],
+    *,
+    lookback_bars: int = 48,
+    levels: list[float] | None = None,
+    tolerance_pct: float = 0.4,
+) -> dict[str, Any] | None:
+    """现价贴近斐波那契位时返回触碰信息（支撑 bounce / 阻力 reject）。"""
+    fib = fibonacci_retracement_levels(
+        candles, lookback_bars=lookback_bars, levels=levels
+    )
+    if not fib:
+        return None
+    price = float(fib["price"])
+    best: tuple[float, str, float] | None = None  # dist_pct, level_key, level_price
+    for key, lvl_price in fib["levels"].items():
+        if lvl_price <= 0:
+            continue
+        dist = abs(price - lvl_price) / lvl_price * 100
+        if dist <= tolerance_pct and (best is None or dist < best[0]):
+            best = (dist, key, float(lvl_price))
+    if not best:
+        return None
+    # 下行波段中贴近位 → 支撑；上行波段贴近位 → 阻力
+    kind = "support" if fib["near_high"] else "resistance"
+    return {
+        "kind": kind,
+        "level": best[1],
+        "level_price": best[2],
+        "distance_pct": best[0],
+        "swing_high": fib["swing_high"],
+        "swing_low": fib["swing_low"],
+    }
+
+
+def volume_ma(candles: list[Candle], period: int = 20) -> float | None:
+    if len(candles) < period:
+        return None
+    window = candles[-period:]
+    return sum(c.volume for c in window) / period
+
+
+def detect_dry_up_rise(
+    candles: list[Candle],
+    *,
+    lookback: int = 5,
+    vol_ma_period: int = 20,
+    max_vol_ratio: float = 0.7,
+    min_price_change_pct: float = 1.5,
+) -> bool:
+    """无量上涨：近 lookback 收涨，但成交量低于均量 → 常见见顶信号。"""
+    if len(candles) < max(lookback + 1, vol_ma_period):
+        return False
+    start = candles[-(lookback + 1)].close
+    end = candles[-1].close
+    if start <= 0:
+        return False
+    chg = (end - start) / start * 100
+    if chg < min_price_change_pct:
+        return False
+    vma = volume_ma(candles[:-1] if len(candles) > vol_ma_period else candles, vol_ma_period)
+    if not vma or vma <= 0:
+        return False
+    recent_vol = sum(c.volume for c in candles[-lookback:]) / lookback
+    return recent_vol / vma <= max_vol_ratio
+
+
+def detect_shrink_decline(
+    candles: list[Candle],
+    *,
+    lookback: int = 5,
+    vol_ma_period: int = 20,
+    max_vol_ratio: float = 0.7,
+    min_price_change_pct: float = 1.5,
+) -> bool:
+    """缩量下跌：近 lookback 收跌且量能萎缩 → 常见见底信号。"""
+    if len(candles) < max(lookback + 1, vol_ma_period):
+        return False
+    start = candles[-(lookback + 1)].close
+    end = candles[-1].close
+    if start <= 0:
+        return False
+    chg = (end - start) / start * 100
+    if chg > -min_price_change_pct:
+        return False
+    vma = volume_ma(candles[:-1] if len(candles) > vol_ma_period else candles, vol_ma_period)
+    if not vma or vma <= 0:
+        return False
+    recent_vol = sum(c.volume for c in candles[-lookback:]) / lookback
+    return recent_vol / vma <= max_vol_ratio
 
 
 def ema(values: np.ndarray, period: int) -> np.ndarray:
