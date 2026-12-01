@@ -309,6 +309,63 @@ trading:
     enabled: true
     min_new_score: 58
     score_edge: 0
+  # 盈利管理：亏小钱赚大钱；现货偏长线、合约偏短线
+  profit_management:
+    spot:
+      style: swing
+      stop_loss_pct: 8
+      take_profit_ladder:
+        enabled: true
+        levels:
+          - {pnl_pct: 12, close_pct: 30}
+          - {pnl_pct: 25, close_pct: 30}
+      keep_core_pct: 40
+      core_exit_require_ma_and_pattern: true
+      core_exit_min_pnl_pct: -1
+      core_ma_period: 25
+      core_ma_kind: sma
+      spike_scalp:
+        enabled: true
+        min_pnl_pct: 5
+        lookback_bars: 3
+        long_spike_pct: 8
+        close_pct: 25
+    futures:
+      style: short_term
+      stop_loss_pct: 4
+      max_hold_hours: 24
+      patrol_interval: "15m"
+      patrol_kline_limit: 80
+      take_profit_ladder:
+        enabled: true
+        levels:
+          - {pnl_pct: 6, close_pct: 40}
+          - {pnl_pct: 12, close_pct: 30}
+      keep_core_pct: 30
+      core_exit_require_ma_and_pattern: true
+      core_exit_min_pnl_pct: -1
+      core_ma_period: 25
+      core_ma_kind: sma
+      spike_scalp:
+        enabled: true
+        min_pnl_pct: 3
+        lookback_bars: 3
+        long_spike_pct: 5
+        short_dump_pct: 5
+        rsi_oversold: 30
+        close_pct: 40
+    sector_rotation:
+      enabled: true
+      top_n_sectors: 2
+      min_avg_change_pct: 3
+      score_bonus: 8
+      size_mult: 1.15
+    hedge:
+      enabled: false
+      min_spot_score: 58
+      max_spot_score: 72
+      futures_margin_usdt: 50
+      hedge_side: SHORT
   futures_paper:
     enabled: true
     initial_balance_usdt: 0
@@ -389,12 +446,12 @@ trading:
         shrink_decline_long: true
         dry_up_rise_short: true
     risk:
-      # 方向错了果断止损；均线支撑/压力失效优先离场
-      stop_loss_pct: 5
+      # 开仓即止损；细档位见 profit_management.futures
+      stop_loss_pct: 4
       take_profit_pct: 9000
-      trailing_stop_pct: 12
-      min_peak_arm_pct: 5
-      max_hold_hours: 48
+      trailing_stop_pct: 10
+      min_peak_arm_pct: 4
+      max_hold_hours: 24
       hard_rules_override: true
       ma_invalidation:
         enabled: true

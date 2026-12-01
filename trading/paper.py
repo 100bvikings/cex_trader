@@ -298,6 +298,13 @@ class PaperTradingExecutor:
             cost = self.fixed_usdt
         if self.max_position_pct_equity < 1.0:
             cost = min(cost, equity * self.max_position_pct_equity)
+        # 热点板块仓位加权（默认 1.0；由评分 details.size_mult 注入）
+        try:
+            mult = float((signal.score.details or {}).get("size_mult") or 1.0)
+        except (TypeError, ValueError):
+            mult = 1.0
+        if mult > 0 and abs(mult - 1.0) > 1e-9:
+            cost *= mult
         return min(cost, bal)
 
     def is_buy_locked(self, symbol: str) -> bool:
