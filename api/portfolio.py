@@ -198,6 +198,49 @@ def _wallet_balance(
     return float(row["balance_usdt"]) if row else default
 
 
+def _merge_exchange_spot_holdings(
+    *,
+    config: dict[str, Any] | None,
+    conn: sqlite3.Connection,
+    rest: BinanceRestClient | None,
+    by_symbol: dict[str, dict[str, float]],
+) -> None:
+    """用交易所现货非 USDT 余额补齐/覆盖本地持仓数量（本地已清时也能算市值）。"""
+    if not is_exchange_execution(config):
+        return
+    from trading.exchange_balances import fetch_spot_asset_balances
+
+    assets = fetch_spot_asset_balances(config or {}, include_usdt=False)
+    if not assets:
+        return
+    need_marks: list[str] = []
+    for row in assets:
+        asset = str(row.get("asset") or "").upper()
+        qty = float(row.get("total") or 0)
+        if not asset or qty <= 0:
+            continue
+        symbol = f"{asset}USDT"
+        bucket = by_symbol.setdefault(
+            symbol,
+            {"quantity": 0.0, "entry_cost_usdt": 0.0, "entry_price": 0.0},
+        )
+        # 交易所数量为准（本地记录可能已被强制清掉）
+        if qty >= float(bucket["quantity"]):
+            bucket["quantity"] = qty
+            if bucket["entry_price"] <= 0 and bucket["entry_cost_usdt"] <= 0:
+                need_marks.append(symbol)
+    if need_marks:
+        marks = resolve_mark_prices(conn, sorted(set(need_marks)), rest, {}, market="spot")
+        for symbol in need_marks:
+            bucket = by_symbol.get(symbol)
+            if not bucket:
+                continue
+            px = float(marks.get(symbol) or 0)
+            if px > 0:
+                bucket["entry_price"] = px
+                bucket["entry_cost_usdt"] = float(bucket["quantity"]) * px
+
+
 def build_portfolio(
     conn: sqlite3.Connection,
     *,
@@ -233,18 +276,6 @@ def build_portfolio(
     spot_positions = [p for p in positions if (p.get("market") or "spot") == "spot"]
     futures_positions = [p for p in positions if p.get("market") == "usdt_m"]
 
-    spot_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in spot_positions}
-    spot_symbols = sorted({p["symbol"] for p in spot_positions})
-    spot_marks = resolve_mark_prices(
-        conn, spot_symbols, rest, spot_fallbacks, market="spot"
-    )
-
-    fut_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in futures_positions}
-    fut_symbols = sorted({p["symbol"] for p in futures_positions})
-    fut_marks = resolve_mark_prices(
-        conn, fut_symbols, rest, fut_fallbacks, market="usdt_m"
-    )
-
     by_symbol: dict[str, dict[str, float]] = {}
     for pos in spot_positions:
         sym = pos["symbol"]
@@ -255,13 +286,33 @@ def build_portfolio(
         bucket["quantity"] += float(pos["quantity"])
         bucket["entry_cost_usdt"] += float(pos["entry_cost_usdt"])
 
+    _merge_exchange_spot_holdings(
+        config=config, conn=conn, rest=rest, by_symbol=by_symbol
+    )
+
+    spot_fallbacks = {
+        sym: float(agg["entry_price"] or 0) for sym, agg in by_symbol.items()
+    }
+    spot_symbols = sorted(by_symbol.keys())
+    spot_marks = resolve_mark_prices(
+        conn, spot_symbols, rest, spot_fallbacks, market="spot"
+    )
+
+    fut_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in futures_positions}
+    fut_symbols = sorted({p["symbol"] for p in futures_positions})
+    fut_marks = resolve_mark_prices(
+        conn, fut_symbols, rest, fut_fallbacks, market="usdt_m"
+    )
+
     coin_holdings: list[dict[str, Any]] = []
     positions_value = 0.0
     for sym, agg in by_symbol.items():
         price = spot_marks.get(sym, agg["entry_price"])
+        if not price or price <= 0:
+            continue
         quantity = agg["quantity"]
         value = quantity * price
-        entry_cost = agg["entry_cost_usdt"]
+        entry_cost = agg["entry_cost_usdt"] or value
         pnl_usdt, pnl_pct = unrealized_pnl(entry_cost, quantity, price, fee_rate)
         positions_value += value
         coin_holdings.append(

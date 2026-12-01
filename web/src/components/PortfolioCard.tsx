@@ -107,12 +107,21 @@ export default function PortfolioCard({
         )}
       </div>
       <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-bn-muted">
-        <span>现货现金 {fmtUsd(wallets?.spot ?? cashUsdt)}</span>
-        <span>· 现货持仓 {fmtUsd(positionsValueUsdt)}</span>
+        <span>
+          现货 {fmtUsd((wallets?.spot ?? cashUsdt) + positionsValueUsdt)}
+          <span className="text-bn-muted/80">
+            {" "}
+            （现金 {fmtUsd(wallets?.spot ?? cashUsdt)} · 持仓 {fmtUsd(positionsValueUsdt)}）
+          </span>
+        </span>
         {wallets && (
           <>
-            <span>· 合约钱包 {fmtUsd(wallets.usdt_m)}</span>
-            {futuresEquityUsdt !== undefined && <span>· 合约权益 {fmtUsd(futuresEquityUsdt)}</span>}
+            <span>
+              · 合约 {fmtUsd(futuresEquityUsdt ?? wallets.usdt_m)}
+              {futuresEquityUsdt !== undefined && futuresEquityUsdt !== wallets.usdt_m && (
+                <span className="text-bn-muted/80"> （可用 {fmtUsd(wallets.usdt_m)}）</span>
+              )}
+            </span>
           </>
         )}
       </div>

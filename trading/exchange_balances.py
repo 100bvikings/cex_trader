@@ -59,21 +59,54 @@ def _futures_client(config: dict[str, Any]) -> BinanceSignedClient:
     )
 
 
-def fetch_spot_free_usdt(config: dict[str, Any]) -> float | None:
+def fetch_spot_account(config: dict[str, Any]) -> dict[str, Any] | None:
+    """返回现货账户原始 payload（含 balances）；失败返回 None。"""
     client = None
     try:
         client = _spot_client(config)
         data = client.request("GET", "/api/v3/account", signed=True)
-        for bal in data.get("balances", []):
-            if bal.get("asset") == "USDT":
-                return float(bal.get("free") or 0)
-        return 0.0
+        return data if isinstance(data, dict) else None
     except Exception as exc:
-        logger.warning("Direct spot USDT balance fetch failed: %s", exc)
+        logger.warning("Direct spot account fetch failed: %s", exc)
         return None
     finally:
         if client is not None:
             client.close()
+
+
+def fetch_spot_free_usdt(config: dict[str, Any]) -> float | None:
+    data = fetch_spot_account(config)
+    if data is None:
+        return None
+    for bal in data.get("balances", []):
+        if bal.get("asset") == "USDT":
+            return float(bal.get("free") or 0)
+    return 0.0
+
+
+def fetch_spot_asset_balances(
+    config: dict[str, Any],
+    *,
+    include_usdt: bool = False,
+) -> list[dict[str, float | str]] | None:
+    """现货非零资产列表：[{asset, free, locked, total}, ...]。"""
+    data = fetch_spot_account(config)
+    if data is None:
+        return None
+    out: list[dict[str, float | str]] = []
+    for bal in data.get("balances", []) or []:
+        asset = str(bal.get("asset") or "").upper()
+        if not asset:
+            continue
+        if not include_usdt and asset == "USDT":
+            continue
+        free = float(bal.get("free") or 0)
+        locked = float(bal.get("locked") or 0)
+        total = free + locked
+        if total <= 0:
+            continue
+        out.append({"asset": asset, "free": free, "locked": locked, "total": total})
+    return out
 
 
 def fetch_futures_available_usdt(config: dict[str, Any]) -> float | None:
