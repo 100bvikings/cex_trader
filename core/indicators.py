@@ -207,6 +207,224 @@ def ema(values: np.ndarray, period: int) -> np.ndarray:
     return out
 
 
+def sma(values: np.ndarray, period: int) -> np.ndarray:
+    n = len(values)
+    out = np.full(n, np.nan)
+    if n < period or period <= 0:
+        return out
+    csum = np.cumsum(values, dtype=float)
+    out[period - 1 :] = (csum[period - 1 :] - np.concatenate(([0.0], csum[:-period]))) / period
+    return out
+
+
+def ma_line(values: np.ndarray, period: int, *, kind: str = "sma") -> np.ndarray:
+    return ema(values, period) if str(kind).lower() == "ema" else sma(values, period)
+
+
+def ma_slope_pct(ma: np.ndarray, lookback: int = 5) -> float | None:
+    if len(ma) < lookback + 1:
+        return None
+    a = float(ma[-(lookback + 1)])
+    b = float(ma[-1])
+    if np.isnan(a) or np.isnan(b) or a == 0:
+        return None
+    return (b - a) / abs(a) * 100
+
+
+def is_uptrend_by_ma(
+    closes: np.ndarray,
+    *,
+    period: int = 25,
+    kind: str = "sma",
+    slope_lookback: int = 5,
+    min_slope_pct: float = 0.0,
+    align_periods: list[int] | None = None,
+) -> bool:
+    """上升趋势：价在 MA25 上方且均线向上；可选三均线多头排列。"""
+    if len(closes) < period + slope_lookback + 1:
+        return False
+    mid = ma_line(closes, period, kind=kind)
+    price = float(closes[-1])
+    m = float(mid[-1])
+    if np.isnan(m) or price < m:
+        return False
+    slope = ma_slope_pct(mid, slope_lookback)
+    if slope is None or slope < min_slope_pct:
+        return False
+    periods = align_periods or []
+    if len(periods) >= 3:
+        f, a, s = (ma_line(closes, int(p), kind=kind) for p in periods[:3])
+        if any(np.isnan(x[-1]) for x in (f, a, s)):
+            return False
+        if not (float(f[-1]) >= float(a[-1]) >= float(s[-1])):
+            return False
+    return True
+
+
+def is_downtrend_by_ma(
+    closes: np.ndarray,
+    *,
+    period: int = 25,
+    kind: str = "sma",
+    slope_lookback: int = 5,
+    max_slope_pct: float = 0.0,
+    align_periods: list[int] | None = None,
+) -> bool:
+    """下跌趋势：价在 MA25 下方或均线向下；可选三均线空头排列。"""
+    if len(closes) < period + slope_lookback + 1:
+        return False
+    mid = ma_line(closes, period, kind=kind)
+    price = float(closes[-1])
+    m = float(mid[-1])
+    if np.isnan(m):
+        return False
+    slope = ma_slope_pct(mid, slope_lookback)
+    bear_price = price < m
+    bear_slope = slope is not None and slope <= max_slope_pct
+    aligned = False
+    periods = align_periods or []
+    if len(periods) >= 3:
+        f, a, s = (ma_line(closes, int(p), kind=kind) for p in periods[:3])
+        if not any(np.isnan(x[-1]) for x in (f, a, s)):
+            aligned = float(f[-1]) <= float(a[-1]) <= float(s[-1])
+    return bool((bear_price and bear_slope) or aligned)
+
+
+def detect_ma_pullback_hold(
+    candles: list[Candle],
+    *,
+    period: int = 25,
+    kind: str = "sma",
+    touch_tol_pct: float = 1.2,
+    break_tol_pct: float = 0.15,
+) -> dict[str, Any] | None:
+    """上升趋势中回撤至 MA 附近但收盘未有效跌破 → 支撑位做多结构。"""
+    if len(candles) < period + 6:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    mid = ma_line(closes, period, kind=kind)
+    if np.isnan(mid[-1]):
+        return None
+    # 至少：价在均线上方（或轻微刺穿后收回），均线不向下
+    slope = ma_slope_pct(mid, 5)
+    if slope is None or slope < 0:
+        return None
+    ma_v = float(mid[-1])
+    if ma_v <= 0:
+        return None
+    cur = candles[-1]
+    dist_close = (float(cur.close) - ma_v) / ma_v * 100
+    dist_low = (float(cur.low) - ma_v) / ma_v * 100
+    # 贴近：收盘在均线上方附近，或下影触及均线
+    near = (-break_tol_pct <= dist_close <= touch_tol_pct) or (
+        dist_low <= touch_tol_pct and dist_close >= -break_tol_pct
+    )
+    # 允许下影短暂刺穿，但收盘不得有效跌破
+    held = float(cur.close) >= ma_v * (1 - break_tol_pct / 100)
+    if not (near and held):
+        return None
+    return {
+        "ma": ma_v,
+        "distance_pct": dist_close,
+        "period": period,
+        "kind": kind,
+    }
+
+
+def detect_ma_breakdown(
+    candles: list[Candle],
+    *,
+    period: int = 25,
+    kind: str = "sma",
+    confirm_close: bool = True,
+) -> dict[str, Any] | None:
+    """K 线向下跌破 MA（前收在上、今收在下）。"""
+    if len(candles) < period + 2:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    mid = ma_line(closes, period, kind=kind)
+    if np.isnan(mid[-1]) or np.isnan(mid[-2]):
+        return None
+    prev_ma, cur_ma = float(mid[-2]), float(mid[-1])
+    prev_c, cur_c = float(closes[-2]), float(closes[-1])
+    if prev_ma <= 0 or cur_ma <= 0:
+        return None
+    crossed = prev_c >= prev_ma and cur_c < cur_ma
+    if not crossed:
+        return None
+    if confirm_close and cur_c >= cur_ma:
+        return None
+    return {
+        "ma": cur_ma,
+        "break_pct": (cur_ma - cur_c) / cur_ma * 100,
+        "period": period,
+        "kind": kind,
+    }
+
+
+def detect_ma_angles_expanding(
+    closes: np.ndarray,
+    *,
+    periods: list[int] | tuple[int, ...] = (7, 25, 99),
+    kind: str = "sma",
+    lookback: int = 3,
+    min_expand_pct: float = 0.05,
+) -> dict[str, Any] | None:
+    """三根均线开口扩大（空头：快<中<慢，间距随时间变大）。"""
+    if len(periods) < 3:
+        return None
+    need = max(periods) + lookback + 1
+    if len(closes) < need:
+        return None
+    lines = [ma_line(closes, int(p), kind=kind) for p in periods[:3]]
+    if any(np.isnan(line[-1]) or np.isnan(line[-(lookback + 1)]) for line in lines):
+        return None
+    fast, mid, slow = lines
+    # 当前空头排列
+    if not (float(fast[-1]) < float(mid[-1]) < float(slow[-1])):
+        return None
+    gap_fast_mid_now = float(mid[-1]) - float(fast[-1])
+    gap_mid_slow_now = float(slow[-1]) - float(mid[-1])
+    gap_fast_mid_prev = float(mid[-(lookback + 1)]) - float(fast[-(lookback + 1)])
+    gap_mid_slow_prev = float(slow[-(lookback + 1)]) - float(mid[-(lookback + 1)])
+    if gap_fast_mid_prev <= 0 or gap_mid_slow_prev <= 0:
+        return None
+    expand_fm = (gap_fast_mid_now - gap_fast_mid_prev) / gap_fast_mid_prev * 100
+    expand_ms = (gap_mid_slow_now - gap_mid_slow_prev) / gap_mid_slow_prev * 100
+    if expand_fm < min_expand_pct or expand_ms < min_expand_pct:
+        return None
+    return {
+        "periods": list(periods[:3]),
+        "expand_fast_mid_pct": expand_fm,
+        "expand_mid_slow_pct": expand_ms,
+    }
+
+
+def ma_invalidated(
+    candles: list[Candle],
+    *,
+    side: str,
+    period: int = 25,
+    kind: str = "sma",
+    break_tol_pct: float = 0.3,
+) -> bool:
+    """支撑/压力位失效：多头收盘有效跌破 MA；空头收盘有效站回 MA 上方。"""
+    if len(candles) < period + 1:
+        return False
+    closes = np.array([c.close for c in candles], dtype=float)
+    mid = ma_line(closes, period, kind=kind)
+    ma_v = float(mid[-1])
+    if ma_v <= 0 or np.isnan(ma_v):
+        return False
+    px = float(closes[-1])
+    side_u = str(side).upper()
+    if side_u == "LONG":
+        return px < ma_v * (1 - break_tol_pct / 100)
+    if side_u == "SHORT":
+        return px > ma_v * (1 + break_tol_pct / 100)
+    return False
+
+
 def rsi(closes: np.ndarray, period: int = 14) -> np.ndarray:
     n = len(closes)
     out = np.full(n, np.nan)

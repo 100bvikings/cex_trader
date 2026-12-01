@@ -282,7 +282,12 @@ Spot / USDT-M 分开配置阈值（合约默认更高）。
 
 扩展方式：实现 `PatternDetector` 接口 → 注册到 registry → 在 config `active` 列表启用。
 
-**合约开仓（多空对称）：** `trading.futures_paper.open_triggers` 同时启用 long/short；`technical` 用形态+EMA 金叉/死叉+斐波那契支撑阻力+RSI+量能（缩量下跌/无量上涨）共振开仓，无固定方向偏好。
+**合约开仓（多空对称）：** `trading.futures_paper.open_triggers` 同时启用 long/short。技术开仓硬规则：
+
+- **做多**：1h/4h 上升趋势中，价格回撤 `MA25` 附近且收盘未跌破 + 看涨 K 线。
+- **做空**：下跌趋势中跌破 `MA25` + `7/25/99` 开口扩大 + 看跌 K 线。
+- 斐波那契 / RSI / 量能仅作加分过滤；`require_ma_and_pattern: true`。
+- 止损：固定止损 + `MA25` 支撑/压力失效（`FUT_MA_INVALIDATION`）果断离场。
 
 ### 5.5 维度 4：筹码与杠杆
 

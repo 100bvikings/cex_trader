@@ -1,4 +1,4 @@
-"""合约多空技术策略：形态 + 均线 + 斐波那契 + RSI + 量能 共振开仓。"""
+"""合约多空技术策略：均线结构 + K 线形态必须同时满足才入场。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ from core.indicators import (
     detect_dry_up_rise,
     detect_ema_death_cross,
     detect_ema_golden_cross,
+    detect_ma_angles_expanding,
+    detect_ma_breakdown,
+    detect_ma_pullback_hold,
     detect_shrink_decline,
+    is_downtrend_by_ma,
+    is_uptrend_by_ma,
     nearest_fib_touch,
     rsi,
 )
@@ -37,6 +42,10 @@ class TechnicalEvaluation:
     short_score: float = 0.0
     rsi: float | None = None
 
+    def has_kind(self, side: Side, kind: str) -> bool:
+        hits = self.long_hits if side == "LONG" else self.short_hits
+        return any(h.kind == kind for h in hits)
+
     @property
     def preferred_side(self) -> Side | None:
         if self.long_score <= 0 and self.short_score <= 0:
@@ -53,67 +62,174 @@ def _tech_cfg(config: dict[str, Any]) -> dict[str, Any]:
     return fut.get("technical", {}) or {}
 
 
+def _pattern_hits(
+    candles: list[Candle],
+    config: dict[str, Any],
+    tech: dict[str, Any],
+) -> tuple[list[ConfluenceHit], list[ConfluenceHit]]:
+    long_hits: list[ConfluenceHit] = []
+    short_hits: list[ConfluenceHit] = []
+    pat_cfg = tech.get("patterns", {})
+    if not pat_cfg.get("enabled", True):
+        return long_hits, short_hits
+    scoring_pat = (
+        config.get("scoring", {})
+        .get("dimensions", {})
+        .get("technical", {})
+        .get("patterns", {})
+    )
+    active = list(pat_cfg.get("active") or scoring_pat.get("active") or [])
+    scores_map = dict(scoring_pat.get("scores") or {})
+    params_map = dict(scoring_pat.get("params") or {})
+    for k, v in (pat_cfg.get("params") or {}).items():
+        params_map[k] = {**(params_map.get(k) or {}), **v}
+    for h in detect_patterns(candles, active, scores_map, params_map):
+        weight = max(1.0, abs(float(h.score)) / 10.0) if h.score else 1.0
+        hit = ConfluenceHit("pattern", h.pattern_id, weight=weight)
+        if h.direction == "bull":
+            long_hits.append(hit)
+        else:
+            short_hits.append(hit)
+    return long_hits, short_hits
+
+
 def evaluate_futures_technical(
     candles: list[Candle],
     config: dict[str, Any],
     *,
     symbol: str = "",
+    trend_candles: list[Candle] | None = None,
 ) -> TechnicalEvaluation:
-    """对一组合约 K 线做多空共振评估（无方向偏好）。"""
+    """对一组合约 K 线做多空评估。
+
+    核心规则：
+    - 做多：上升趋势中回撤 MA25 附近未跌破 + 看涨 K 线
+    - 做空：下跌趋势中跌破 MA25 + 三均线开口扩大 + 看跌 K 线
+    """
     out = TechnicalEvaluation()
     tech = _tech_cfg(config)
     if not tech.get("enabled", True):
         return out
-    if len(candles) < 30:
+    ma_cfg = tech.get("ma", {}) or {}
+    ma_period = int(ma_cfg.get("key_period", 25))
+    triple_periods = [int(x) for x in (ma_cfg.get("triple_periods") or [7, 25, 99])]
+    # 入场主周期只需覆盖 MA25；三均线开口在数据不足时自动跳过
+    need = max(ma_period + 10, 40)
+    if len(candles) < need:
         return out
 
     closes = np.array([c.close for c in candles], dtype=float)
+    trend_cs = trend_candles if trend_candles and len(trend_candles) >= need else candles
+    trend_closes = np.array([c.close for c in trend_cs], dtype=float)
+
     ind_cfg = config.get("indicators", {})
     rsi_period = int(ind_cfg.get("rsi_period", 14))
     rsi_vals = rsi(closes, rsi_period)
     cur_rsi = float(rsi_vals[-1]) if len(rsi_vals) and not np.isnan(rsi_vals[-1]) else None
     out.rsi = cur_rsi
 
-    # ---- K 线形态 ----
-    pat_cfg = tech.get("patterns", {})
-    if pat_cfg.get("enabled", True):
-        scoring_pat = (
-            config.get("scoring", {})
-            .get("dimensions", {})
-            .get("technical", {})
-            .get("patterns", {})
-        )
-        active = list(pat_cfg.get("active") or scoring_pat.get("active") or [])
-        scores_map = dict(scoring_pat.get("scores") or {})
-        params_map = dict(scoring_pat.get("params") or {})
-        # 允许 technical.patterns.params 覆盖
-        for k, v in (pat_cfg.get("params") or {}).items():
-            params_map[k] = {**(params_map.get(k) or {}), **v}
-        hits = detect_patterns(candles, active, scores_map, params_map)
-        for h in hits:
-            # 单一明确形态至少计 1.0，便于与 min_confluence 对齐
-            weight = max(1.0, abs(float(h.score)) / 10.0) if h.score else 1.0
-            hit = ConfluenceHit("pattern", h.pattern_id, weight=weight)
-            if h.direction == "bull":
-                out.long_hits.append(hit)
-            else:
-                out.short_hits.append(hit)
+    kind = str(ma_cfg.get("kind", "sma"))
+    triple = triple_periods
+    touch_tol = float(ma_cfg.get("pullback_touch_tol_pct", 1.2))
+    break_tol = float(ma_cfg.get("pullback_break_tol_pct", 0.15))
 
-    # ---- 均线金叉/死叉 ----
-    ma_cfg = tech.get("ma", {})
+    # ---- K 线形态（必须）----
+    pat_long, pat_short = _pattern_hits(candles, config, tech)
+    out.long_hits.extend(pat_long)
+    out.short_hits.extend(pat_short)
+
+    # ---- 均线主结构（必须）----
     if ma_cfg.get("enabled", True):
-        fast = int(ma_cfg.get("fast_period", (ind_cfg.get("ema") or [20, 50])[0]))
-        slow = int(ma_cfg.get("slow_period", (ind_cfg.get("ema") or [20, 50])[-1]))
-        if ma_cfg.get("golden_cross_long", True) and detect_ema_golden_cross(
-            closes, fast_period=fast, slow_period=slow
-        ):
-            out.long_hits.append(ConfluenceHit("ma", f"EMA{fast}/{slow}金叉", weight=1.5))
-        if ma_cfg.get("death_cross_short", True) and detect_ema_death_cross(
-            closes, fast_period=fast, slow_period=slow
-        ):
-            out.short_hits.append(ConfluenceHit("ma", f"EMA{fast}/{slow}死叉", weight=1.5))
+        slope_lb = int(ma_cfg.get("slope_lookback", 5))
+        min_up = float(ma_cfg.get("min_up_slope_pct", 0.0))
+        max_dn = float(ma_cfg.get("max_down_slope_pct", 0.0))
+        # 趋势用上一根收盘判断，避免回撤当根短暂贴近/刺穿均线导致趋势判定失败
+        prior_closes = closes[:-1] if len(closes) > ma_period + slope_lb + 2 else closes
+        prior_trend = (
+            trend_closes[:-1]
+            if len(trend_closes) > ma_period + slope_lb + 2
+            else trend_closes
+        )
+        uptrend = is_uptrend_by_ma(
+            prior_trend,
+            period=ma_period,
+            kind=kind,
+            slope_lookback=slope_lb,
+            min_slope_pct=min_up,
+            align_periods=triple if ma_cfg.get("require_triple_align_trend", False) else None,
+        ) or is_uptrend_by_ma(
+            prior_closes,
+            period=ma_period,
+            kind=kind,
+            slope_lookback=slope_lb,
+            min_slope_pct=min_up,
+        )
+        downtrend = is_downtrend_by_ma(
+            prior_trend,
+            period=ma_period,
+            kind=kind,
+            slope_lookback=slope_lb,
+            max_slope_pct=max_dn,
+            align_periods=triple,
+        ) or is_downtrend_by_ma(
+            prior_closes,
+            period=ma_period,
+            kind=kind,
+            slope_lookback=slope_lb,
+            max_slope_pct=max_dn,
+            align_periods=triple,
+        )
 
-    # ---- 斐波那契支撑/阻力 ----
+        # 做多：上升趋势 + 回撤 MA25 未跌破
+        if ma_cfg.get("pullback_long", True) and uptrend:
+            pb = detect_ma_pullback_hold(
+                candles,
+                period=ma_period,
+                kind=kind,
+                touch_tol_pct=touch_tol,
+                break_tol_pct=break_tol,
+            )
+            if pb:
+                out.long_hits.append(
+                    ConfluenceHit(
+                        "ma",
+                        f"上升回撤MA{ma_period}支撑@{pb['ma']:.6g}({pb['distance_pct']:+.2f}%)",
+                        weight=2.0,
+                    )
+                )
+
+        # 做空：下跌趋势中跌破 MA25 + 三均线开口扩大
+        if ma_cfg.get("breakdown_short", True):
+            br = detect_ma_breakdown(candles, period=ma_period, kind=kind)
+            expand = detect_ma_angles_expanding(
+                closes,
+                periods=triple,
+                kind=kind,
+                lookback=int(ma_cfg.get("expand_lookback", 3)),
+                min_expand_pct=float(ma_cfg.get("min_expand_pct", 0.05)),
+            )
+            require_down = bool(ma_cfg.get("require_downtrend_for_short", True))
+            if br and expand and (downtrend or not require_down):
+                detail = (
+                    f"跌破MA{ma_period}@{br['ma']:.6g} + "
+                    f"三线开口扩大({expand['periods']})"
+                )
+                weight = 2.5 if downtrend else 2.0
+                out.short_hits.append(ConfluenceHit("ma", detail, weight=weight))
+
+        # 辅助：金叉/死叉（ alone 不足以开仓，需与形态共振）
+        if ma_cfg.get("golden_cross_long", True):
+            fast = int(ma_cfg.get("fast_period", 20))
+            slow = int(ma_cfg.get("slow_period", 50))
+            if detect_ema_golden_cross(closes, fast_period=fast, slow_period=slow):
+                out.long_hits.append(ConfluenceHit("ma", f"EMA{fast}/{slow}金叉", weight=1.2))
+        if ma_cfg.get("death_cross_short", True):
+            fast = int(ma_cfg.get("fast_period", 20))
+            slow = int(ma_cfg.get("slow_period", 50))
+            if detect_ema_death_cross(closes, fast_period=fast, slow_period=slow):
+                out.short_hits.append(ConfluenceHit("ma", f"EMA{fast}/{slow}死叉", weight=1.2))
+
+    # ---- 辅助过滤：斐波那契 / RSI / 量能（加分，不单独开仓）----
     fib_cfg = tech.get("fibonacci", {})
     if fib_cfg.get("enabled", True):
         touch = nearest_fib_touch(
@@ -129,7 +245,7 @@ def evaluate_futures_technical(
                     ConfluenceHit(
                         "fibonacci",
                         f"Fib{lvl}支撑@{touch['level_price']:.6g}",
-                        weight=1.2,
+                        weight=0.8,
                     )
                 )
             else:
@@ -137,21 +253,19 @@ def evaluate_futures_technical(
                     ConfluenceHit(
                         "fibonacci",
                         f"Fib{lvl}阻力@{touch['level_price']:.6g}",
-                        weight=1.2,
+                        weight=0.8,
                     )
                 )
 
-    # ---- RSI ----
     rsi_cfg = tech.get("rsi", {})
     if rsi_cfg.get("enabled", True) and cur_rsi is not None:
         oversold = float(rsi_cfg.get("oversold", 30))
         overbought = float(rsi_cfg.get("overbought", 70))
         if cur_rsi <= oversold:
-            out.long_hits.append(ConfluenceHit("rsi", f"RSI超卖{cur_rsi:.1f}", weight=1.0))
+            out.long_hits.append(ConfluenceHit("rsi", f"RSI超卖{cur_rsi:.1f}", weight=0.6))
         elif cur_rsi >= overbought:
-            out.short_hits.append(ConfluenceHit("rsi", f"RSI超买{cur_rsi:.1f}", weight=1.0))
+            out.short_hits.append(ConfluenceHit("rsi", f"RSI超买{cur_rsi:.1f}", weight=0.6))
 
-    # ---- 量能背离 ----
     vol_cfg = tech.get("volume", {})
     if vol_cfg.get("enabled", True):
         lookback = int(vol_cfg.get("lookback", 5))
@@ -165,7 +279,7 @@ def evaluate_futures_technical(
             max_vol_ratio=ratio,
             min_price_change_pct=min_chg,
         ):
-            out.long_hits.append(ConfluenceHit("volume", "缩量下跌见底", weight=1.2))
+            out.long_hits.append(ConfluenceHit("volume", "缩量下跌见底", weight=0.8))
         if vol_cfg.get("dry_up_rise_short", True) and detect_dry_up_rise(
             candles,
             lookback=lookback,
@@ -173,11 +287,40 @@ def evaluate_futures_technical(
             max_vol_ratio=ratio,
             min_price_change_pct=min_chg,
         ):
-            out.short_hits.append(ConfluenceHit("volume", "无量上涨见顶", weight=1.2))
+            out.short_hits.append(ConfluenceHit("volume", "无量上涨见顶", weight=0.8))
 
     out.long_score = sum(h.weight for h in out.long_hits)
     out.short_score = sum(h.weight for h in out.short_hits)
     return out
+
+
+def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bool:
+    """入场硬门槛：默认必须同时具备均线结构 + K 线形态。"""
+    hits = ev.long_hits if side == "LONG" else ev.short_hits
+    score = ev.long_score if side == "LONG" else ev.short_score
+    min_hits = float(tech.get("min_confluence", 2))
+    min_count = int(tech.get("min_signal_count", 2))
+    if score < min_hits or len(hits) < min_count:
+        return False
+    require_both = bool(tech.get("require_ma_and_pattern", True))
+    if require_both:
+        if not ev.has_kind(side, "ma") or not ev.has_kind(side, "pattern"):
+            return False
+        # 做多进一步要求是回撤支撑类均线信号（或金叉）
+        if side == "LONG":
+            ma_ok = any(
+                "回撤MA" in h.detail or "金叉" in h.detail for h in hits if h.kind == "ma"
+            )
+            if not ma_ok:
+                return False
+        # 做空进一步要求跌破+开口 或 死叉
+        if side == "SHORT":
+            ma_ok = any(
+                "跌破MA" in h.detail or "死叉" in h.detail for h in hits if h.kind == "ma"
+            )
+            if not ma_ok:
+                return False
+    return True
 
 
 def intents_from_technical(
@@ -186,13 +329,15 @@ def intents_from_technical(
     *,
     symbol: str,
     price: float | None = None,
+    trend_candles: list[Candle] | None = None,
 ) -> list[FuturesOpenIntent]:
-    """达到最小共振数时生成开仓意图；多空同时达标时取分高一侧，平局则两侧都不出。"""
+    """仅当均线 + K 线同时满足时生成开仓意图；多空同时达标取分高一侧。"""
     tech = _tech_cfg(config)
     if not tech.get("enabled", True):
         return []
-    min_hits = float(tech.get("min_confluence", 2))
-    ev = evaluate_futures_technical(candles, config, symbol=symbol)
+    ev = evaluate_futures_technical(
+        candles, config, symbol=symbol, trend_candles=trend_candles
+    )
     px = float(price if price is not None else candles[-1].close)
 
     def _pack(side: Side, hits: list[ConfluenceHit], score: float) -> FuturesOpenIntent:
@@ -205,19 +350,15 @@ def intents_from_technical(
             price=px,
         )
 
-    long_ok = ev.long_score >= min_hits and len(ev.long_hits) >= 1
-    short_ok = ev.short_score >= min_hits and len(ev.short_hits) >= 1
-    # 也允许用 hit 数量门槛
-    min_count = int(tech.get("min_signal_count", 2))
-    long_ok = long_ok and len(ev.long_hits) >= min_count
-    short_ok = short_ok and len(ev.short_hits) >= min_count
+    long_ok = _side_ready(ev, "LONG", tech)
+    short_ok = _side_ready(ev, "SHORT", tech)
 
     if long_ok and short_ok:
         if ev.long_score > ev.short_score:
             return [_pack("LONG", ev.long_hits, ev.long_score)]
         if ev.short_score > ev.long_score:
             return [_pack("SHORT", ev.short_hits, ev.short_score)]
-        return []  # 平局：不偏好，观望
+        return []
     if long_ok:
         return [_pack("LONG", ev.long_hits, ev.long_score)]
     if short_ok:

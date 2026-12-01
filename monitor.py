@@ -665,21 +665,41 @@ class LiveMonitor:
         if last and (now - last).total_seconds() < cooldown * 60:
             return
         self._futures_tech_last[symbol] = now
-        interval = str(tech.get("interval") or "1h")
+        # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
+        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
+        entry_iv = str(intervals[0])
+        trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
         limit = int(tech.get("kline_limit", 120))
         try:
-            raw = self.rest.get_klines(
-                symbol, interval, market="usdt_m", limit=limit
-            )
+            raw = self.rest.get_klines(symbol, entry_iv, market="usdt_m", limit=limit)
+            candles = [Candle.from_kline(k) for k in raw]
+            trend_candles = candles
+            if trend_iv != entry_iv:
+                raw_t = self.rest.get_klines(
+                    symbol, trend_iv, market="usdt_m", limit=limit
+                )
+                trend_candles = [Candle.from_kline(k) for k in raw_t]
         except Exception as exc:
             logger.debug("Futures tech klines %s failed: %s", symbol, exc)
             return
-        candles = [Candle.from_kline(k) for k in raw]
         if len(candles) < 40:
             return
         intents = intents_from_technical(
-            candles, self.config, symbol=symbol, price=price
+            candles,
+            self.config,
+            symbol=symbol,
+            price=price,
+            trend_candles=trend_candles,
         )
+        # 若 1h 未触发，允许直接用 4h 做结构评估（“一小时或者四小时”）
+        if not intents and trend_iv != entry_iv and len(trend_candles) >= 40:
+            intents = intents_from_technical(
+                trend_candles,
+                self.config,
+                symbol=symbol,
+                price=price,
+                trend_candles=trend_candles,
+            )
         long_on = (
             self.config.get("trading", {})
             .get("futures_paper", {})

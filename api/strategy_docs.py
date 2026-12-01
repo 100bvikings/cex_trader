@@ -407,43 +407,39 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         ],
                     },
                     {
-                        "title": "技术共振开仓",
-                        "formula": "同向信号数 ≥ min_signal_count 且 权重和 ≥ min_confluence → 开对应方向",
+                        "title": "技术共振开仓（均线 + K 线必须同时满足）",
+                        "formula": "MA结构 ∧ K线形态 ∧ 同向权重达标 → 开仓；方向错了均线失效果断止损",
                         "body": (
                             f"{'已启用' if fut_tech.get('enabled', True) else '未启用'} · "
-                            f"周期 {fut_tech.get('interval', '1h')} · "
+                            f"周期 {', '.join(fut_tech.get('intervals') or [fut_tech.get('interval', '1h')])} · "
                             f"冷却 {fut_tech.get('cooldown_minutes', 45)} 分钟 · "
-                            f"最少 {fut_tech.get('min_signal_count', 2)} 个同向信号。"
+                            f"{'强制均线+形态' if fut_tech.get('require_ma_and_pattern', True) else '宽松共振'}。"
                         ),
                         "items": [
                             {
-                                "label": "K 线形态",
+                                "label": "做多",
                                 "value": (
-                                    "锤子/倒锤/吊颈/流星、乌云盖顶/刺透、晨星/暮星、"
-                                    "三白兵/三乌鸦、长上影/长下影、M顶/W底、突破/跌破等"
+                                    "1h/4h 上升趋势中，价格回撤 MA25 附近且收盘未跌破，"
+                                    "同时出现看涨 K 线（锤子/倒锤/刺透/晨星等）"
                                 ),
                             },
                             {
-                                "label": "均线",
-                                "value": "EMA 金叉偏多、死叉偏空",
-                            },
-                            {
-                                "label": "斐波那契",
+                                "label": "做空",
                                 "value": (
-                                    f"回撤位 {fut_tech.get('fibonacci', {}).get('levels', [0.382, 0.5, 0.618])} "
-                                    "触支撑偏多、触阻力偏空"
+                                    "下跌趋势中 K 线跌破 MA25，且 7/25/99 三均线开口扩大，"
+                                    "同时出现看跌 K 线（乌云盖顶/流星/暮星/M顶等）"
                                 ),
                             },
                             {
-                                "label": "RSI",
-                                "value": (
-                                    f"≤{fut_tech.get('rsi', {}).get('oversold', 30)} 超卖偏多 · "
-                                    f"≥{fut_tech.get('rsi', {}).get('overbought', 70)} 超买偏空"
-                                ),
+                                "label": "辅助过滤",
+                                "value": "斐波那契支撑阻力、RSI、缩量下跌/无量上涨（加分，不单独开仓）",
                             },
                             {
-                                "label": "量能",
-                                "value": "缩量下跌见底偏多 · 无量上涨见顶偏空",
+                                "label": "止损",
+                                "value": (
+                                    f"固定止损 {fut.get('risk', {}).get('stop_loss_pct', 5)}%；"
+                                    "多头跌破/空头站回 MA25 视为支撑压力失效，优先离场"
+                                ),
                             },
                         ],
                     },
