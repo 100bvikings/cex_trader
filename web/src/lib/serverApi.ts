@@ -2,9 +2,9 @@ import { cookies } from "next/headers";
 
 export async function serverApiFetch<T>(
   path: string,
-  *,
-  timeoutMs = 4000,
+  options?: { timeoutMs?: number },
 ): Promise<T | null> {
+  const timeoutMs = options?.timeoutMs ?? 4000;
   const jar = await cookies();
   const token = jar.get("dashboard_auth")?.value;
   if (!token) return null;
