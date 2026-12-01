@@ -59,19 +59,30 @@ export default function DashboardClient({
   const [alerts, setAlerts] = useState<AlertItem[]>(initialBootstrap?.alerts.items ?? []);
   const [trades, setTrades] = useState<TradePreview[]>(initialBootstrap?.trades.items ?? []);
 
+  const [loading, setLoading] = useState(!initialBootstrap);
+
   useEffect(() => {
-    const refresh = () => {
+    let cancelled = false;
+    const refresh = (showLoading = false) => {
+      if (showLoading) setLoading(true);
       apiFetch<DashboardBootstrap>("/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20")
         .then((data) => {
+          if (cancelled) return;
           setSummary(data.summary);
           setAlerts(data.alerts.items);
           setTrades(data.trades.items);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     };
-    refresh();
-    const t = setInterval(refresh, 15000);
-    return () => clearInterval(t);
+    refresh(true);
+    const t = setInterval(() => refresh(false), 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
   }, []);
 
   return (
@@ -81,7 +92,7 @@ export default function DashboardClient({
           <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
           <p className="text-sm text-bn-muted">
             Spot + USDT-M
-            {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : ""}
+            {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : loading ? " · 加载中…" : ""}
           </p>
         </div>
         <MonitorRadar connected={connected} />
