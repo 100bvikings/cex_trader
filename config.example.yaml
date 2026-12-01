@@ -232,7 +232,7 @@ trading:
     # binance_demo / live：基准以交易所账户为准；此项仅本地 paper 回退
     initial_balance_usdt: 10000
     position_size_mode: "fixed_usdt"
-    fixed_usdt: 7.5
+    fixed_usdt: 500
     max_open_positions: 10
     max_position_per_symbol: 1
     fee_rate: 0.001
@@ -241,7 +241,7 @@ trading:
     initial_balance_usdt: 0
     default_leverage: 5
     margin_type: "ISOLATED"
-    fixed_margin_usdt: 50
+    fixed_margin_usdt: 200
     max_open_positions: 20
     fee_rate: 0.0004
     maker_fee_rate: 0.0002
