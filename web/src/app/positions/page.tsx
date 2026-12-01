@@ -53,178 +53,7 @@ type Portfolio = {
   open_futures_positions?: number;
 };
 
-type TransferResult = {
-  ok: boolean;
-  from_wallet: string;
-  to_wallet: string;
-  amount: number;
-  balances: { spot: number; usdt_m: number };
-};
-
-type CashAdjustResult = {
-  ok: boolean;
-  event: "deposit" | "withdraw";
-  amount: number;
-  cash_usdt: number;
-};
-
 const PCT_PRESETS = [25, 50, 75, 100];
-const CASH_PRESETS = [100, 500, 1000, 5000];
-
-function CashAdjustModal({
-  mode,
-  cashUsdt,
-  onClose,
-  onSuccess,
-}: {
-  mode: "deposit" | "withdraw";
-  cashUsdt: number;
-  onClose: () => void;
-  onSuccess: () => void;
-}) {
-  const [amount, setAmount] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<CashAdjustResult | null>(null);
-
-  const numAmount = Number(amount);
-  const isDeposit = mode === "deposit";
-  const title = isDeposit ? "充值 USDT" : "提现 USDT";
-  const endpoint = isDeposit ? "/api/account/deposit" : "/api/account/withdraw";
-
-  const submit = async () => {
-    setError("");
-    if (!numAmount || numAmount <= 0) {
-      setError("请输入有效金额");
-      return;
-    }
-    if (!isDeposit && numAmount > cashUsdt) {
-      setError("提现金额不能超过可用现金");
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await apiFetch<CashAdjustResult>(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount: numAmount }),
-      });
-      setResult(res);
-      onSuccess();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "操作失败");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center" onClick={onClose}>
-      <div className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <button type="button" onClick={onClose} className="text-bn-muted hover:text-bn-text">
-            ✕
-          </button>
-        </div>
-        <p className="mt-2 text-xs text-bn-muted">
-          模拟盘资金调整，不计入盈亏统计。当前可用现金 {fmtUsd(cashUsdt)} U
-        </p>
-
-        {result ? (
-          <div className="mt-4 space-y-2 text-sm">
-            <p className={isDeposit ? "text-bn-green" : "text-bn-yellow"}>
-              {isDeposit ? "充值成功" : "提现成功"}
-            </p>
-            <p>
-              {isDeposit ? "充值" : "提现"}{" "}
-              <span className="font-mono">{fmtUsd(result.amount)} U</span>
-            </p>
-            <p>
-              可用现金 <span className="font-mono">{fmtUsd(result.cash_usdt)} U</span>
-            </p>
-            <button
-              type="button"
-              onClick={onClose}
-              className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
-            >
-              关闭
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="mt-4 space-y-4 text-sm">
-              <div>
-                <label className="mb-1 block text-bn-muted">金额 (USDT)</label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder="输入金额"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="w-full rounded border border-bn-border bg-bn-bg px-3 py-2 font-mono text-sm outline-none focus:border-bn-yellow"
-                />
-              </div>
-              <div>
-                <div className="mb-2 text-bn-muted">快捷金额</div>
-                <div className="flex flex-wrap gap-2">
-                  {CASH_PRESETS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setAmount(String(n))}
-                      className={`rounded px-3 py-1.5 text-xs ${
-                        amount === String(n)
-                          ? "bg-bn-yellow/20 text-bn-yellow border border-bn-yellow/40"
-                          : "border border-bn-border text-bn-muted hover:text-bn-text"
-                      }`}
-                    >
-                      {n}
-                    </button>
-                  ))}
-                  {!isDeposit && cashUsdt > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setAmount(String(Math.floor(cashUsdt * 100) / 100))}
-                      className="rounded border border-bn-border px-3 py-1.5 text-xs text-bn-muted hover:text-bn-text"
-                    >
-                      全部
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {error && <p className="mt-3 text-sm text-bn-red">{error}</p>}
-
-            <div className="mt-5 flex gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={loading || !numAmount || numAmount <= 0}
-                onClick={submit}
-                className={`flex-1 rounded border py-2 text-sm disabled:opacity-50 ${
-                  isDeposit
-                    ? "border-bn-green/50 bg-bn-green/10 text-bn-green hover:bg-bn-green/20"
-                    : "border-bn-yellow/50 bg-bn-yellow/10 text-bn-yellow hover:bg-bn-yellow/20"
-                }`}
-              >
-                {loading ? "提交中…" : `确认${isDeposit ? "充值" : "提现"}`}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
 
 function CloseModal({
   position,
@@ -419,143 +248,6 @@ function CloseModal({
   );
 }
 
-function TransferModal({
-  wallets,
-  onClose,
-  onSuccess,
-}: {
-  wallets: { spot: number; usdt_m: number };
-  onClose: () => void;
-  onSuccess: () => void;
-}) {
-  const [direction, setDirection] = useState<"spot_to_fut" | "fut_to_spot">("spot_to_fut");
-  const [amount, setAmount] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<TransferResult | null>(null);
-
-  const fromWallet = direction === "spot_to_fut" ? "spot" : "usdt_m";
-  const toWallet = direction === "spot_to_fut" ? "usdt_m" : "spot";
-  const available = wallets[fromWallet];
-  const numAmount = Number(amount);
-
-  const submit = async () => {
-    setError("");
-    if (!numAmount || numAmount <= 0) {
-      setError("请输入有效金额");
-      return;
-    }
-    if (numAmount > available) {
-      setError("余额不足");
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await apiFetch<TransferResult>("/api/account/transfer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from_wallet: fromWallet,
-          to_wallet: toWallet,
-          amount: numAmount,
-        }),
-      });
-      setResult(res);
-      onSuccess();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "划转失败");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center" onClick={onClose}>
-      <div className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">钱包划转</h2>
-          <button type="button" onClick={onClose} className="text-bn-muted hover:text-bn-text">
-            ✕
-          </button>
-        </div>
-        <p className="mt-2 text-xs text-bn-muted">现货 ↔ USDT-M 合约，对齐币安账户划转。</p>
-
-        {result ? (
-          <div className="mt-4 space-y-2 text-sm">
-            <p className="text-bn-green">划转成功</p>
-            <p>
-              {result.from_wallet} → {result.to_wallet}{" "}
-              <span className="font-mono">{fmtUsd(result.amount)} U</span>
-            </p>
-            <p className="text-xs text-bn-muted">
-              现货 {fmtUsd(result.balances.spot)} · 合约 {fmtUsd(result.balances.usdt_m)}
-            </p>
-            <button
-              type="button"
-              onClick={onClose}
-              className="mt-4 w-full rounded border border-bn-border py-2 text-sm hover:border-bn-yellow"
-            >
-              关闭
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="mt-4 flex gap-2">
-              {(
-                [
-                  ["spot_to_fut", "现货 → 合约"],
-                  ["fut_to_spot", "合约 → 现货"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setDirection(id)}
-                  className={`flex-1 rounded px-3 py-1.5 text-xs ${
-                    direction === id
-                      ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
-                      : "border border-bn-border text-bn-muted hover:text-bn-text"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <p className="mt-3 text-xs text-bn-muted">可用 {fmtUsd(available)} U</p>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="划转金额"
-              className="mt-2 w-full rounded border border-bn-border bg-bn-bg px-3 py-2 font-mono text-sm outline-none focus:border-bn-yellow"
-            />
-            {error && <p className="mt-2 text-sm text-bn-red">{error}</p>}
-            <div className="mt-5 flex gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 rounded border border-bn-border py-2 text-sm hover:border-bn-muted"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={submit}
-                className="flex-1 rounded border border-bn-yellow/50 bg-bn-yellow/10 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 disabled:opacity-50"
-              >
-                {loading ? "提交中…" : "确认划转"}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function PositionCard({
   p,
   onCloseClick,
@@ -736,8 +428,6 @@ export default function PositionsPage() {
   const [curve, setCurve] = useState<{ timestamp: string; balance: number; event: string }[]>([]);
   const [marketTab, setMarketTab] = useState<"all" | "spot" | "usdt_m">("all");
   const [closingPosition, setClosingPosition] = useState<Position | null>(null);
-  const [cashModal, setCashModal] = useState<"deposit" | "withdraw" | null>(null);
-  const [transferOpen, setTransferOpen] = useState(false);
   const [batchMarket, setBatchMarket] = useState<"spot" | "usdt_m" | null>(null);
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchResult, setBatchResult] = useState<CloseAllResult | null>(null);
@@ -812,51 +502,28 @@ export default function PositionsPage() {
         <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
-            onClick={() => setTransferOpen(true)}
-            className="shrink-0 rounded border border-bn-border px-3 py-2 text-sm text-bn-text hover:border-bn-yellow sm:px-4"
+            disabled={spotCount <= 0}
+            onClick={() => {
+              setBatchMarket("spot");
+              setBatchResult(null);
+              setBatchError("");
+            }}
+            className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
           >
-            划转
+            现货一键平仓{spotCount > 0 ? ` (${spotCount})` : ""}
           </button>
           <button
             type="button"
-            onClick={() => setCashModal("deposit")}
-            className="shrink-0 rounded border border-bn-green/50 bg-bn-green/10 px-3 py-2 text-sm text-bn-green hover:bg-bn-green/20 sm:px-4"
+            disabled={futCount <= 0}
+            onClick={() => {
+              setBatchMarket("usdt_m");
+              setBatchResult(null);
+              setBatchError("");
+            }}
+            className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
           >
-            充值
+            合约一键平仓{futCount > 0 ? ` (${futCount})` : ""}
           </button>
-          <button
-            type="button"
-            onClick={() => setCashModal("withdraw")}
-            className="shrink-0 rounded border border-bn-yellow/50 bg-bn-yellow/10 px-3 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 sm:px-4"
-          >
-            提现
-          </button>
-          {spotCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setBatchMarket("spot");
-                setBatchResult(null);
-                setBatchError("");
-              }}
-              className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 sm:px-4"
-            >
-              现货一键平仓
-            </button>
-          )}
-          {futCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setBatchMarket("usdt_m");
-                setBatchResult(null);
-                setBatchError("");
-              }}
-              className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 sm:px-4"
-            >
-              合约一键平仓
-            </button>
-          )}
         </div>
       </div>
 
@@ -895,23 +562,6 @@ export default function PositionsPage() {
         <CloseModal
           position={closingPosition}
           onClose={() => setClosingPosition(null)}
-          onSuccess={refresh}
-        />
-      )}
-
-      {cashModal && portfolio && (
-        <CashAdjustModal
-          mode={cashModal}
-          cashUsdt={portfolio.cash_usdt}
-          onClose={() => setCashModal(null)}
-          onSuccess={refresh}
-        />
-      )}
-
-      {transferOpen && (
-        <TransferModal
-          wallets={wallets}
-          onClose={() => setTransferOpen(false)}
           onSuccess={refresh}
         />
       )}
