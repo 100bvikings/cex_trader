@@ -32,7 +32,12 @@ export type DashboardSummary = {
   total_pnl_pct?: number;
   closed_trades: number;
   month?: MonthStats;
-  monitor: { tickers_processed?: number; alerts?: number; status?: string };
+  monitor: {
+    tickers_processed?: number;
+    alerts?: number;
+    status?: string;
+    trading_mode?: string;
+  };
 };
 
 export type DashboardBootstrap = {
@@ -71,7 +76,14 @@ export default function DashboardClient({
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
-          <p className="text-sm text-bn-muted">Spot + USDT-M · 模拟盘</p>
+          <p className="text-sm text-bn-muted">
+            Spot + USDT-M ·{" "}
+            {summary?.monitor?.trading_mode === "live"
+              ? "实盘"
+              : summary?.monitor?.trading_mode === "paper"
+                ? "本地模拟"
+                : "模拟盘"}
+          </p>
         </div>
         <MonitorRadar connected={connected} />
       </div>

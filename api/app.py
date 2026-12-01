@@ -146,10 +146,16 @@ def create_app(
 
     @app.get("/api/health")
     async def api_health():
+        from trading.mode_util import trading_mode as resolve_trading_mode
+
         if _monitor_ref:
             return _monitor_ref.health()
         mode = "api-readonly" if _read_only else "api-only"
-        return {"status": "ok", "mode": mode}
+        return {
+            "status": "ok",
+            "mode": mode,
+            "trading_mode": resolve_trading_mode(_config),
+        }
 
     @app.post("/api/auth/verify")
     async def verify_login(request: Request):
