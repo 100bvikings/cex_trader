@@ -402,7 +402,7 @@ trading:
       enabled: true
       interval: "1h"
       intervals: ["1h", "4h"]
-      kline_limit: 120
+      kline_limit: 140
       cooldown_minutes: 45
       require_ma_and_pattern: true
       min_confluence: 2.5
@@ -415,10 +415,18 @@ trading:
         enabled: true
         kind: "sma"
         key_period: 25
+        slow_key_period: 99
         triple_periods: [7, 25, 99]
         pullback_long: true
         pullback_touch_tol_pct: 1.2
         pullback_break_tol_pct: 0.15
+        # 上升趋势：MA25 回踩 MA99 未有效跌破 → 做多
+        ma25_hold_ma99_long: true
+        # 下跌趋势：MA25 上抽接近 MA99 未有效突破 → 做空
+        ma25_reject_ma99_short: true
+        ma25_ma99_approach_tol_pct: 1.5
+        ma25_ma99_break_tol_pct: 0.25
+        ma25_ma99_approach_lookback: 8
         breakdown_short: true
         require_downtrend_for_short: true
         expand_lookback: 3

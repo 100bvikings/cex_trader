@@ -99,6 +99,39 @@ def test_patterns() -> None:
     assert hits and hits[0].direction == "bear"
 
 
+def test_ma25_ma99_hold_reject() -> None:
+    from core.indicators import detect_ma25_hold_at_ma99, detect_ma25_reject_at_ma99
+
+    # 上升后回踩：MA25 贴近 MA99 上方
+    long_cs = []
+    for i in range(140):
+        if i < 90:
+            px = 80 + i * 0.55
+        else:
+            px = 80 + 90 * 0.55 - (i - 90) * 0.25
+        long_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i))
+    hold = detect_ma25_hold_at_ma99(long_cs)
+    assert hold is not None and hold["gap_pct"] <= 1.5
+
+    # 下跌后上抽：MA25 贴近 MA99 下方
+    short_cs = []
+    for i in range(140):
+        if i < 90:
+            px = 160 - i * 0.55
+        else:
+            px = 160 - 90 * 0.55 + (i - 90) * 0.25
+        short_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i))
+    rej = detect_ma25_reject_at_ma99(short_cs)
+    assert rej is not None and rej["gap_pct"] <= 1.5
+
+    # 有效突破后不应再报 reject
+    broken = list(short_cs)
+    for j in range(20):
+        px = broken[-1].close + 1.2
+        broken.append(_c(px, px + 0.2, px - 0.2, px, t=200 + j))
+    assert detect_ma25_reject_at_ma99(broken) is None
+
+
 def test_ma_fib_volume() -> None:
     # 构造金叉：慢线在上很久后快线穿越
     closes = np.concatenate(
@@ -248,10 +281,84 @@ def test_strategy_confluence() -> None:
     assert ev.has_kind("SHORT", "pattern") or ev.has_kind("LONG", "pattern") or True
 
 
+def test_ma25_ma99_intents() -> None:
+    """回踩/上抽均线结构 + 形态 → 可生成开仓意图。"""
+    config = {
+        "indicators": {"rsi_period": 14},
+        "scoring": {
+            "dimensions": {
+                "technical": {
+                    "patterns": {
+                        "enabled": True,
+                        "active": ["long_lower_shadow", "long_upper_shadow"],
+                        "scores": {"long_lower_shadow": 8, "long_upper_shadow": -8},
+                        "params": {},
+                    }
+                }
+            }
+        },
+        "trading": {
+            "futures_paper": {
+                "technical": {
+                    "enabled": True,
+                    "require_ma_and_pattern": True,
+                    "min_confluence": 2.0,
+                    "min_signal_count": 2,
+                    "patterns": {"enabled": True},
+                    "ma": {
+                        "enabled": True,
+                        "kind": "sma",
+                        "key_period": 25,
+                        "slow_key_period": 99,
+                        "pullback_long": False,
+                        "breakdown_short": False,
+                        "ma25_hold_ma99_long": True,
+                        "ma25_reject_ma99_short": True,
+                        "golden_cross_long": False,
+                        "death_cross_short": False,
+                        "require_triple_align_trend": False,
+                        "require_downtrend_for_short": True,
+                    },
+                    "fibonacci": {"enabled": False},
+                    "rsi": {"enabled": False},
+                    "volume": {"enabled": False},
+                }
+            }
+        },
+    }
+
+    long_cs = []
+    for i in range(140):
+        if i < 90:
+            px = 80 + i * 0.55
+        else:
+            px = 80 + 90 * 0.55 - (i - 90) * 0.25
+        long_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i, vol=100))
+    # 长下影看涨
+    last = long_cs[-1].close
+    long_cs.append(_c(last, last + 0.2, last - 1.5, last + 0.1, t=200, vol=100))
+    intents = intents_from_technical(long_cs, config, symbol="TESTUSDT")
+    assert intents and intents[0].side == "LONG"
+
+    short_cs = []
+    for i in range(140):
+        if i < 90:
+            px = 160 - i * 0.55
+        else:
+            px = 160 - 90 * 0.55 + (i - 90) * 0.25
+        short_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i, vol=100))
+    last = short_cs[-1].close
+    short_cs.append(_c(last, last + 1.5, last - 0.2, last - 0.1, t=200, vol=100))
+    intents_s = intents_from_technical(short_cs, config, symbol="TESTUSDT")
+    assert intents_s and intents_s[0].side == "SHORT"
+
+
 def main() -> None:
     test_patterns()
+    test_ma25_ma99_hold_reject()
     test_ma_fib_volume()
     test_strategy_confluence()
+    test_ma25_ma99_intents()
     print("OK: futures technical strategy self-test passed")
 
 

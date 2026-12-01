@@ -12,12 +12,16 @@ from core.indicators import (
     detect_dry_up_rise,
     detect_ema_death_cross,
     detect_ema_golden_cross,
+    detect_ma25_hold_at_ma99,
+    detect_ma25_reject_at_ma99,
     detect_ma_angles_expanding,
     detect_ma_breakdown,
     detect_ma_pullback_hold,
     detect_shrink_decline,
     is_downtrend_by_ma,
     is_uptrend_by_ma,
+    ma_line,
+    ma_slope_pct,
     nearest_fib_touch,
     rsi,
 )
@@ -103,8 +107,8 @@ def evaluate_futures_technical(
     """对一组合约 K 线做多空评估。
 
     核心规则：
-    - 做多：上升趋势中回撤 MA25 附近未跌破 + 看涨 K 线
-    - 做空：下跌趋势中跌破 MA25 + 三均线开口扩大 + 看跌 K 线
+    - 做多：上升趋势中回撤 MA25 未跌破，或 MA25 回踩 MA99 未有效跌破 + 看涨 K 线
+    - 做空：下跌趋势中跌破 MA25+开口扩大，或 MA25 上抽接近 MA99 未有效突破 + 看跌 K 线
     """
     out = TechnicalEvaluation()
     tech = _tech_cfg(config)
@@ -112,9 +116,10 @@ def evaluate_futures_technical(
         return out
     ma_cfg = tech.get("ma", {}) or {}
     ma_period = int(ma_cfg.get("key_period", 25))
+    slow_period = int(ma_cfg.get("slow_key_period", 99))
     triple_periods = [int(x) for x in (ma_cfg.get("triple_periods") or [7, 25, 99])]
-    # 入场主周期只需覆盖 MA25；三均线开口在数据不足时自动跳过
-    need = max(ma_period + 10, 40)
+    # 入场需覆盖 MA99 回踩/上抽；三均线开口在数据不足时自动跳过
+    need = max(ma_period + 10, slow_period + 12, 40)
     if len(candles) < need:
         return out
 
@@ -198,6 +203,36 @@ def evaluate_futures_technical(
                     )
                 )
 
+        # 做多：大趋势仍上（MA99 向上）时，MA25 回踩 MA99 未有效跌破
+        # 注：回踩阶段 MA25 斜率常已转平/向下，故不以 MA25 上升趋势为门槛
+        if ma_cfg.get("ma25_hold_ma99_long", True):
+            slow_line = ma_line(closes, slow_period, kind=kind)
+            slow_slope = ma_slope_pct(slow_line, slope_lb)
+            ma99_up = slow_slope is not None and slow_slope >= float(
+                ma_cfg.get("ma99_min_up_slope_pct", -0.05)
+            )
+            if ma99_up or uptrend:
+                hold = detect_ma25_hold_at_ma99(
+                    candles,
+                    fast_period=ma_period,
+                    slow_period=slow_period,
+                    kind=kind,
+                    approach_tol_pct=float(ma_cfg.get("ma25_ma99_approach_tol_pct", 1.5)),
+                    break_tol_pct=float(ma_cfg.get("ma25_ma99_break_tol_pct", 0.25)),
+                    approach_lookback=int(ma_cfg.get("ma25_ma99_approach_lookback", 8)),
+                )
+                if hold:
+                    out.long_hits.append(
+                        ConfluenceHit(
+                            "ma",
+                            (
+                                f"MA{ma_period}回踩MA{slow_period}未跌破"
+                                f"(间距{hold['gap_pct']:+.2f}%)"
+                            ),
+                            weight=2.2,
+                        )
+                    )
+
         # 做空：下跌趋势中跌破 MA25 + 三均线开口扩大
         if ma_cfg.get("breakdown_short", True):
             br = detect_ma_breakdown(candles, period=ma_period, kind=kind)
@@ -216,6 +251,35 @@ def evaluate_futures_technical(
                 )
                 weight = 2.5 if downtrend else 2.0
                 out.short_hits.append(ConfluenceHit("ma", detail, weight=weight))
+
+        # 做空：大趋势仍下（MA99 向下）时，MA25 上抽接近 MA99 未有效突破
+        if ma_cfg.get("ma25_reject_ma99_short", True):
+            slow_line = ma_line(closes, slow_period, kind=kind)
+            slow_slope = ma_slope_pct(slow_line, slope_lb)
+            ma99_dn = slow_slope is not None and slow_slope <= float(
+                ma_cfg.get("ma99_max_down_slope_pct", 0.05)
+            )
+            if ma99_dn or downtrend:
+                rej = detect_ma25_reject_at_ma99(
+                    candles,
+                    fast_period=ma_period,
+                    slow_period=slow_period,
+                    kind=kind,
+                    approach_tol_pct=float(ma_cfg.get("ma25_ma99_approach_tol_pct", 1.5)),
+                    break_tol_pct=float(ma_cfg.get("ma25_ma99_break_tol_pct", 0.25)),
+                    approach_lookback=int(ma_cfg.get("ma25_ma99_approach_lookback", 8)),
+                )
+                if rej:
+                    out.short_hits.append(
+                        ConfluenceHit(
+                            "ma",
+                            (
+                                f"MA{ma_period}上抽MA{slow_period}未突破"
+                                f"(间距{rej['gap_pct']:+.2f}%)"
+                            ),
+                            weight=2.2,
+                        )
+                    )
 
         # 辅助：金叉/死叉（ alone 不足以开仓，需与形态共振）
         if ma_cfg.get("golden_cross_long", True):
@@ -306,17 +370,25 @@ def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bo
     if require_both:
         if not ev.has_kind(side, "ma") or not ev.has_kind(side, "pattern"):
             return False
-        # 做多进一步要求是回撤支撑类均线信号（或金叉）
+        # 做多：回撤 MA25 / MA25回踩MA99 / 金叉
         if side == "LONG":
             ma_ok = any(
-                "回撤MA" in h.detail or "金叉" in h.detail for h in hits if h.kind == "ma"
+                ("回撤MA" in h.detail)
+                or ("回踩MA" in h.detail)
+                or ("金叉" in h.detail)
+                for h in hits
+                if h.kind == "ma"
             )
             if not ma_ok:
                 return False
-        # 做空进一步要求跌破+开口 或 死叉
+        # 做空：跌破+开口 / MA25上抽MA99未突破 / 死叉
         if side == "SHORT":
             ma_ok = any(
-                "跌破MA" in h.detail or "死叉" in h.detail for h in hits if h.kind == "ma"
+                ("跌破MA" in h.detail)
+                or ("上抽MA" in h.detail)
+                or ("死叉" in h.detail)
+                for h in hits
+                if h.kind == "ma"
             )
             if not ma_ok:
                 return False

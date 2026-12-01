@@ -159,6 +159,25 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
             _f("trading.profit_management.futures.spike_scalp.rsi_oversold", "空头快盈 RSI 超卖", step=1, min=10, max=50),
             _f("trading.profit_management.futures.spike_scalp.close_pct", "快盈平仓比例 %", step=1, min=5, max=100),
             _f("trading.futures_paper.risk.ma_invalidation.enabled", "均线失效止损", type="boolean"),
+            _f(
+                "trading.futures_paper.technical.ma.ma25_hold_ma99_long",
+                "上升：MA25回踩MA99做多",
+                type="boolean",
+                hint="上升趋势中 MA25 回踩 MA99 附近且未有效跌破",
+            ),
+            _f(
+                "trading.futures_paper.technical.ma.ma25_reject_ma99_short",
+                "下跌：MA25上抽MA99做空",
+                type="boolean",
+                hint="下跌趋势中 MA25 向上接近 MA99 附近但未有效突破",
+            ),
+            _f(
+                "trading.futures_paper.technical.ma.ma25_ma99_approach_tol_pct",
+                "MA25/MA99 接近容差 %",
+                step=0.1,
+                min=0.2,
+                max=5,
+            ),
         ],
     },
     {
