@@ -311,6 +311,37 @@ trading:
     enabled: true
     min_new_score: 58
     score_edge: 0
+  # 多周期：4h 定大趋势，1h 找点位；保住本金，禁止顶部做多/底部开空
+  mtf:
+    enabled: true
+    trend_interval: "4h"
+    entry_interval: "1h"
+    require_htf_align: true
+    block_top_long: true
+    block_bottom_short: true
+    scalp_allow_against_htf: true
+    allow_htf_alone_entry: false
+    trend_ma_period: 25
+    trend_ma_kind: "sma"
+  # 急跌锤子快反弹 / 急拉见顶快回撤（短线快进快出，默认缩小仓位）
+  scalp_reversal:
+    enabled: true
+    default_max_hold_hours: 4
+    rebound_long:
+      enabled: true
+      lookback_bars: 6
+      min_drop_pct: 5
+      patterns: [hammer, long_lower_shadow]
+      min_lower_shadow_body_ratio: 2.5
+      max_hold_hours: 4
+      size_mult: 0.6
+    exhaustion_short:
+      enabled: true
+      lookback_bars: 6
+      min_rally_pct: 5
+      patterns: [shooting_star, long_upper_shadow, dark_cloud_cover]
+      max_hold_hours: 4
+      size_mult: 0.6
   # 盈利管理：亏小钱赚大钱；现货偏长线、合约偏短线
   profit_management:
     spot:

@@ -27,6 +27,8 @@ from core.indicators import (
 )
 from core.models import Candle
 from core.patterns.builtin import detect_patterns
+from core.scalp_reversal import evaluate_scalp_intents
+from core.trend_context import allow_long, allow_short
 
 Side = Literal["LONG", "SHORT"]
 
@@ -403,7 +405,10 @@ def intents_from_technical(
     price: float | None = None,
     trend_candles: list[Candle] | None = None,
 ) -> list[FuturesOpenIntent]:
-    """仅当均线 + K 线同时满足时生成开仓意图；多空同时达标取分高一侧。"""
+    """1h 结构入场 + 4h 趋势过滤；另可附带急跌/急拉快进快出 scalp。
+
+    结构单：均线 + K 线必须同时满足，且不得逆 4h 大趋势、禁止顶部做多/底部开空。
+    """
     tech = _tech_cfg(config)
     if not tech.get("enabled", True):
         return []
@@ -414,7 +419,6 @@ def intents_from_technical(
 
     def _pack(side: Side, hits: list[ConfluenceHit], score: float) -> FuturesOpenIntent:
         reasons = [f"{h.kind}:{h.detail}" for h in hits]
-        # 将共振分映射到约 50–90 的开仓分，便于满仓替换比较
         mapped = min(95.0, 50.0 + float(score) * 8.0)
         return FuturesOpenIntent(
             symbol=symbol,
@@ -423,19 +427,63 @@ def intents_from_technical(
             alert_type="FUT_TECH_LONG" if side == "LONG" else "FUT_TECH_SHORT",
             price=px,
             score=mapped,
+            style="structure",
         )
 
     long_ok = _side_ready(ev, "LONG", tech)
     short_ok = _side_ready(ev, "SHORT", tech)
+    if long_ok:
+        ok, _ = allow_long(
+            entry_candles=candles,
+            trend_candles=trend_candles,
+            config=config,
+            style="structure",
+        )
+        if not ok:
+            long_ok = False
+    if short_ok:
+        ok, _ = allow_short(
+            entry_candles=candles,
+            trend_candles=trend_candles,
+            config=config,
+            style="structure",
+        )
+        if not ok:
+            short_ok = False
 
+    structure: list[FuturesOpenIntent] = []
     if long_ok and short_ok:
         if ev.long_score > ev.short_score:
-            return [_pack("LONG", ev.long_hits, ev.long_score)]
-        if ev.short_score > ev.long_score:
-            return [_pack("SHORT", ev.short_hits, ev.short_score)]
-        return []
-    if long_ok:
-        return [_pack("LONG", ev.long_hits, ev.long_score)]
-    if short_ok:
-        return [_pack("SHORT", ev.short_hits, ev.short_score)]
-    return []
+            structure = [_pack("LONG", ev.long_hits, ev.long_score)]
+        elif ev.short_score > ev.long_score:
+            structure = [_pack("SHORT", ev.short_hits, ev.short_score)]
+    elif long_ok:
+        structure = [_pack("LONG", ev.long_hits, ev.long_score)]
+    elif short_ok:
+        structure = [_pack("SHORT", ev.short_hits, ev.short_score)]
+
+    # 急跌锤子反弹 / 急拉见顶回撤 — 快进快出（可与结构单并存时取更高分）
+    scalps = evaluate_scalp_intents(candles, config, trend_candles=trend_candles)
+    scalp_intents = [
+        FuturesOpenIntent(
+            symbol=symbol,
+            side=s.side,
+            reason=s.reason,
+            alert_type=s.alert_type,
+            price=px,
+            score=s.score,
+            max_hold_hours=s.max_hold_hours,
+            size_mult=s.size_mult,
+            style="scalp",
+        )
+        for s in scalps
+    ]
+
+    if structure and scalp_intents:
+        best_s = structure[0]
+        best_sc = scalp_intents[0]
+        # 风险厌恶：结构与 scalp 方向冲突时放弃
+        if best_s.side != best_sc.side:
+            return structure
+        return [best_s if best_s.score >= best_sc.score else best_sc]
+    return structure or scalp_intents

@@ -77,7 +77,10 @@ class SellDetector:
         tp = self.risk.get("take_profit_pct")
         sl = effective_stop_loss_pct(self._full_config, "spot", float(self.risk.get("stop_loss_pct", 8)))
         trail = float(self.risk.get("trailing_stop_pct", 12))
-        max_hold = self.risk.get("max_hold_hours", 48)
+        max_hold = float(self.risk.get("max_hold_hours", 48))
+        meta = position.get("_pos_meta")
+        if isinstance(meta, dict) and meta.get("max_hold_hours") is not None:
+            max_hold = float(meta["max_hold_hours"])
         disable_soft = self.risk.get("disable_soft_sell", False)
         taken = set(position.get("_partial_taken") or [])
 
