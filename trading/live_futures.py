@@ -11,6 +11,7 @@ from trading.binance_signed import (
     demo_futures_base_url,
     resolve_demo_credentials,
 )
+from trading.exchange_fees import parse_futures_order_with_trades
 from trading.futures_fees import (
     PositionSide,
     estimate_liquidation_price,
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 class LiveFuturesExecutor:
-    """Hedge Mode 市价开平；本地 DB 仅镜像仓位供巡仓/UI，不计本地手续费。"""
+    """Hedge Mode 市价开平；本地 DB 镜像仓位；手续费取自 userTrades 成交回报。"""
 
     mode = "binance_demo"
     market = "usdt_m"
@@ -295,16 +296,33 @@ class LiveFuturesExecutor:
         )
         return self.client.request("POST", "/fapi/v1/order", params, signed=True)
 
-    @staticmethod
-    def _parse_order(order: dict[str, Any]) -> tuple[float, float, float]:
-        """(avg_price, qty, fee_usdt)。手续费优先读 cumCommission 类字段，否则 0。"""
-        qty = float(order.get("executedQty") or 0)
-        avg = float(order.get("avgPrice") or 0)
-        if avg <= 0 and qty > 0:
-            cum = float(order.get("cumQuote") or 0)
-            avg = cum / qty if qty else 0.0
-        fee = float(order.get("commission") or 0)
-        return avg, qty, fee
+    def _bnb_usdt(self) -> float | None:
+        try:
+            data = self.client.request(
+                "GET", "/fapi/v1/ticker/price", {"symbol": "BNBUSDT"}, signed=False
+            )
+            px = float(data.get("price") or 0)
+            return px if px > 0 else None
+        except Exception:
+            return None
+
+    def _fetch_user_trades(self, symbol: str, order_id: Any) -> list[dict[str, Any]]:
+        data = self.client.request(
+            "GET",
+            "/fapi/v1/userTrades",
+            {"symbol": str(symbol).upper(), "orderId": int(order_id)},
+            signed=True,
+        )
+        return list(data or [])
+
+    def _parse_order(self, order: dict[str, Any]) -> tuple[float, float, float]:
+        """(avg_price, qty, fee_usdt)。手续费优先 /fapi/v1/userTrades 成交回报。"""
+        parsed = parse_futures_order_with_trades(
+            order,
+            fetch_trades=self._fetch_user_trades,
+            bnb_usdt=self._bnb_usdt(),
+        )
+        return parsed.avg_price, parsed.qty, parsed.fee_usdt
 
     def open_position(
         self,
