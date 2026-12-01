@@ -508,6 +508,8 @@ docker compose run --rm monitor analysis summary --mode paper
 
 | 现象 | 可能原因 | 处理 |
 |------|----------|------|
+| **Application error: a client-side exception…**（域名 HTTPS） | nginx 只反代了 `location = /`，`/login` 与 `/_next/static/*` 404 | 在 VPS 执行 `./deploy/fix-nginx-proxy.sh`；或对照 `deploy/nginx/dashboard.conf.example` 把 `location = /` 改成 `location /` 后 `nginx -t && systemctl reload nginx` |
+| `/` 能开、登录页 nginx 404 | 同上 | 同上；可用 `curl -I http://127.0.0.1:3000/login`（应 200）对比 `curl -Ik https://域名/login` |
 | Dashboard 空白 / 401 | 未登录或 cookie 过期 | 重新登录 `:3000` |
 | API 写操作失败 | monitor internal 未就绪 | `logs monitor`，确认 `:8081` |
 | WS 无推送 | 安全组未放行 8000，或 event forward 失败 | 查 SG、`event_forward_url`、两端 `internal_api_secret` |
@@ -521,7 +523,7 @@ docker compose run --rm monitor analysis summary --mode paper
 
 ## 八、可选加固（建议后续做）
 
-1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`，WS 反代 `/ws` → `8000`。
+1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`（必须用前缀 `location /`，不要用 `location = /`），参考 `deploy/nginx/dashboard.conf.example`。部署脚本会尝试跑 `deploy/fix-nginx-proxy.sh`；也可设 `FIX_NGINX_PROXY=0` 跳过。
 2. **不要把 8080 暴露公网**：仅本机或 VPN 健康检查。
 3. **EC2 IAM / 密钥**：SSH 限制来源 IP；定期轮换 Telegram token 与 Dashboard 密码。
 4. **CloudWatch / 磁盘告警**：关注 `data/` 增长与实例磁盘。
