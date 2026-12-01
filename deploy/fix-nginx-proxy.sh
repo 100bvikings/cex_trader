@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Repair nginx reverse-proxy so ALL paths reach the Next.js dashboard (:3000).
 #
-# Broken pattern seen in production:
-#   location = / { proxy_pass http://127.0.0.1:3000; ... }
-# Only the exact path "/" is proxied → /login and /_next/static/* are nginx 404s.
-# Authenticated users still get HTML for "/", but JS/CSS fail → Next.js shows:
+# Broken production pattern (confirmed on realmanyu.com):
+#   location = / { proxy_pass http://127.0.0.1:3000; ... }   # only exact "/"
+#   location /  { try_files $uri $uri/ =404; }               # everything else → nginx 404
+# Result: /login and /_next/static/* 404; browsers show Next.js
 #   "Application error: a client-side exception has occurred while loading …"
 #
-# Usage (on the VPS, from repo root or anywhere):
+# Usage:
 #   ./deploy/fix-nginx-proxy.sh
-#   ./deploy/fix-nginx-proxy.sh --check   # diagnose only
+#   ./deploy/fix-nginx-proxy.sh --check
 #
 # Env:
-#   NGINX_CONF_GLOBS  space-separated globs (default: common sites-*/conf.d paths)
-#   WEB_UPSTREAM      host:port expected in proxy_pass (default: 127.0.0.1:3000)
-#   SKIP_NGINX_RELOAD set to 1 to skip nginx -t / reload
+#   NGINX_CONF_GLOBS  (default: sites-enabled/available + conf.d)
+#   WEB_UPSTREAM      (default: 127.0.0.1:3000)
+#   WEB_PUBLIC_HOST   (default: realmanyu.com)
+#   SKIP_NGINX_RELOAD (default: 0)
 
 set -euo pipefail
 
@@ -35,7 +36,7 @@ need_sudo() {
   if [[ "$(id -u)" -eq 0 ]]; then
     "$@"
   elif command -v sudo >/dev/null 2>&1; then
-    sudo "$@"
+    sudo -n "$@" 2>/dev/null || sudo "$@"
   else
     return 1
   fi
@@ -80,33 +81,182 @@ diagnose() {
   return 1
 }
 
-# Return 0 if file has location = / proxying WEB_UPSTREAM and no general location /
-needs_fix() {
+dump_conf_snippet() {
   local f="$1"
-  need_sudo grep -qE "proxy_pass[[:space:]]+https?://${WEB_UPSTREAM//./\\.}([^0-9]|$)" "$f" 2>/dev/null || return 1
-  need_sudo grep -qE 'location[[:space:]]+=[[:space:]]+/' "$f" 2>/dev/null || return 1
-  # Already has a prefix location / (not = /) that likely covers static assets
-  if need_sudo grep -qE 'location[[:space:]]+/[[:space:]]*\{' "$f" 2>/dev/null; then
-    return 1
-  fi
-  return 0
+  log "---- begin $f ----"
+  need_sudo sed -n '1,220p' "$f" 2>/dev/null | sed 's/^/[fix-nginx] /' || true
+  log "---- end $f ----"
 }
 
-fix_file() {
+# Rewrite a conf file with Python for reliable block edits.
+# Returns 0 if file changed, 1 if unchanged, 2 on error.
+rewrite_conf_py() {
   local f="$1"
-  local bak="${f}.bak.$(date +%Y%m%d%H%M%S)"
-  log "backing up $f → $bak"
-  need_sudo cp -a "$f" "$bak"
-  # Only rewrite exact-match root location to prefix match.
-  # Keep indentation / surrounding proxy_* headers intact.
-  need_sudo sed -i -E 's/location[[:space:]]+=[[:space:]]+\/[[:space:]]*\{/location \/ {/' "$f"
-  log "rewrote location = / → location / in $f"
+  local upstream="$WEB_UPSTREAM"
+  need_sudo python3 - "$f" "$upstream" <<'PY'
+import re, sys, pathlib
+
+path = pathlib.Path(sys.argv[1])
+upstream = sys.argv[2]
+text = path.read_text(encoding="utf-8", errors="replace")
+orig = text
+
+# Match "location = / { ... }" or "location / { ... }" blocks (brace-balanced).
+loc_re = re.compile(
+    r"(?P<indent>[ \t]*)location(?P<eq>\s*=)?\s*/\s*\{",
+    re.MULTILINE,
+)
+
+def find_blocks(s: str):
+    blocks = []
+    for m in loc_re.finditer(s):
+        start = m.start()
+        i = m.end() - 1  # at '{'
+        depth = 0
+        j = i
+        while j < len(s):
+            if s[j] == "{":
+                depth += 1
+            elif s[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        body = s[m.end() : j - 1]
+        blocks.append(
+            {
+                "start": start,
+                "end": j,
+                "exact": bool(m.group("eq")),
+                "indent": m.group("indent"),
+                "body": body,
+                "full": s[start:j],
+                "proxies": upstream in body and "proxy_pass" in body,
+            }
+        )
+    return blocks
+
+blocks = find_blocks(text)
+exact_proxy = [b for b in blocks if b["exact"] and b["proxies"]]
+prefix = [b for b in blocks if not b["exact"]]
+prefix_proxy = [b for b in prefix if b["proxies"]]
+prefix_static = [b for b in prefix if not b["proxies"]]
+
+changed = False
+
+def proxy_block(indent: str, body_from: str | None = None) -> str:
+    if body_from and "proxy_pass" in body_from:
+        # Keep existing proxy_* lines; just ensure it's location /
+        return f"{indent}location / {{{body_from}}}"
+    return (
+        f"{indent}location / {{\n"
+        f"{indent}    proxy_pass http://{upstream};\n"
+        f"{indent}    proxy_http_version 1.1;\n"
+        f"{indent}    proxy_set_header Host $host;\n"
+        f"{indent}    proxy_set_header X-Real-IP $remote_addr;\n"
+        f"{indent}    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        f"{indent}    proxy_set_header X-Forwarded-Proto $scheme;\n"
+        f"{indent}    proxy_set_header Upgrade $http_upgrade;\n"
+        f"{indent}    proxy_set_header Connection \"upgrade\";\n"
+        f"{indent}}}"
+    )
+
+# Case A: exact = / proxies, and there is a non-proxy location /
+# → turn exact into location /, remove static location / blocks
+if exact_proxy and prefix_static:
+    # rebuild from the end so indices stay valid
+    for b in sorted(prefix_static, key=lambda x: x["start"], reverse=True):
+        text = text[: b["start"]] + text[b["end"] :]
+        changed = True
+    # refresh after deletions
+    blocks = find_blocks(text)
+    exact_proxy = [b for b in blocks if b["exact"] and b["proxies"]]
+    for b in sorted(exact_proxy, key=lambda x: x["start"], reverse=True):
+        repl = proxy_block(b["indent"], b["body"])
+        text = text[: b["start"]] + repl + text[b["end"] :]
+        changed = True
+
+# Case B: only exact = / proxies, no location / at all
+elif exact_proxy and not prefix:
+    for b in sorted(exact_proxy, key=lambda x: x["start"], reverse=True):
+        repl = proxy_block(b["indent"], b["body"])
+        text = text[: b["start"]] + repl + text[b["end"] :]
+        changed = True
+
+# Case C: prefix location / exists but does NOT proxy, while somewhere
+# there is proxy to upstream (maybe wrong location). Force prefix to proxy.
+elif prefix_static and any(upstream in b["full"] for b in blocks):
+    # Prefer converting the first static location / into a proxy block,
+    # borrowing headers from any exact proxy if present.
+    donor = exact_proxy[0]["body"] if exact_proxy else (prefix_proxy[0]["body"] if prefix_proxy else None)
+    b = prefix_static[0]
+    repl = proxy_block(b["indent"], donor)
+    text = text[: b["start"]] + repl + text[b["end"] :]
+    changed = True
+    # drop leftover exact = / proxy to avoid duplicate location /
+    blocks = find_blocks(text)
+    for b in sorted([x for x in blocks if x["exact"]], key=lambda x: x["start"], reverse=True):
+        text = text[: b["start"]] + text[b["end"] :]
+        changed = True
+
+# Case D: no location / proxy at all, but file mentions upstream somehow
+elif upstream in text and not prefix_proxy and not exact_proxy:
+    # Insert a location / proxy before the last closing brace of first server {}
+    m = re.search(r"server\s*\{", text)
+    if m:
+        # find matching close of that server
+        i = m.end() - 1
+        depth = 0
+        j = i
+        while j < len(text):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        insert = "\n    " + proxy_block("    ").lstrip() + "\n"
+        # fix indent
+        insert = "\n" + proxy_block("    ") + "\n"
+        text = text[:j] + insert + text[j:]
+        changed = True
+
+if not changed:
+    sys.exit(1)
+
+path.write_text(text, encoding="utf-8")
+print(f"rewrote {path}")
+sys.exit(0)
+PY
+}
+
+reload_nginx() {
+  if [[ "$SKIP_NGINX_RELOAD" == "1" ]]; then
+    return 0
+  fi
+  log "testing nginx config"
+  need_sudo nginx -t
+  log "reloading nginx"
+  if need_sudo systemctl reload nginx 2>/dev/null; then
+    return 0
+  fi
+  if need_sudo nginx -s reload 2>/dev/null; then
+    return 0
+  fi
+  warn "reload failed — run: sudo nginx -t && sudo systemctl reload nginx"
+  return 1
 }
 
 main() {
   if ! command -v nginx >/dev/null 2>&1 && ! [[ -d /etc/nginx ]]; then
     log "nginx not installed on this host — skip"
     exit 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 required for nginx rewrite"
+    exit 1
   fi
 
   log "diagnose before"
@@ -117,17 +267,30 @@ main() {
   fi
 
   local found=0 fixed=0
+  local -A seen=()
   # shellcheck disable=SC2086
   for f in $NGINX_CONF_GLOBS; do
-    [[ -f "$f" ]] || continue
-    if need_sudo grep -qE "proxy_pass[[:space:]].*${WEB_UPSTREAM}" "$f" 2>/dev/null; then
+    [[ -e "$f" ]] || continue
+    local real
+    real="$(need_sudo readlink -f "$f" 2>/dev/null || readlink -f "$f" 2>/dev/null || echo "$f")"
+    [[ -f "$real" ]] || continue
+    [[ -n "${seen[$real]:-}" ]] && continue
+    seen[$real]=1
+    # Prefer real files (skip dangling) and configs that mention the upstream
+    if need_sudo grep -qE "proxy_pass[[:space:]].*${WEB_UPSTREAM}|${WEB_UPSTREAM}" "$real" 2>/dev/null; then
       found=1
-      log "found upstream proxy in $f"
-      if needs_fix "$f"; then
-        fix_file "$f"
+      log "candidate: $f → $real"
+      dump_conf_snippet "$real"
+      local bak="${real}.bak.$(date +%Y%m%d%H%M%S)"
+      log "backing up $real → $bak"
+      need_sudo cp -a "$real" "$bak"
+      if rewrite_conf_py "$real"; then
         fixed=$((fixed + 1))
+        log "updated $real"
+        dump_conf_snippet "$real"
       else
-        log "no exact-match-only location = / pattern in $f (or already has location /)"
+        log "no rewrite applied to $real"
+        need_sudo rm -f "$bak" 2>/dev/null || true
       fi
     fi
   done
@@ -135,32 +298,29 @@ main() {
   if [[ "$found" -eq 0 ]]; then
     warn "no nginx conf referencing ${WEB_UPSTREAM} under default paths"
     warn "install/adapt deploy/nginx/dashboard.conf.example manually"
+    # Still dump enabled sites for operators
+    # shellcheck disable=SC2086
+    for f in /etc/nginx/sites-enabled/*; do
+      [[ -f "$f" ]] || continue
+      dump_conf_snippet "$f"
+    done
     exit 0
   fi
 
-  if [[ "$fixed" -eq 0 ]]; then
-    log "nothing to rewrite; if site still 404s, compare against deploy/nginx/dashboard.conf.example"
-  elif [[ "$SKIP_NGINX_RELOAD" != "1" ]]; then
-    log "testing nginx config"
-    need_sudo nginx -t
-    log "reloading nginx"
-    if need_sudo systemctl reload nginx 2>/dev/null; then
-      :
-    elif need_sudo nginx -s reload 2>/dev/null; then
-      :
-    else
-      warn "reload failed — run: sudo nginx -t && sudo systemctl reload nginx"
-      exit 1
-    fi
+  if [[ "$fixed" -gt 0 ]]; then
+    reload_nginx || exit 1
+  else
+    log "nothing rewritten by heuristics"
   fi
 
   log "diagnose after"
   if diagnose; then
     log "nginx proxy fix OK"
-  else
-    warn "still unhealthy after fix — inspect site configs and SSL server_name"
-    exit 1
+    exit 0
   fi
+
+  warn "still unhealthy — see dumped configs above / deploy/nginx/dashboard.conf.example"
+  exit 1
 }
 
 main "$@"
