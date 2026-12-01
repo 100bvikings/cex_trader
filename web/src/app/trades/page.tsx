@@ -66,10 +66,10 @@ export default function TradesPage() {
   }, [trades]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">交易记录</h1>
+          <h1 className="text-xl font-semibold sm:text-2xl">交易记录</h1>
           <p className="mt-1 text-sm text-bn-muted">共 {total} 条</p>
         </div>
         <div className="flex gap-2">
@@ -84,7 +84,7 @@ export default function TradesPage() {
               key={id}
               type="button"
               onClick={() => setMarket(id)}
-              className={`rounded px-3 py-1.5 text-xs ${
+              className={`min-h-9 flex-1 rounded px-3 py-1.5 text-xs sm:flex-none ${
                 market === id
                   ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
                   : "border border-bn-border text-bn-muted hover:text-bn-text"
@@ -96,8 +96,8 @@ export default function TradesPage() {
         </div>
       </div>
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div className="touch-scroll-x">
+          <table className="table-mobile w-full text-sm md:min-w-0">
             <thead>
               <tr className="border-b border-bn-border text-left text-bn-muted">
                 <th className="px-4 py-3 font-medium">时间</th>

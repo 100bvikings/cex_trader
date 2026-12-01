@@ -67,16 +67,16 @@ export default function DashboardClient({
   }, []);
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">总览</h1>
-          <p className="text-sm text-bn-muted">Spot + USDT-M 妖币监控 · 模拟盘</p>
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
+          <p className="text-sm text-bn-muted">Spot + USDT-M · 模拟盘</p>
         </div>
         <MonitorRadar connected={connected} />
       </div>
 
-      <div className="grid auto-rows-fr gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-stretch">
+      <div className="grid auto-rows-fr gap-3 sm:gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-stretch">
         {summary ? (
           <PortfolioCard
             total={summary.balance}

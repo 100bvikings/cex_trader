@@ -186,11 +186,11 @@ export default function MarketClient({
     <div className="space-y-6">
       <HotRadarTicker items={tickerItems} />
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold">行情</h1>
-          <p className="mt-1 text-sm text-bn-muted">
-            {activeTab.desc} · 与币安一致：TRADING 现货按 24h 涨幅排序
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold sm:text-2xl">行情</h1>
+          <p className="mt-1 text-xs text-bn-muted sm:text-sm">
+            {activeTab.desc} · TRADING 现货按 24h 涨幅
           </p>
         </div>
         <input
@@ -198,17 +198,17 @@ export default function MarketClient({
           placeholder="搜索币种…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="w-full max-w-xs rounded border border-bn-border bg-bn-bg px-3 py-2 text-sm"
+          className="w-full rounded border border-bn-border bg-bn-bg px-3 py-2.5 text-sm sm:max-w-xs"
         />
       </div>
 
-      <div className="flex flex-wrap gap-2 border-b border-bn-border pb-1">
+      <div className="mobile-nav-scroll -mx-1 flex gap-2 overflow-x-auto border-b border-bn-border px-1 pb-1">
         {MARKET_TABS.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-t px-4 py-2 text-sm transition ${
+            className={`shrink-0 rounded-t px-3 py-2 text-sm transition sm:px-4 ${
               tab === t.id ? "bg-bn-panel text-bn-yellow" : "text-bn-muted hover:text-bn-text"
             }`}
           >
@@ -228,8 +228,8 @@ export default function MarketClient({
           <div className="py-16 text-center text-sm text-bn-muted">当前板块无匹配币种</div>
         ) : (
           <>
-            <div className={`overflow-x-auto ${loading ? "opacity-60" : ""}`}>
-              <table className="w-full text-sm">
+            <div className={`touch-scroll-x ${loading ? "opacity-60" : ""}`}>
+              <table className="table-mobile w-full text-sm md:min-w-0">
                 <thead>
                   <tr className="border-b border-bn-border text-left text-xs text-bn-muted">
                     <th className="px-3 py-3 font-medium w-10">#</th>

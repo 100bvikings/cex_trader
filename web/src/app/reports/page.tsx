@@ -183,8 +183,8 @@ export default function ReportsPage() {
         <div className="border-b border-bn-border px-4 py-3 text-sm text-bn-muted">
           {fmtDateLabel(selectedDate)} 明细 · 共 {total} 笔
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div className="touch-scroll-x">
+          <table className="table-mobile w-full text-sm md:min-w-0">
             <thead>
               <tr className="border-b border-bn-border text-left text-bn-muted">
                 <th className="px-4 py-3 font-medium">币种</th>

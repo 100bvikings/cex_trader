@@ -119,8 +119,8 @@ function CashAdjustModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card w-full max-w-md p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center" onClick={onClose}>
+      <div className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
           <button type="button" onClick={onClose} className="text-bn-muted hover:text-bn-text">
@@ -274,9 +274,9 @@ function CloseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center" onClick={onClose}>
       <div
-        className="card w-full max-w-md p-6 shadow-xl"
+        className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -470,8 +470,8 @@ function TransferModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card w-full max-w-md p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center" onClick={onClose}>
+      <div className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">钱包划转</h2>
           <button type="button" onClick={onClose} className="text-bn-muted hover:text-bn-text">
@@ -788,40 +788,46 @@ export default function PositionsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">持仓</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          {portfolio && (
-            <div className="rounded border border-bn-border bg-bn-bg/50 px-3 py-1.5 text-sm">
-              <span className="text-bn-muted">现货 </span>
-              <span className="font-mono font-medium">{fmtUsd(wallets.spot)} U</span>
-              <span className="mx-2 text-bn-border">|</span>
-              <span className="text-bn-muted">合约 </span>
-              <span className="font-mono font-medium">{fmtUsd(wallets.usdt_m)} U</span>
-              <span className="mx-2 text-bn-border">|</span>
-              <span className="text-bn-muted">总资产 </span>
-              <span className="font-mono">{fmtUsd(portfolio.total_usdt)} U</span>
+    <div className="space-y-4 sm:space-y-6">
+      <div className="space-y-3">
+        <h1 className="text-xl font-semibold sm:text-2xl">持仓</h1>
+        {portfolio && (
+          <div className="grid grid-cols-3 gap-2 rounded border border-bn-border bg-bn-bg/50 p-3 text-center text-xs sm:flex sm:flex-wrap sm:items-center sm:gap-0 sm:px-3 sm:py-1.5 sm:text-left sm:text-sm">
+            <div className="sm:inline">
+              <div className="text-bn-muted sm:inline">现货 </div>
+              <div className="font-mono font-medium sm:inline">{fmtUsd(wallets.spot)} U</div>
             </div>
-          )}
+            <div className="hidden text-bn-border sm:mx-2 sm:inline">|</div>
+            <div className="sm:inline">
+              <div className="text-bn-muted sm:inline">合约 </div>
+              <div className="font-mono font-medium sm:inline">{fmtUsd(wallets.usdt_m)} U</div>
+            </div>
+            <div className="hidden text-bn-border sm:mx-2 sm:inline">|</div>
+            <div className="sm:inline">
+              <div className="text-bn-muted sm:inline">总资产 </div>
+              <div className="font-mono sm:inline">{fmtUsd(portfolio.total_usdt)} U</div>
+            </div>
+          </div>
+        )}
+        <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
             onClick={() => setTransferOpen(true)}
-            className="rounded border border-bn-border px-4 py-2 text-sm text-bn-text hover:border-bn-yellow"
+            className="shrink-0 rounded border border-bn-border px-3 py-2 text-sm text-bn-text hover:border-bn-yellow sm:px-4"
           >
             划转
           </button>
           <button
             type="button"
             onClick={() => setCashModal("deposit")}
-            className="rounded border border-bn-green/50 bg-bn-green/10 px-4 py-2 text-sm text-bn-green hover:bg-bn-green/20"
+            className="shrink-0 rounded border border-bn-green/50 bg-bn-green/10 px-3 py-2 text-sm text-bn-green hover:bg-bn-green/20 sm:px-4"
           >
             充值
           </button>
           <button
             type="button"
             onClick={() => setCashModal("withdraw")}
-            className="rounded border border-bn-yellow/50 bg-bn-yellow/10 px-4 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20"
+            className="shrink-0 rounded border border-bn-yellow/50 bg-bn-yellow/10 px-3 py-2 text-sm text-bn-yellow hover:bg-bn-yellow/20 sm:px-4"
           >
             提现
           </button>
@@ -833,7 +839,7 @@ export default function PositionsPage() {
                 setBatchResult(null);
                 setBatchError("");
               }}
-              className="rounded border border-bn-red/50 bg-bn-red/10 px-4 py-2 text-sm text-bn-red hover:bg-bn-red/20"
+              className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 sm:px-4"
             >
               现货一键平仓
             </button>
@@ -846,7 +852,7 @@ export default function PositionsPage() {
                 setBatchResult(null);
                 setBatchError("");
               }}
-              className="rounded border border-bn-red/50 bg-bn-red/10 px-4 py-2 text-sm text-bn-red hover:bg-bn-red/20"
+              className="shrink-0 rounded border border-bn-red/50 bg-bn-red/10 px-3 py-2 text-sm text-bn-red hover:bg-bn-red/20 sm:px-4"
             >
               合约一键平仓
             </button>
@@ -854,7 +860,7 @@ export default function PositionsPage() {
         </div>
       </div>
 
-      <div className="flex gap-2">
+      <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-1">
         {(
           [
             ["all", `全部 (${positions.length})`],
@@ -866,7 +872,7 @@ export default function PositionsPage() {
             key={id}
             type="button"
             onClick={() => setMarketTab(id)}
-            className={`rounded px-3 py-1.5 text-xs ${
+            className={`shrink-0 rounded px-3 py-1.5 text-xs ${
               marketTab === id
                 ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
                 : "border border-bn-border text-bn-muted hover:text-bn-text"
@@ -912,10 +918,10 @@ export default function PositionsPage() {
 
       {batchMarket && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
           onClick={() => !batchLoading && setBatchMarket(null)}
         >
-          <div className="card w-full max-w-md p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="card max-h-[min(90dvh,40rem)] w-full max-w-md overflow-y-auto p-5 shadow-xl sm:p-6" onClick={(e) => e.stopPropagation()}>
             <h2 className="text-lg font-semibold text-bn-red">
               {batchMarket === "usdt_m" ? "合约一键平仓" : "现货一键平仓"}
             </h2>

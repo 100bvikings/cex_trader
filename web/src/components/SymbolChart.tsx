@@ -168,7 +168,18 @@ export default function SymbolChart({
   useEffect(() => {
     if (!mainRef.current || !rsiRef.current || !macdRef.current) return;
 
-    const mainChart = createChart(mainRef.current, baseOptions(mainRef.current.clientWidth, 320));
+    const chartHeights = (width: number) => {
+      // iPhone 16 Plus ~430px：主图略矮，避免一屏塞不下
+      const narrow = width > 0 && width < 480;
+      return {
+        main: narrow ? 240 : 320,
+        rsi: narrow ? 80 : 100,
+        macd: narrow ? 90 : 110,
+      };
+    };
+    const initialW = mainRef.current.clientWidth;
+    const h0 = chartHeights(initialW);
+    const mainChart = createChart(mainRef.current, baseOptions(initialW, h0.main));
     const candle = mainChart.addCandlestickSeries({
       upColor: "#0ecb81",
       downColor: "#f6465d",
@@ -185,12 +196,12 @@ export default function SymbolChart({
     });
     mainChart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
-    const rsiChart = createChart(rsiRef.current, baseOptions(rsiRef.current.clientWidth, 100));
+    const rsiChart = createChart(rsiRef.current, baseOptions(rsiRef.current.clientWidth, h0.rsi));
     const rsi = rsiChart.addLineSeries({ color: "#58a6ff", lineWidth: 1, title: "RSI" });
     rsi.createPriceLine({ price: 70, color: "#848e9c", lineWidth: 1, lineStyle: 2, title: "70" });
     rsi.createPriceLine({ price: 92, color: "#f6465d", lineWidth: 1, lineStyle: 2, title: "92" });
 
-    const macdChart = createChart(macdRef.current, baseOptions(macdRef.current.clientWidth, 110));
+    const macdChart = createChart(macdRef.current, baseOptions(macdRef.current.clientWidth, h0.macd));
     const macdHist = macdChart.addHistogramSeries({ title: "MACD" });
     const macdLine = macdChart.addLineSeries({ color: "#58a6ff", lineWidth: 1, title: "DIF" });
     const macdSignal = macdChart.addLineSeries({ color: "#f0b90b", lineWidth: 1, title: "DEA" });
@@ -212,9 +223,13 @@ export default function SymbolChart({
     };
 
     const onResize = () => {
-      if (mainRef.current) mainChart.applyOptions({ width: mainRef.current.clientWidth });
-      if (rsiRef.current) rsiChart.applyOptions({ width: rsiRef.current.clientWidth });
-      if (macdRef.current) macdChart.applyOptions({ width: macdRef.current.clientWidth });
+      const w = mainRef.current?.clientWidth ?? 0;
+      const h = chartHeights(w);
+      if (mainRef.current) mainChart.applyOptions({ width: w, height: h.main });
+      if (rsiRef.current) rsiChart.applyOptions({ width: rsiRef.current.clientWidth, height: h.rsi });
+      if (macdRef.current) {
+        macdChart.applyOptions({ width: macdRef.current.clientWidth, height: h.macd });
+      }
     };
     window.addEventListener("resize", onResize);
 

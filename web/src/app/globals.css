@@ -6,11 +6,47 @@
 
 :root {
   color-scheme: dark;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   @apply bg-bn-bg text-bn-text antialiased;
   font-family: Inter, system-ui, sans-serif;
+  overflow-x: hidden;
+  padding-left: var(--sal);
+  padding-right: var(--sar);
+  /* 避免 iOS 橡皮筋把横向表格拖出视口 */
+  overscroll-behavior-x: none;
+}
+
+/* 触控友好：表格横向滑动 */
+.touch-scroll-x {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.mobile-nav-scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.mobile-nav-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 宽表在手机上保证可滑看完 */
+.table-mobile {
+  min-width: 640px;
 }
 
 .card {
