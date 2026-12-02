@@ -10,12 +10,15 @@ from core.models import AlertSignal
 
 
 def get_telegram_config(config: dict[str, Any]) -> dict[str, Any]:
-    tg = config.get("telegram", {})
+    tg = config.get("telegram", {}) or {}
     return {
         "enabled": bool(tg.get("enabled")),
         "bot_token": str(tg.get("bot_token", "")).strip(),
         "chat_id": str(tg.get("chat_id", "")).strip(),
         "notify_levels": tg.get("notify_levels", ["S", "A", "B"]),
+        # 默认只推开仓/平仓，避免评分告警刷屏
+        "notify_alerts": bool(tg.get("notify_alerts", False)),
+        "notify_trades": bool(tg.get("notify_trades", True)),
     }
 
 
@@ -58,7 +61,92 @@ def format_alert_message(signal: AlertSignal, balance: float | None = None) -> s
 
 
 def notify_signal(signal: AlertSignal, config: dict[str, Any], balance: float | None = None) -> None:
+    """评分/信号告警推送（默认关闭，由 telegram.notify_alerts 控制）。"""
     tg = get_telegram_config(config)
+    if not tg["notify_alerts"]:
+        return
     if signal.level.value not in tg["notify_levels"]:
         return
     send_telegram(format_alert_message(signal, balance), config)
+
+
+def format_trade_message(
+    *,
+    action: str,
+    symbol: str,
+    market: str,
+    side: str,
+    price: float,
+    cost_usdt: float | None = None,
+    pnl_pct: float | None = None,
+    pnl_usdt: float | None = None,
+    balance: float | None = None,
+    alert_type: str = "",
+    reason: str = "",
+    order_no: str | None = None,
+) -> str:
+    """开仓/平仓文案。action: open | close"""
+    mkt = (market or "spot").upper()
+    act = (action or "open").lower()
+    side_u = (side or "").upper()
+    if act == "close":
+        title = f"📉 [平仓][{mkt}] {symbol}"
+    else:
+        title = f"🚀 [开仓][{mkt}] {symbol}"
+    lines = [title]
+    if side_u:
+        lines.append(f"方向 {side_u}")
+    if alert_type:
+        lines.append(f"类型 {alert_type}")
+    lines.append(f"价格 ${price:.6g}")
+    if cost_usdt is not None:
+        lines.append(f"名义/保证金 {cost_usdt:,.2f} USDT")
+    if pnl_pct is not None:
+        extra = f" ({pnl_usdt:+.2f} USDT)" if pnl_usdt is not None else ""
+        lines.append(f"盈亏 {pnl_pct:+.1f}%{extra}")
+    if reason:
+        lines.append(f"原因 {reason}")
+    if order_no:
+        lines.append(f"单号 {order_no}")
+    if balance is not None:
+        lines.append(f"💰 余额: {balance:,.2f} USDT")
+    return "\n".join(lines)
+
+
+def notify_trade(
+    config: dict[str, Any],
+    *,
+    action: str,
+    symbol: str,
+    market: str,
+    side: str,
+    price: float,
+    cost_usdt: float | None = None,
+    pnl_pct: float | None = None,
+    pnl_usdt: float | None = None,
+    balance: float | None = None,
+    alert_type: str = "",
+    reason: str = "",
+    order_no: str | None = None,
+) -> None:
+    """仅在实际开仓/平仓成功时推送。"""
+    tg = get_telegram_config(config)
+    if not tg["notify_trades"]:
+        return
+    send_telegram(
+        format_trade_message(
+            action=action,
+            symbol=symbol,
+            market=market,
+            side=side,
+            price=price,
+            cost_usdt=cost_usdt,
+            pnl_pct=pnl_pct,
+            pnl_usdt=pnl_usdt,
+            balance=balance,
+            alert_type=alert_type,
+            reason=reason,
+            order_no=order_no,
+        ),
+        config,
+    )

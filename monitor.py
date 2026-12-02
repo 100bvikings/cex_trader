@@ -41,7 +41,7 @@ from core.rolling_window import RollingWindowStore
 from core.scoring.engine import ScoringEngine
 from core.sell_detector import SellDetector
 from core.symbol_registry import SymbolRegistry
-from notifier.telegram import notify_signal
+from notifier.telegram import notify_signal, notify_trade
 from onchain.provider import create_onchain_provider
 from api.app import create_app, set_monitor
 from api.serializers import alert_signal_to_dict
@@ -239,6 +239,39 @@ class LiveMonitor:
             "chg_4h": float(getattr(metrics, "change_4h_pct", 0) or 0),
         }
 
+    def _notify_trade(
+        self,
+        *,
+        action: str,
+        symbol: str,
+        market: str,
+        side: str,
+        price: float,
+        rec=None,
+        alert_type: str = "",
+        reason: str = "",
+        balance: float | None = None,
+    ) -> None:
+        """TG：只在真实开/平仓成功时推送（评分告警默认不推）。"""
+        bal = balance
+        if bal is None and rec is not None:
+            bal = getattr(rec, "balance_after", None)
+        notify_trade(
+            self.config,
+            action=action,
+            symbol=symbol,
+            market=market,
+            side=side,
+            price=price,
+            cost_usdt=getattr(rec, "cost_usdt", None) if rec is not None else None,
+            pnl_pct=getattr(rec, "pnl_pct", None) if rec is not None else None,
+            pnl_usdt=getattr(rec, "pnl_usdt", None) if rec is not None else None,
+            balance=bal,
+            alert_type=alert_type,
+            reason=reason,
+            order_no=getattr(rec, "order_no", None) if rec is not None else None,
+        )
+
     async def _emit_buy_from_alert(
         self,
         conn,
@@ -334,6 +367,15 @@ class LiveMonitor:
                 interval,
                 f" scalp×{size_mult:g}" if size_mult < 0.99 else "",
             )
+            self._notify_trade(
+                action="open",
+                symbol=symbol,
+                market="spot",
+                side="BUY",
+                price=price,
+                rec=rec,
+                alert_type=alert_type,
+            )
             # 可选：现货不确定时小单合约对冲（默认关闭）
             hedge = hedge_intent_for_spot_buy(
                 symbol=symbol, spot_score=float(score.total), config=self.config
@@ -358,6 +400,16 @@ class LiveMonitor:
                             symbol,
                             hedge["margin_usdt"],
                             hedge["reason"],
+                        )
+                        self._notify_trade(
+                            action="open",
+                            symbol=symbol,
+                            market="usdt_m",
+                            side=str(hedge["side"]),
+                            price=price,
+                            rec=hrec,
+                            alert_type=str(hedge["alert_type"]),
+                            reason=str(hedge.get("reason") or "spot_hedge"),
                         )
                 except Exception as exc:
                     logger.info("Skip spot hedge %s: %s", symbol, exc)
@@ -439,6 +491,16 @@ class LiveMonitor:
                         rec = self.paper.on_buy_signal(ts, conn)
                         if rec and alert_id:
                             self.db.link_alert_trade(conn, alert_id, rec.order_no)
+                        if rec:
+                            self._notify_trade(
+                                action="open",
+                                symbol=ev.symbol,
+                                market="spot",
+                                side="BUY",
+                                price=price,
+                                rec=rec,
+                                alert_type=ev.event_type,
+                            )
 
     async def on_ticker(self, ticker: dict, market: str) -> None:
         self._stats["tickers"] += 1
@@ -756,6 +818,16 @@ class LiveMonitor:
                 rec.order_no,
                 reason,
             )
+            self._notify_trade(
+                action="open",
+                symbol=symbol,
+                market="usdt_m",
+                side=side,
+                price=price,
+                rec=rec,
+                alert_type=alert_type,
+                reason=reason,
+            )
             self._push_dashboard_event(
                 {
                     "type": "trade",
@@ -965,6 +1037,16 @@ class LiveMonitor:
                     rec.order_no,
                     sell.alert_type,
                 )
+                self._notify_trade(
+                    action="close",
+                    symbol=sell.symbol,
+                    market="spot",
+                    side="SELL",
+                    price=sell.price,
+                    rec=rec,
+                    alert_type=sell.alert_type,
+                    reason=sell.reason,
+                )
                 self._push_dashboard_event(
                         {
                             "type": "trade",
@@ -1064,6 +1146,16 @@ class LiveMonitor:
                         close_pct,
                         rec.order_no,
                         hit.sell.alert_type,
+                    )
+                    self._notify_trade(
+                        action="close",
+                        symbol=pos["symbol"],
+                        market="usdt_m",
+                        side=str(pos.get("position_side") or "LONG"),
+                        price=hit.mark_price,
+                        rec=rec,
+                        alert_type=hit.sell.alert_type,
+                        reason=getattr(hit.sell, "reason", "") or "",
                     )
 
     async def funding_settle_loop(self, stop: asyncio.Event) -> None:
@@ -1418,6 +1510,16 @@ class LiveMonitor:
                         len(records),
                         cleanup_at.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M %Z"),
                     )
+                    for rec in records:
+                        self._notify_trade(
+                            action="close",
+                            symbol=rec.symbol,
+                            market="spot",
+                            side="SELL",
+                            price=rec.price,
+                            rec=rec,
+                            alert_type="STALE_CLEANUP",
+                        )
             except Exception as exc:
                 logger.warning("Stale cleanup failed: %s", exc)
 

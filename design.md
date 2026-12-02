@@ -396,8 +396,9 @@ exchangeInfo diff  → symbol 首次 TRADING  → LISTING_LIVE（S 级，可买�
 
 - 目前唯一推送渠道
 - `telegram.enabled`、`bot_token`、`chat_id` 可配
-- 推送级别：`notify_levels: [S, A, B]`（C 不推）
-- 消息含维度得分明细
+- **默认只推开仓/平仓**（`notify_trades: true`，`notify_alerts: false`），避免评分信号刷屏
+- 若需恢复信号推送：设 `notify_alerts: true`，并按 `notify_levels: [S, A, B]` 过滤（C 不推）
+- 开平仓消息含方向、价格、名义/盈亏、单号；信号消息含维度得分明细
 
 **消息示例 — 共振：**
 

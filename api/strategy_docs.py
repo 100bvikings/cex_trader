@@ -172,7 +172,13 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "label": "Telegram",
                                 "value": (
                                     f"{'已启用' if telegram.get('enabled') else '未启用'}；"
-                                    f"推送等级 {telegram.get('notify_levels', ['S', 'A', 'B'])}"
+                                    f"开平仓={'开' if telegram.get('notify_trades', True) else '关'}；"
+                                    f"评分告警={'开' if telegram.get('notify_alerts', False) else '关'}"
+                                    + (
+                                        f"（等级 {telegram.get('notify_levels', ['S', 'A', 'B'])}）"
+                                        if telegram.get("notify_alerts", False)
+                                        else ""
+                                    )
                                 ),
                             },
                             {"label": "Dashboard", "value": "S / A / B 级实时展示；C 级默认不展示"},
