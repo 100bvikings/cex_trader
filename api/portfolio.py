@@ -157,7 +157,7 @@ def _snapshot_prices(
     prices: dict[str, float] = {}
     for symbol in symbols:
         row = conn.execute(
-            "SELECT price FROM market_snapshots WHERE symbol=? AND market=? LIMIT 1",
+            "SELECT price FROM market_snapshots WHERE symbol=? AND market=? AND exchange='binance' LIMIT 1",
             (symbol, market),
         ).fetchone()
         if row:

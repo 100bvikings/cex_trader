@@ -72,10 +72,12 @@ const PCT_PRESETS = [25, 50, 75, 100];
 
 function CloseModal({
   position,
+  venue,
   onClose,
   onSuccess,
 }: {
   position: Position;
+  venue: string;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -91,6 +93,7 @@ function CloseModal({
   const effectivePct = customPct !== "" ? Number(customPct) : pct;
   const sellQty = position.quantity * (effectivePct / 100);
   const estValue = sellQty * (priceMode === "market" ? mark : Number(limitPrice) || mark);
+  const closeVenue = (position.exchange || venue || "binance").toLowerCase();
 
   const submit = async () => {
     setError("");
@@ -101,6 +104,8 @@ function CloseModal({
         pct: effectivePct,
         symbol: position.symbol,
         market: position.market || "spot",
+        venue: closeVenue,
+        exchange: closeVenue,
       };
       if (position.position_side) {
         body.position_side = position.position_side;
@@ -464,7 +469,9 @@ export default function PositionsPage() {
     const vq = `venue=${encodeURIComponent(venueQuery)}`;
     apiFetch<Position[]>(`/api/positions/open?${vq}`).then(setPositions);
     apiFetch<Portfolio>(`/api/portfolio?${vq}`).then(setPortfolio).catch(() => {});
-    apiFetch<{ timestamp: string; balance: number; event: string }[]>("/api/balance-curve")
+    apiFetch<{ timestamp: string; balance: number; event: string }[]>(
+      `/api/balance-curve?${vq}`,
+    )
       .then(setCurve)
       .catch(() => {});
   }, [venueQuery]);
@@ -500,7 +507,7 @@ export default function PositionsPage() {
       const res = await apiFetch<CloseAllResult>("/api/positions/close-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ market: batchMarket }),
+        body: JSON.stringify({ market: batchMarket, venue: venueQuery }),
       });
       setBatchResult(res);
       refresh();
@@ -517,8 +524,10 @@ export default function PositionsPage() {
         <div>
           <h1 className="text-xl font-semibold sm:text-2xl">持仓</h1>
           <p className="mt-1 text-sm text-bn-muted">
-            {venueTitle}
-            {!isAll ? " · 非币安所持仓同步后续接入，账户见下方" : ""}
+            {venueTitle} · 持仓与账户按所选交易所隔离
+            {!isAll && venueQuery !== "binance"
+              ? " · 非币安平仓接口尚未接入"
+              : ""}
           </p>
         </div>
         <VenuesOverview />
@@ -603,7 +612,7 @@ export default function PositionsPage() {
 
       {!visible.length ? (
         <div className="card py-16 text-center text-bn-muted">
-          当前无持仓（与币安账户一致）
+          当前无持仓（与所选交易所账户一致）
         </div>
       ) : (
         <PositionsCarousel positions={visible} onCloseClick={setClosingPosition} />
@@ -612,6 +621,7 @@ export default function PositionsPage() {
       {closingPosition && (
         <CloseModal
           position={closingPosition}
+          venue={venueQuery}
           onClose={() => setClosingPosition(null)}
           onSuccess={refresh}
         />

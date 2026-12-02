@@ -413,6 +413,7 @@ class LiveFuturesExecutor:
                 "trough_price": avg,
                 "open_fee_usdt": fee,
                 "exchange_order_id": exch_oid,
+                "exchange": "binance"
             },
         )
         self._positions[pos_id] = {
@@ -464,6 +465,7 @@ class LiveFuturesExecutor:
                 "order_no": order_no,
                 "exchange_order_id": exch_oid,
                 "client_order_id": client_oid,
+                "exchange": "binance",
             },
         )
         return TradeRecord(
@@ -589,6 +591,7 @@ class LiveFuturesExecutor:
                 "order_no": order_no,
                 "exchange_order_id": exch_oid,
                 "client_order_id": client_oid,
+                "exchange": "binance",
             },
         )
         return TradeRecord(
@@ -701,6 +704,7 @@ class LiveFuturesExecutor:
                 "order_no": order_no,
                 "exchange_order_id": order.get("orderId"),
                 "client_order_id": order.get("clientOrderId"),
+                "exchange": "binance"
             },
         )
         return TradeRecord(

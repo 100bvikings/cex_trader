@@ -69,6 +69,7 @@ class DualWalletLedger:
                 event="init",
                 run_id=self.run_id,
                 wallet="spot",
+                exchange="binance",
             )
             self._restored = True
         if self.db.get_balance_from_snapshots(conn, self.run_id, wallet="usdt_m") is None:
@@ -80,6 +81,7 @@ class DualWalletLedger:
                 event="init",
                 run_id=self.run_id,
                 wallet="usdt_m",
+                exchange="binance",
             )
             self._restored = True
 
@@ -108,6 +110,7 @@ class DualWalletLedger:
             run_id=self.run_id,
             delta_usdt=float(delta),
             wallet=w,
+            exchange="binance",
         )
         return self._balances[w]
 
@@ -139,6 +142,7 @@ class DualWalletLedger:
                 "amount_usdt": amt,
                 "timestamp": ts.isoformat(),
                 "run_id": self.run_id,
+                "exchange": "binance",
             },
         )
         self.apply_delta(conn, src, -amt, event="transfer_out", timestamp=ts)

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import SymbolChart, { ChartPayload } from "@/components/SymbolChart";
 import AlertCard, { AlertItem } from "@/components/AlertCard";
+import { useVenue } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import { fetchChartProgressive, getCachedChart, prefetchChart } from "@/lib/chartCache";
 import { displaySymbol, fmtPct, fmtPrice, fmtTime, tradingPair } from "@/lib/format";
@@ -60,6 +61,7 @@ function PanelSkeleton({ title }: { title: string }) {
 
 export default function SymbolPage() {
   const params = useParams();
+  const { venueQuery } = useVenue();
   const symbol = tradingPair(String(params.symbol || ""));
   const [detail, setDetail] = useState<SymbolDetail | null>(null);
   const [ticker, setTicker] = useState<SymbolTicker | null>(null);
@@ -75,16 +77,20 @@ export default function SymbolPage() {
   useEffect(() => {
     if (!symbol) return;
     setDetailLoading(true);
-    apiFetch<SymbolDetail>(`/api/symbols/${symbol}`)
+    apiFetch<SymbolDetail>(
+      `/api/symbols/${symbol}?venue=${encodeURIComponent(venueQuery)}`,
+    )
       .then(setDetail)
       .finally(() => setDetailLoading(false));
-  }, [symbol]);
+  }, [symbol, venueQuery]);
 
   useEffect(() => {
     if (!symbol) return;
     let cancelled = false;
     const loadTicker = () => {
-      apiFetch<SymbolTicker>(`/api/symbols/${symbol}/ticker`)
+      apiFetch<SymbolTicker>(
+        `/api/symbols/${symbol}/ticker?venue=${encodeURIComponent(venueQuery)}`,
+      )
         .then((data) => {
           if (!cancelled) setTicker(data);
         })
@@ -96,7 +102,7 @@ export default function SymbolPage() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [symbol]);
+  }, [symbol, venueQuery]);
 
   const loadChart = useCallback(
     (iv: string, mkt: "spot" | "usdt_m") => {
@@ -105,7 +111,7 @@ export default function SymbolPage() {
       const ac = new AbortController();
       abortRef.current = ac;
 
-      const cached = getCachedChart(symbol, iv, mkt);
+      const cached = getCachedChart(symbol, iv, mkt, venueQuery);
       if (cached) {
         setChart(cached);
         setChartLoading(false);
@@ -123,7 +129,8 @@ export default function SymbolPage() {
           }
         },
         ac.signal,
-        mkt
+        mkt,
+        venueQuery,
       )
         .then((data) => {
           if (!ac.signal.aborted) setChart(data);
@@ -135,7 +142,7 @@ export default function SymbolPage() {
           if (!ac.signal.aborted) setChartLoading(false);
         });
     },
-    [symbol]
+    [symbol, venueQuery],
   );
 
   useEffect(() => {
@@ -146,9 +153,9 @@ export default function SymbolPage() {
   useEffect(() => {
     if (!symbol) return;
     CHART_INTERVALS.forEach((iv) => {
-      if (iv !== interval) prefetchChart(symbol, iv, market);
+      if (iv !== interval) prefetchChart(symbol, iv, market, venueQuery);
     });
-  }, [symbol, interval, market]);
+  }, [symbol, interval, market, venueQuery]);
 
   const handleFocusAlert = (alert: AlertItem) => {
     setSelectedAlertId(alert.id ?? null);
@@ -217,7 +224,7 @@ export default function SymbolPage() {
               <button
                 key={iv}
                 type="button"
-                onMouseEnter={() => symbol && prefetchChart(symbol, iv, market)}
+                onMouseEnter={() => symbol && prefetchChart(symbol, iv, market, venueQuery)}
                 onClick={() => setInterval_(iv)}
                 className={`min-h-9 shrink-0 rounded px-3 py-1.5 text-sm ${
                   interval === iv ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"

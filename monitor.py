@@ -9,6 +9,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -60,10 +61,12 @@ from runtime.event_forwarder import forward_event
 from runtime.health_server import run_health_server
 from runtime.persistence import GracefulShutdown
 from runtime.state_store import (
+    get_venue_runtime_state,
     load_monitor_stats,
     load_resonance,
     save_monitor_stats,
     save_resonance,
+    set_venue_runtime_state,
 )
 from core.futures_patrol import evaluate_futures_positions
 from core.futures_signals import (
@@ -177,10 +180,14 @@ class LiveMonitor:
             if stats:
                 self._stats.update({k: stats[k] for k in ("tickers", "alerts") if k in stats})
             load_resonance(self.db, conn, self.resonance)
-            funding = self.db.get_runtime_state(conn, "futures_funding")
+            funding = get_venue_runtime_state(
+                self.db, conn, "futures_funding", exchange="binance"
+            )
             if isinstance(funding, dict):
                 self._funding_last_slot = funding.get("last_slot")
-            pumps = self.db.get_runtime_state(conn, "futures_pump_store")
+            pumps = get_venue_runtime_state(
+                self.db, conn, "futures_pump_store", exchange="binance"
+            )
             if isinstance(pumps, dict):
                 self._futures_pump_store = pumps
 
@@ -188,8 +195,12 @@ class LiveMonitor:
         with self.db.session() as conn:
             save_resonance(self.db, conn, self.resonance)
             save_monitor_stats(self.db, conn, self._stats)
-            self.db.set_runtime_state(
-                conn, "futures_funding", {"last_slot": self._funding_last_slot}
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "futures_funding",
+                {"last_slot": self._funding_last_slot},
+                exchange="binance",
             )
             # 序列化 datetime
             serializable = {}
@@ -199,7 +210,13 @@ class LiveMonitor:
                 if isinstance(t, datetime):
                     row["time"] = t.isoformat()
                 serializable[sym] = row
-            self.db.set_runtime_state(conn, "futures_pump_store", serializable)
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "futures_pump_store",
+                serializable,
+                exchange="binance",
+            )
 
     def _bind_executors(self, config: dict) -> None:
         """Live 监控只走币安 Demo/实盘下单；不再实例化本地 paper 开仓执行器。"""
@@ -411,21 +428,8 @@ class LiveMonitor:
             prior_alert_chg_4h=prior_chg,
             prior_alert_hours_ago=prior_hours,
         )
-        # 本地/币安执行器记账，并打上执行所（开平仓绑定）
-        rec = self.paper.on_buy_signal(ts, conn)
-        if rec:
-            try:
-                conn.execute(
-                    "UPDATE trade_records SET exchange=? WHERE order_no=?",
-                    (venue, rec.order_no),
-                )
-                if rec.position_id is not None:
-                    conn.execute(
-                        "UPDATE positions SET exchange=? WHERE id=?",
-                        (venue, rec.position_id),
-                    )
-            except Exception as exc:
-                logger.debug("Tag trade exchange failed: %s", exc)
+        # 本地记账直接写入执行所（开平仓绑定）
+        rec = self.paper.on_buy_signal(ts, conn, exchange=venue)
         self._record_pump_alert(symbol, signal_time, metrics)
         if rec:
             if alert_id:
@@ -828,7 +832,7 @@ class LiveMonitor:
                 signal_time=signal_time,
                 reason=reason,
             )
-            rec = self.paper.on_buy_signal(ts, conn)
+            rec = self.paper.on_buy_signal(ts, conn, exchange=ex.value)
             if rec and alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
             if rec:
@@ -915,7 +919,7 @@ class LiveMonitor:
                         alert_type=ev.event_type, alert_level=AlertLevel.S,
                         score=score, signal_time=ev.detected_at,
                     )
-                    rec = self.paper.on_buy_signal(ts, conn)
+                    rec = self.paper.on_buy_signal(ts, conn, exchange="binance")
                     if rec and alert_id:
                         self.db.link_alert_trade(conn, alert_id, rec.order_no)
                     if rec:
@@ -1735,13 +1739,114 @@ class LiveMonitor:
             updated_at=now,
             trading_symbols=trading_symbols,
         )
+        for r in rows:
+            r["exchange"] = "binance"
         attach_market_caps(rows, caps)
+        total = 0
         with self.db.session() as conn:
             n = self.db.bulk_upsert_market_snapshots(conn, rows)
-            removed = self.db.delete_market_snapshots_not_in(conn, trading_symbols, market="spot")
+            total += n
+            removed = self.db.delete_market_snapshots_not_in(
+                conn, trading_symbols, market="spot", exchange="binance"
+            )
             if removed:
-                logger.info("Purged %d non-trading market snapshots", removed)
+                logger.info("Purged %d non-trading binance market snapshots", removed)
+        # OKX / Bitget：公开 ticker 落库（短周期涨幅暂为 0）
+        total += await self._refresh_venue_market_quotes_once("okx")
+        total += await self._refresh_venue_market_quotes_once("bitget")
+        return total
+
+    async def _refresh_venue_market_quotes_once(self, venue: str) -> int:
+        from api.venue_market import list_venue_quotes
+        from exchanges.registry import _venue_enabled
+        from exchanges.types import ExchangeId
+
+        try:
+            eid = ExchangeId(venue)
+        except ValueError:
+            return 0
+        if not _venue_enabled(self.config, eid):
+            return 0
+
+        def _pull() -> list[dict[str, Any]]:
+            page = list_venue_quotes(
+                self.config,
+                venue=venue,
+                market="spot",
+                order_by="quote_volume_24h",
+                order_dir="desc",
+                limit=5000,
+                offset=0,
+            )
+            now = datetime.now(timezone.utc)
+            out: list[dict[str, Any]] = []
+            for item in page.get("items") or []:
+                sym = str(item.get("symbol") or "")
+                if not sym.endswith("USDT"):
+                    continue
+                price = float(item.get("price") or 0)
+                if price <= 0:
+                    continue
+                out.append(
+                    {
+                        "exchange": venue,
+                        "symbol": sym,
+                        "market": "spot",
+                        "price": price,
+                        "change_1m_pct": float(item.get("change_1m_pct") or 0),
+                        "change_5m_pct": float(item.get("change_5m_pct") or 0),
+                        "change_1h_pct": float(item.get("change_1h_pct") or 0),
+                        "change_24h_pct": float(item.get("change_24h_pct") or 0),
+                        "quote_volume_24h": float(item.get("quote_volume_24h") or 0),
+                        "updated_at": now,
+                    }
+                )
+            return out
+
+        try:
+            rows = await asyncio.to_thread(_pull)
+        except Exception as exc:
+            logger.warning("Venue %s market quotes refresh failed: %s", venue, exc)
+            return 0
+        if not rows:
+            return 0
+        symbols = {r["symbol"] for r in rows}
+        with self.db.session() as conn:
+            n = self.db.bulk_upsert_market_snapshots(conn, rows)
+            removed = self.db.delete_market_snapshots_not_in(
+                conn, symbols, market="spot", exchange=venue
+            )
+            if removed:
+                logger.info("Purged %d stale %s market snapshots", removed, venue)
         return n
+
+    async def _snapshot_venue_equity_once(self) -> None:
+        """各所权益写入 account_snapshots，供资金曲线按所隔离。"""
+        from exchanges.registry import fetch_venue_accounts
+
+        now = datetime.now(timezone.utc)
+        try:
+            accounts = await asyncio.to_thread(fetch_venue_accounts, self.config)
+        except Exception as exc:
+            logger.debug("venue equity snapshot failed: %s", exc)
+            return
+        for row in accounts:
+            vid = str(row.get("id") or row.get("exchange") or "").lower()
+            if not vid:
+                continue
+            if not row.get("connected"):
+                continue
+            equity = float(row.get("equity_usdt") or row.get("spot_usdt") or 0)
+            with self.db.session() as conn:
+                self.db.insert_account_snapshot(
+                    conn,
+                    timestamp=now,
+                    balance_usdt=equity,
+                    event="venue_equity",
+                    run_id="live",
+                    wallet="spot",
+                    exchange=vid,
+                )
 
     async def _run_gainer_scan_market(
         self,
@@ -1873,6 +1978,7 @@ class LiveMonitor:
         try:
             n = await self._refresh_market_quotes_once()
             logger.info("Initial market quotes refresh: %d symbols", n)
+            await self._snapshot_venue_equity_once()
         except Exception as exc:
             logger.warning("Initial market quotes refresh failed: %s", exc)
         while not stop.is_set():
@@ -1884,6 +1990,7 @@ class LiveMonitor:
             try:
                 n = await self._refresh_market_quotes_once()
                 logger.debug("Market quotes refreshed: %d symbols", n)
+                await self._snapshot_venue_equity_once()
             except Exception as exc:
                 logger.warning("Market quotes refresh error: %s", exc)
             interval = float(self.config.get("runtime", {}).get("market_quotes_refresh_seconds", 15))
@@ -1892,7 +1999,9 @@ class LiveMonitor:
         caps = await asyncio.to_thread(refresh_market_cap_cache)
         top_n = int(self.config.get("runtime", {}).get("market_stats_top_symbols", 150))
         with self.db.session() as conn:
-            symbols = self.db.list_market_snapshots_for_stats(conn, market="spot", limit=top_n)
+            symbols = self.db.list_market_snapshots_for_stats(
+                conn, market="spot", limit=top_n, exchange="binance"
+            )
         if not symbols:
             return
         now = datetime.now(timezone.utc)
@@ -1908,6 +2017,7 @@ class LiveMonitor:
                     ath_price=ath,
                     atl_price=atl,
                     stats_updated_at=now,
+                    exchange="binance",
                 )
             await asyncio.sleep(0.08)
 
@@ -1928,17 +2038,24 @@ class LiveMonitor:
         """北京时间 0 点生成上一日盈亏报表。"""
         from datetime import timedelta
 
-        from analysis.daily_report import generate_and_save_daily_report, yesterday_shanghai
+        from analysis.daily_report import (
+            REPORT_EXCHANGES,
+            generate_and_save_daily_reports_all_venues,
+            yesterday_shanghai,
+        )
         from core.timezone_util import now_shanghai
 
         async def _catch_up_yesterday() -> None:
             yday = yesterday_shanghai()
             with self.db.session() as conn:
-                if self.db.has_daily_report(conn, yday):
+                if all(
+                    self.db.has_daily_report(conn, yday, exchange=ex)
+                    for ex in REPORT_EXCHANGES
+                ):
                     return
             try:
-                generate_and_save_daily_report(self.db, yday)
-                logger.info("Daily PnL report catch-up generated for %s", yday)
+                generate_and_save_daily_reports_all_venues(self.db, yday)
+                logger.info("Daily PnL report catch-up generated for %s (all venues)", yday)
             except Exception as exc:
                 logger.warning("Daily report catch-up failed: %s", exc)
 
@@ -1956,7 +2073,7 @@ class LiveMonitor:
                 pass
             yday = yesterday_shanghai()
             try:
-                generate_and_save_daily_report(self.db, yday)
+                generate_and_save_daily_reports_all_venues(self.db, yday)
                 logger.info("Daily PnL report generated for %s", yday)
             except Exception as exc:
                 logger.warning("Daily report generation failed: %s", exc)
@@ -2038,11 +2155,14 @@ class LiveMonitor:
             "on",
         )
         exchange = is_binance_demo(self.config) or trading_mode(self.config) == "live"
-        already = self.db.get_runtime_state(conn, "trading_data_wiped_for_exchange")
+        already = get_venue_runtime_state(
+            self.db, conn, "trading_data_wiped_for_exchange", exchange="binance"
+        )
         if not forced and not (exchange and not already):
             return
         counts = self.db.wipe_trading_data(conn, keep_alerts=True, keep_market_snapshots=True)
-        self.db.set_runtime_state(
+        set_venue_runtime_state(
+            self.db,
             conn,
             "trading_data_wiped_for_exchange",
             {
@@ -2051,6 +2171,7 @@ class LiveMonitor:
                 "forced": forced,
                 "counts": counts,
             },
+            exchange="binance",
         )
         logger.info("Wiped legacy trading data for exchange mode: %s", counts)
 
@@ -2083,7 +2204,9 @@ class LiveMonitor:
         except (TypeError, ValueError):
             cfg_baseline_f = 0.0
 
-        existing = self.db.get_runtime_state(conn, "exchange_baseline_equity")
+        existing = get_venue_runtime_state(
+            self.db, conn, "exchange_baseline_equity", exchange="binance"
+        )
         existing_eq = 0.0
         existing_ver = 0
         existing_spot = 0.0
@@ -2188,7 +2311,13 @@ class LiveMonitor:
                 "forced_reset": force_reset,
                 "config_override": cfg_baseline_f if cfg_baseline_f > 0 else None,
             }
-            self.db.set_runtime_state(conn, "exchange_baseline_equity", payload)
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "exchange_baseline_equity",
+                payload,
+                exchange="binance",
+            )
             logger.info(
                 "Exchange equity baseline set to %.2f U "
                 "(spot=%.2f usdt=%.2f stables=%.2f alts=%.2f futures=%.2f)",

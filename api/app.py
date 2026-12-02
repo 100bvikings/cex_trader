@@ -40,6 +40,7 @@ from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
 from api.venues import build_venues_balances, build_venues_list
+from api.venue_market import get_venue_klines, get_venue_ticker, list_venue_quotes
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
 from core.config_manager import ConfigManager
@@ -211,17 +212,73 @@ def create_app(
     async def dashboard_bootstrap(
         alerts_limit: int = Query(20, ge=1, le=100),
         trades_limit: int = Query(20, ge=1, le=100),
+        venue: str | None = Query(None),
     ):
         assert _db
-        return await asyncio.to_thread(
-            build_dashboard_bootstrap,
-            _db,
-            _config,
-            rest=_rest,
-            monitor_ref=_monitor_ref,
-            alerts_limit=alerts_limit,
-            trades_limit=trades_limit,
-        )
+        venue_id = (venue or "all").strip().lower()
+
+        def _load() -> dict[str, Any]:
+            data = build_dashboard_bootstrap(
+                _db,
+                _config,
+                rest=_rest,
+                monitor_ref=_monitor_ref,
+                alerts_limit=alerts_limit,
+                trades_limit=trades_limit,
+            )
+            # 按所覆盖 summary 资产 + 过滤 alerts/trades
+            port = None
+            if venue_id and venue_id != "binance":
+                # reuse portfolio endpoint logic inline
+                from fastapi.encoders import jsonable_encoder  # noqa: F401 — keep simple
+
+            exchange_filter = None if venue_id in ("all", "") else venue_id
+            with _db.session() as conn:
+                if exchange_filter:
+                    data["alerts"] = {
+                        "items": [
+                            row_to_alert(r)
+                            for r in _db.get_recent_alerts(
+                                conn,
+                                limit=alerts_limit,
+                                exchange=exchange_filter,
+                            )
+                        ],
+                        "total": _db.count_alerts(conn, exchange=exchange_filter),
+                    }
+                    data["trades"] = {
+                        "items": [
+                            row_to_trade(r)
+                            for r in _db.get_trades(
+                                conn,
+                                limit=trades_limit,
+                                exchange=exchange_filter,
+                            )
+                        ],
+                        "total": _db.count_trades(conn, exchange=exchange_filter),
+                    }
+            # 资产：用 portfolio 按所
+            bal = build_venues_balances(
+                _config, venue=None if venue_id == "all" else venue_id
+            )
+            if venue_id == "all":
+                agg = bal.get("aggregate") or {}
+                if agg.get("equity_usdt") is not None:
+                    data["summary"]["balance"] = float(agg["equity_usdt"])
+                data["summary"]["venues"] = bal.get("items") or []
+                data["summary"]["venues_aggregate"] = agg
+            elif venue_id != "binance":
+                items = bal.get("items") or []
+                row = items[0] if items else {}
+                data["summary"]["balance"] = float(row.get("equity_usdt") or 0)
+                data["summary"]["cash_usdt"] = float(row.get("spot_usdt") or 0)
+                data["summary"]["futures_equity_usdt"] = float(
+                    row.get("futures_usdt") or 0
+                )
+            data["summary"]["venue"] = venue_id
+            return data
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/portfolio")
     async def portfolio(venue: str | None = Query(None)):
@@ -333,11 +390,52 @@ def create_app(
         venue_id = (venue or "all").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
-            # 非币安：当前阶段尚无统一持仓同步，返回空列表（账户资产见 /api/venues/balances）
+            # 非币安：用账户非稳定币余额合成持仓视图（暂无本地仓位表同步）
             if venue_id and venue_id not in ("all", "binance", ""):
-                return []
+                bal = build_venues_balances(_config, venue=venue_id)
+                items = bal.get("items") or []
+                row = items[0] if items else {}
+                out: list[dict[str, Any]] = []
+                pid = -1
+                for b in row.get("balances") or []:
+                    asset = str(b.get("asset") or "").upper()
+                    if asset in ("USDT", "USDC", "FDUSD", "USDT-M") or float(b.get("total") or 0) <= 0:
+                        continue
+                    qty = float(b.get("total") or 0)
+                    ticker = get_venue_ticker(
+                        _config,
+                        venue=venue_id,
+                        symbol=f"{asset}USDT",
+                        market="spot",
+                    )
+                    px = float((ticker or {}).get("price") or 0)
+                    value = qty * px if px > 0 else 0.0
+                    out.append(
+                        {
+                            "id": pid,
+                            "symbol": f"{asset}USDT",
+                            "market": "spot",
+                            "exchange": venue_id,
+                            "entry_price": px,
+                            "entry_cost_usdt": value,
+                            "quantity": qty,
+                            "peak_price": px,
+                            "entry_time": "",
+                            "mark_price": px,
+                            "value_usdt": round(value, 2),
+                            "pnl_usdt": 0.0,
+                            "pnl_pct": 0.0,
+                            "exchange_sourced": True,
+                            "local_mirrored": False,
+                        }
+                    )
+                    pid -= 1
+                return out
             with _db.session() as conn:
-                if is_exchange_execution(_config):
+                exchange_filter = None if venue_id in ("all", "") else venue_id
+                if is_exchange_execution(_config) and (
+                    exchange_filter is None or exchange_filter == "binance"
+                ):
                     positions = list_exchange_open_positions(
                         conn,
                         rest=_rest,
@@ -347,8 +445,19 @@ def create_app(
                     )
                     for p in positions:
                         p.setdefault("exchange", "binance")
+                    if exchange_filter == "binance":
+                        positions = [
+                            p
+                            for p in positions
+                            if str(p.get("exchange") or "binance").lower() == "binance"
+                        ]
                     return positions
-                rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
+                rows = _db.get_open_positions(
+                    conn,
+                    run_id="live",
+                    market=market_filter,
+                    exchange=exchange_filter,
+                )
                 positions = [dict(r) for r in rows]
                 for p in positions:
                     p.setdefault("exchange", p.get("exchange") or "binance")
@@ -405,6 +514,12 @@ def create_app(
         symbol = str(body.get("symbol", "")).upper().strip()
         position_side = body.get("position_side")
         pct = float(body.get("pct", 100))
+        venue = str(body.get("venue") or body.get("exchange") or "binance").lower()
+        if venue not in ("binance", "all", ""):
+            raise HTTPException(
+                status_code=400,
+                detail=f"close on {venue} not wired yet; use Binance for now",
+            )
         if market not in ("spot", "usdt_m") or not symbol:
             raise HTTPException(status_code=400, detail="market and symbol required")
         if pct <= 0 or pct > 100:
@@ -482,6 +597,12 @@ def create_app(
         except Exception:
             body = {}
         market = str((body or {}).get("market", "spot")).lower()
+        venue = str((body or {}).get("venue") or (body or {}).get("exchange") or "binance").lower()
+        if venue not in ("binance", "all", ""):
+            raise HTTPException(
+                status_code=400,
+                detail=f"close-all on {venue} not wired yet; use Binance for now",
+            )
         if market not in ("spot", "usdt_m"):
             raise HTTPException(status_code=400, detail="market must be spot or usdt_m")
         try:
@@ -638,19 +759,25 @@ def create_app(
     async def report_dates(
         limit: int = Query(30, le=100),
         offset: int = Query(0, ge=0),
+        venue: str | None = Query(None),
     ):
         assert _db
-        return fetch_report_dates(_db, limit=limit, offset=offset)
+        return fetch_report_dates(
+            _db, limit=limit, offset=offset, exchange=venue
+        )
 
     @app.get("/api/reports/daily")
     async def daily_report(
         date: str | None = Query(None),
         limit: int = Query(10, le=100),
         offset: int = Query(0, ge=0),
+        venue: str | None = Query(None),
     ):
         assert _db
         report_date = date or shanghai_today()
-        return fetch_daily_report(_db, report_date, limit=limit, offset=offset)
+        return fetch_daily_report(
+            _db, report_date, limit=limit, offset=offset, exchange=venue
+        )
 
     @app.get("/api/strategy/docs")
     async def strategy_docs():
@@ -716,39 +843,106 @@ def create_app(
         }
 
     @app.get("/api/balance-curve")
-    async def balance_curve(limit: int = Query(500, le=2000)):
+    async def balance_curve(
+        limit: int = Query(500, le=2000),
+        venue: str | None = Query(None),
+    ):
         assert _db
         initial = float(
             _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
         )
+        venue_id = (venue or "binance").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
+            ex = None if venue_id in ("all", "") else venue_id
             with _db.session() as conn:
-                return build_balance_curve(
-                    conn,
-                    rest=_rest,
-                    run_id="live",
-                    limit=limit,
-                    initial_balance=initial,
-                    config=_config,
+                rows = _db.get_balance_curve(
+                    conn, run_id="live", limit=limit, exchange=ex or "binance"
                 )
+            if rows:
+                return [
+                    {
+                        "timestamp": r["timestamp"],
+                        "balance": float(r["balance_usdt"]),
+                        "event": r["event"],
+                        "exchange": (r["exchange"] if "exchange" in r.keys() else ex)
+                        or "binance",
+                    }
+                    for r in rows
+                ]
+            # 无历史点：币安走原曲线构建；其它所用当前权益单点
+            if venue_id in ("binance", "all", ""):
+                with _db.session() as conn:
+                    curve = build_balance_curve(
+                        conn,
+                        rest=_rest,
+                        run_id="live",
+                        limit=limit,
+                        initial_balance=initial,
+                        config=_config,
+                    )
+                for p in curve:
+                    p.setdefault("exchange", "binance")
+                return curve
+            bal = build_venues_balances(_config, venue=venue_id)
+            items = bal.get("items") or []
+            row = items[0] if items else {}
+            eq = float(row.get("equity_usdt") or row.get("spot_usdt") or 0)
+            from datetime import datetime, timezone
+
+            return [
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "balance": round(eq, 2),
+                    "event": "venue_equity",
+                    "exchange": venue_id,
+                }
+            ]
 
         return await asyncio.to_thread(_load)
 
     @app.get("/api/market/hot")
-    async def hot_market(limit: int = Query(30, le=100)):
+    async def hot_market(
+        limit: int = Query(30, le=100),
+        venue: str | None = Query(None),
+    ):
         assert _db
+        venue_id = (venue or "binance").strip().lower()
         min_vol = gainer_min_quote_volume_24h(_config)
         min_vol = min_vol if min_vol > 0 else None
-        with _db.session() as conn:
-            rows = _db.get_market_snapshots(
-                conn,
-                limit=limit,
-                order_by="change_24h_pct",
-                market="spot",
-                min_quote_volume_24h=min_vol,
-            )
-        return [dict(r) for r in rows]
+
+        def _load() -> list[dict[str, Any]]:
+            ex = "binance" if venue_id in ("all", "") else venue_id
+            with _db.session() as conn:
+                rows = _db.get_market_snapshots(
+                    conn,
+                    limit=limit,
+                    order_by="change_24h_pct",
+                    market="spot",
+                    min_quote_volume_24h=min_vol,
+                    exchange=ex,
+                )
+            if rows:
+                out = [dict(r) for r in rows]
+                for r in out:
+                    r.setdefault("exchange", ex)
+                return out
+            # 落库尚空：非币安回退 live REST
+            if ex != "binance":
+                page = list_venue_quotes(
+                    _config,
+                    venue=ex,
+                    market="spot",
+                    order_by="change_24h_pct",
+                    order_dir="desc",
+                    limit=limit,
+                    offset=0,
+                    min_quote_volume_24h=min_vol,
+                )
+                return page["items"]
+            return []
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/market/quotes")
     async def market_quotes(
@@ -759,31 +953,65 @@ def create_app(
         limit: int | None = Query(None, ge=1, le=200),
         offset: int = Query(0, ge=0),
         q: str = Query(""),
+        venue: str | None = Query(None),
     ):
         assert _db
+        venue_id = (venue or "binance").strip().lower()
         min_vol = gainer_min_quote_volume_24h(_config) if order_by == "change_24h_pct" else None
         if min_vol is not None and min_vol <= 0:
             min_vol = None
-        if limit is not None:
-            return await asyncio.to_thread(
-                fetch_market_quotes_paged,
+
+        def _load() -> Any:
+            ex = "binance" if venue_id in ("all", "") else venue_id
+            mkt = market if market in ("spot", "usdt_m") else "spot"
+            if limit is not None:
+                page = fetch_market_quotes_paged(
+                    _db,
+                    market=mkt,
+                    tab=tab if ex == "binance" else "all",
+                    order_by=order_by if ex == "binance" or order_by != "change_5m_pct" else "change_24h_pct",
+                    order_dir=order_dir,
+                    limit=limit,
+                    offset=offset,
+                    search=q,
+                    min_quote_volume_24h=min_vol,
+                    exchange=ex,
+                )
+                if page.get("total", 0) > 0 or ex == "binance":
+                    return page
+                # 落库空：live 兜底
+                return list_venue_quotes(
+                    _config,
+                    venue=ex,
+                    market=mkt,
+                    search=q,
+                    order_by=order_by if order_by != "change_5m_pct" else "change_24h_pct",
+                    order_dir=order_dir,
+                    limit=limit,
+                    offset=offset,
+                    min_quote_volume_24h=min_vol,
+                )
+            items = fetch_market_quotes_all(
                 _db,
-                market=market,
-                tab=tab,
+                market=mkt,
                 order_by=order_by,
-                order_dir=order_dir,
-                limit=limit,
-                offset=offset,
-                search=q,
                 min_quote_volume_24h=min_vol,
+                exchange=ex,
             )
-        return await asyncio.to_thread(
-            fetch_market_quotes_all,
-            _db,
-            market=market,
-            order_by=order_by,
-            min_quote_volume_24h=min_vol,
-        )
+            if items or ex == "binance":
+                return items
+            return list_venue_quotes(
+                _config,
+                venue=ex,
+                market=mkt,
+                order_by=order_by if order_by != "change_5m_pct" else "change_24h_pct",
+                order_dir="desc",
+                limit=200,
+                offset=0,
+                min_quote_volume_24h=min_vol,
+            )["items"]
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/chart/{symbol}")
     async def chart_analysis(
@@ -792,49 +1020,85 @@ def create_app(
         market: str = "spot",
         limit: int = Query(200, le=500),
         phase: str = Query("full", pattern="^(klines|full)$"),
+        venue: str | None = Query(None),
     ):
-        assert _db and _rest
+        assert _db
         sym = symbol.upper()
-        cache_key = (sym, interval, market, limit, phase)
+        venue_id = (venue or "binance").strip().lower()
+        cache_key = (sym, interval, market, limit, phase, venue_id)
         cached = get_chart_payload(cache_key)
         if cached is not None:
             return cached
 
-        if phase == "klines":
-            payload = await asyncio.to_thread(
-                fetch_chart_klines_phase,
-                _rest,
-                sym,
+        def _klines_payload() -> dict[str, Any]:
+            if venue_id in ("binance", "all", "") and _rest is not None:
+                return fetch_chart_klines_phase(
+                    _rest, sym, interval=interval, market=market, limit=limit
+                )
+            raw = get_venue_klines(
+                _config,
+                venue=venue_id,
+                symbol=sym,
                 interval=interval,
                 market=market,
                 limit=limit,
             )
+            candles = [
+                {
+                    "time": int(k[0]) // 1000,
+                    "open": float(k[1]),
+                    "high": float(k[2]),
+                    "low": float(k[3]),
+                    "close": float(k[4]),
+                    "volume": float(k[5]),
+                }
+                for k in raw
+            ]
+            return {"symbol": sym, "interval": interval, "market": market, "klines": candles, "venue": venue_id}
+
+        if phase == "klines":
+            payload = await asyncio.to_thread(_klines_payload)
             set_chart_payload(cache_key, payload)
             return payload
 
-        meta = get_symbol_meta(sym)
+        exchange_filter = None if venue_id in ("all", "") else venue_id
+        meta_key = f"{sym}:{venue_id}"
+        meta = get_symbol_meta(meta_key)
         if meta is not None:
             alerts = meta["alerts"]
             trades = meta["trades"]
         else:
             with _db.session() as conn:
-                alert_rows = _db.get_recent_alerts(conn, symbol=sym, limit=30)
+                alert_rows = _db.get_recent_alerts(
+                    conn, symbol=sym, limit=30, exchange=exchange_filter
+                )
                 alerts = [dict(r) for r in alert_rows]
-                trade_rows = _db.get_trades(conn, symbol=sym, limit=50)
+                trade_rows = _db.get_trades(
+                    conn, symbol=sym, limit=50, exchange=exchange_filter
+                )
                 trades = [dict(r) for r in trade_rows]
-            set_symbol_meta(sym, {"alerts": alerts, "trades": trades})
+            set_symbol_meta(meta_key, {"alerts": alerts, "trades": trades})
 
-        payload = await asyncio.to_thread(
-            fetch_chart_payload,
-            _rest,
-            _config,
-            sym,
-            interval=interval,
-            market=market,
-            limit=limit,
-            alerts=alerts,
-            trades=trades,
-        )
+        if venue_id in ("binance", "all", "") and _rest is not None:
+            payload = await asyncio.to_thread(
+                fetch_chart_payload,
+                _rest,
+                _config,
+                sym,
+                interval=interval,
+                market=market,
+                limit=limit,
+                alerts=alerts,
+                trades=trades,
+            )
+        else:
+            kpart = await asyncio.to_thread(_klines_payload)
+            payload = {
+                **kpart,
+                "alerts": alerts,
+                "trades": trades,
+                "venue": venue_id,
+            }
         set_chart_payload(cache_key, payload)
         return payload
 
@@ -844,38 +1108,63 @@ def create_app(
         interval: str = "5m",
         market: str = "spot",
         limit: int = Query(200, le=1000),
+        venue: str | None = Query(None),
     ):
-        assert _rest
-        from core.klines_cache import get_cached_klines
+        venue_id = (venue or "binance").strip().lower()
 
-        raw = get_cached_klines(_rest, symbol.upper(), interval, market=market, limit=limit)
-        return [
-            {
-                "time": int(k[0]) // 1000,
-                "open": float(k[1]),
-                "high": float(k[2]),
-                "low": float(k[3]),
-                "close": float(k[4]),
-                "volume": float(k[5]),
-            }
-            for k in raw
-        ]
+        def _load() -> list[dict[str, Any]]:
+            if venue_id in ("binance", "all", "") and _rest is not None:
+                from core.klines_cache import get_cached_klines
+
+                raw = get_cached_klines(
+                    _rest, symbol.upper(), interval, market=market, limit=limit
+                )
+            else:
+                raw = get_venue_klines(
+                    _config,
+                    venue=venue_id,
+                    symbol=symbol.upper(),
+                    interval=interval,
+                    market=market,
+                    limit=limit,
+                )
+            return [
+                {
+                    "time": int(k[0]) // 1000,
+                    "open": float(k[1]),
+                    "high": float(k[2]),
+                    "low": float(k[3]),
+                    "close": float(k[4]),
+                    "volume": float(k[5]),
+                }
+                for k in raw
+            ]
+
+        return await asyncio.to_thread(_load)
 
     @app.get("/api/symbols/{symbol}/ticker")
-    async def symbol_ticker(symbol: str):
-        assert _rest
+    async def symbol_ticker(symbol: str, venue: str | None = Query(None)):
         sym = symbol.upper()
+        venue_id = (venue or "binance").strip().lower()
 
         def _fetch() -> dict[str, Any]:
-            t = _rest.get_spot_ticker_24hr(sym)
-            return {
-                "symbol": sym,
-                "price": float(t["lastPrice"]),
-                "change_24h_pct": float(t["priceChangePercent"]),
-                "high_24h": float(t["highPrice"]),
-                "low_24h": float(t["lowPrice"]),
-                "quote_volume_24h": float(t["quoteVolume"]),
-            }
+            if venue_id in ("binance", "all", "") and _rest is not None:
+                t = _rest.get_spot_ticker_24hr(sym)
+                return {
+                    "symbol": sym,
+                    "price": float(t["lastPrice"]),
+                    "change_24h_pct": float(t["priceChangePercent"]),
+                    "high_24h": float(t["highPrice"]),
+                    "low_24h": float(t["lowPrice"]),
+                    "quote_volume_24h": float(t["quoteVolume"]),
+                    "exchange": "binance",
+                }
+            row = get_venue_ticker(
+                _config, venue=venue_id, symbol=sym, market="spot"
+            )
+            if not row:
+                raise RuntimeError("ticker not found")
+            return row
 
         try:
             return await asyncio.to_thread(_fetch)
@@ -883,18 +1172,32 @@ def create_app(
             raise HTTPException(status_code=502, detail=f"Ticker fetch failed: {exc}") from exc
 
     @app.get("/api/symbols/{symbol}")
-    async def symbol_detail(symbol: str):
+    async def symbol_detail(symbol: str, venue: str | None = Query(None)):
         assert _db
         sym = symbol.upper()
+        venue_id = (venue or "all").strip().lower()
+        exchange_filter = None if venue_id in ("all", "") else venue_id
         with _db.session() as conn:
-            alerts = _db.get_recent_alerts(conn, symbol=sym, limit=20)
-            trades = _db.get_trades(conn, symbol=sym, limit=20)
+            alerts = _db.get_recent_alerts(
+                conn, symbol=sym, limit=20, exchange=exchange_filter
+            )
+            trades = _db.get_trades(
+                conn, symbol=sym, limit=20, exchange=exchange_filter
+            )
+            snap_ex = "binance" if venue_id in ("all", "") else venue_id
             snap = conn.execute(
-                "SELECT * FROM market_snapshots WHERE symbol=? LIMIT 1", (sym,)
+                "SELECT * FROM market_snapshots WHERE symbol=? AND exchange=? LIMIT 1",
+                (sym, snap_ex),
             ).fetchone()
+        ticker = None
+        if not snap and venue_id not in ("binance", "all", ""):
+            ticker = get_venue_ticker(
+                _config, venue=venue_id, symbol=sym, market="spot"
+            )
         return {
             "symbol": sym,
-            "snapshot": dict(snap) if snap else None,
+            "venue": venue_id,
+            "snapshot": dict(snap) if snap else ticker,
             "alerts": [row_to_alert(a) for a in alerts],
             "trades": [dict(t) for t in trades],
         }

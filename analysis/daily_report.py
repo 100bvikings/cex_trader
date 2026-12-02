@@ -49,6 +49,7 @@ def fetch_sell_trades_for_day(
     run_id: str = "live",
     modes: tuple[str, ...] | list[str] | None = None,
     require_exchange_order: bool = True,
+    exchange: str | None = None,
 ) -> list[sqlite3.Row]:
     """按日拉取平仓成交。默认只统计币安 Demo/实盘且带 exchange_order_id 的单。"""
     date_expr = sqlite_shanghai_date("signal_time")
@@ -64,6 +65,9 @@ def fetch_sell_trades_for_day(
     params: list[Any] = [*use_modes, *CLOSE_SIDES, report_date, run_id]
     if require_exchange_order:
         sql += " AND exchange_order_id IS NOT NULL AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"
+    if exchange and exchange not in ("all", ""):
+        sql += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+        params.append(exchange.lower())
     sql += " ORDER BY signal_time ASC, id ASC"
     return conn.execute(sql, params).fetchall()
 
@@ -123,12 +127,17 @@ def build_items_for_day(
     report_date: str,
     *,
     run_id: str = "live",
+    exchange: str | None = None,
 ) -> list[dict[str, Any]]:
-    sells = fetch_sell_trades_for_day(conn, report_date, run_id=run_id)
+    sells = fetch_sell_trades_for_day(
+        conn, report_date, run_id=run_id, exchange=exchange
+    )
     items: list[dict[str, Any]] = []
     for sell in sells:
         item = build_round_trip_item(conn, sell)
         if item:
+            if "exchange" in sell.keys():
+                item["exchange"] = sell["exchange"] or "binance"
             items.append(item)
     return items
 
@@ -178,18 +187,47 @@ def item_to_api(row: dict[str, Any] | sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+REPORT_EXCHANGES = ("binance", "okx", "bitget")
+
+
 def generate_and_save_daily_report(
     db: Any,
     report_date: str,
     *,
     run_id: str = "live",
+    exchange: str = "binance",
 ) -> dict[str, Any]:
-    """构建并持久化指定日期的报表（幂等：先删后写）。"""
+    """构建并持久化指定日期、指定交易所的报表（幂等：先删后写）。"""
     with db.session() as conn:
-        items = build_items_for_day(conn, report_date, run_id=run_id)
+        items = build_items_for_day(
+            conn, report_date, run_id=run_id, exchange=exchange
+        )
         summary = summarize_items(items)
-        db.save_daily_report(conn, report_date, summary, items, run_id=run_id)
+        db.save_daily_report(
+            conn,
+            report_date,
+            summary,
+            items,
+            run_id=run_id,
+            exchange=exchange,
+        )
     return summary
+
+
+def generate_and_save_daily_reports_all_venues(
+    db: Any,
+    report_date: str,
+    *,
+    run_id: str = "live",
+    exchanges: tuple[str, ...] = REPORT_EXCHANGES,
+) -> dict[str, dict[str, Any]]:
+    """为每个交易所各落一份日报。"""
+    out: dict[str, dict[str, Any]] = {}
+    for ex in exchanges:
+        out[ex] = generate_and_save_daily_report(
+            db, report_date, run_id=run_id, exchange=ex
+        )
+    return out
 
 
 def is_today(report_date: str) -> bool:

@@ -75,9 +75,12 @@ def _fetch_market_quotes_legacy(
     offset: int,
     search: str,
     min_quote_volume_24h: float | None,
+    exchange: str = "binance",
 ) -> dict[str, Any]:
     with db.session() as conn:
-        rows = db.list_market_snapshots(conn, market=market, order_by=order_by)
+        rows = db.list_market_snapshots(
+            conn, market=market, order_by=order_by, exchange=exchange
+        )
     items = [_row_to_quote(r) for r in rows]
     items = filter_rows_by_tab(items, tab)
     items = _apply_gainer_filter(
@@ -108,9 +111,11 @@ def fetch_market_quotes_paged(
     offset: int = 0,
     search: str = "",
     min_quote_volume_24h: float | None = None,
+    exchange: str = "binance",
 ) -> dict[str, Any]:
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    exchange = (exchange or "binance").lower()
 
     if tab in _LEGACY_TABS or order_by in _LEGACY_ORDER:
         return _fetch_market_quotes_legacy(
@@ -123,6 +128,7 @@ def fetch_market_quotes_paged(
             offset=offset,
             search=search,
             min_quote_volume_24h=min_quote_volume_24h,
+            exchange=exchange,
         )
 
     with db.session() as conn:
@@ -132,6 +138,7 @@ def fetch_market_quotes_paged(
             tab=tab,
             search=search,
             min_quote_volume_24h=min_quote_volume_24h,
+            exchange=exchange,
         )
         rows = db.list_market_snapshots_paged(
             conn,
@@ -143,6 +150,7 @@ def fetch_market_quotes_paged(
             offset=offset,
             search=search,
             min_quote_volume_24h=min_quote_volume_24h,
+            exchange=exchange,
         )
     return {
         "items": [_row_to_quote(r) for r in rows],
@@ -158,9 +166,15 @@ def fetch_market_quotes_all(
     market: str = "spot",
     order_by: str = "change_5m_pct",
     min_quote_volume_24h: float | None = None,
+    exchange: str = "binance",
 ) -> list[dict[str, Any]]:
     with db.session() as conn:
-        rows = db.list_market_snapshots(conn, market=market, order_by=order_by)
+        rows = db.list_market_snapshots(
+            conn,
+            market=market,
+            order_by=order_by,
+            exchange=exchange or "binance",
+        )
     items = [_row_to_quote(r) for r in rows]
     return _apply_gainer_filter(
         items,

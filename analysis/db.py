@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS account_snapshots (
     trade_id INTEGER,
     run_id TEXT,
     delta_usdt REAL,
-    wallet TEXT NOT NULL DEFAULT 'spot'
+    wallet TEXT NOT NULL DEFAULT 'spot',
+    exchange TEXT NOT NULL DEFAULT 'binance'
 );
 
 CREATE TABLE IF NOT EXISTS positions (
@@ -41,7 +42,9 @@ CREATE TABLE IF NOT EXISTS positions (
     liquidation_price REAL,
     funding_paid_usdt REAL DEFAULT 0,
     trough_price REAL,
-    open_fee_usdt REAL DEFAULT 0
+    open_fee_usdt REAL DEFAULT 0,
+    exchange_order_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'binance'
 );
 
 CREATE TABLE IF NOT EXISTS wallet_transfers (
@@ -50,7 +53,8 @@ CREATE TABLE IF NOT EXISTS wallet_transfers (
     to_wallet TEXT NOT NULL,
     amount_usdt REAL NOT NULL,
     timestamp TEXT NOT NULL,
-    run_id TEXT
+    run_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'binance'
 );
 
 CREATE TABLE IF NOT EXISTS trade_records (
@@ -108,7 +112,8 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     total_trades INTEGER NOT NULL,
     win_rate REAL,
     report_path TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'binance'
 );
 
 CREATE TABLE IF NOT EXISTS runtime_state (
@@ -118,6 +123,7 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 );
 
 CREATE TABLE IF NOT EXISTS market_snapshots (
+    exchange TEXT NOT NULL DEFAULT 'binance',
     symbol TEXT NOT NULL,
     market TEXT NOT NULL,
     price REAL NOT NULL,
@@ -131,11 +137,12 @@ CREATE TABLE IF NOT EXISTS market_snapshots (
     atl_price REAL,
     stats_updated_at TEXT,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (symbol, market)
+    PRIMARY KEY (exchange, symbol, market)
 );
 
 CREATE TABLE IF NOT EXISTS daily_pnl_reports (
-    report_date TEXT PRIMARY KEY,
+    report_date TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'binance',
     total_pnl_usdt REAL NOT NULL DEFAULT 0,
     closed_count INTEGER NOT NULL DEFAULT 0,
     win_count INTEGER NOT NULL DEFAULT 0,
@@ -143,12 +150,14 @@ CREATE TABLE IF NOT EXISTS daily_pnl_reports (
     avg_pnl_pct REAL,
     avg_hold_hours REAL,
     generated_at TEXT NOT NULL,
-    run_id TEXT
+    run_id TEXT,
+    PRIMARY KEY (report_date, exchange)
 );
 
 CREATE TABLE IF NOT EXISTS daily_pnl_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_date TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'binance',
     position_id INTEGER,
     symbol TEXT NOT NULL,
     buy_trade_id INTEGER,
@@ -171,11 +180,9 @@ CREATE TABLE IF NOT EXISTS daily_pnl_items (
     pnl_pct REAL,
     hold_hours REAL,
     fee_usdt REAL,
-    peak_price REAL,
-    FOREIGN KEY (report_date) REFERENCES daily_pnl_reports(report_date)
+    peak_price REAL
 );
 
-CREATE INDEX IF NOT EXISTS idx_daily_pnl_items_date ON daily_pnl_items(report_date);
 """
 
 
@@ -269,6 +276,10 @@ class Database:
             "ON market_snapshots(market, change_24h_pct DESC)"
         )
         snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(account_snapshots)")}
+        if "run_id" not in snap_cols:
+            conn.execute("ALTER TABLE account_snapshots ADD COLUMN run_id TEXT")
+        if "trade_id" not in snap_cols:
+            conn.execute("ALTER TABLE account_snapshots ADD COLUMN trade_id INTEGER")
         if "delta_usdt" not in snap_cols:
             conn.execute("ALTER TABLE account_snapshots ADD COLUMN delta_usdt REAL")
         if "wallet" not in snap_cols:
@@ -285,6 +296,8 @@ class Database:
 
         pos_cols = {row[1] for row in conn.execute("PRAGMA table_info(positions)")}
         for col, decl in (
+            ("run_id", "TEXT"),
+            ("exit_time", "TEXT"),
             ("position_side", "TEXT"),
             ("leverage", "INTEGER"),
             ("margin_type", "TEXT"),
@@ -314,11 +327,229 @@ class Database:
                 to_wallet TEXT NOT NULL,
                 amount_usdt REAL NOT NULL,
                 timestamp TEXT NOT NULL,
-                run_id TEXT
+                run_id TEXT,
+                exchange TEXT NOT NULL DEFAULT 'binance'
             )"""
         )
+        self._migrate_exchange_isolation(conn)
         self._backfill_order_numbers(conn)
         self._backfill_alert_numbers(conn)
+
+    @staticmethod
+    def _pk_cols(conn: sqlite3.Connection, table: str) -> list[str]:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        ranked = sorted(
+            ((int(r[5]), str(r[1])) for r in rows if int(r[5] or 0) > 0),
+            key=lambda x: x[0],
+        )
+        return [name for _, name in ranked]
+
+    def _migrate_exchange_isolation(self, conn: sqlite3.Connection) -> None:
+        """行情/日报/账户按 exchange 隔离；唯一约束带上交易所。"""
+        # --- market_snapshots: PK (exchange, symbol, market) ---
+        snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(market_snapshots)")}
+        snap_pk = self._pk_cols(conn, "market_snapshots")
+        if "exchange" not in snap_cols or snap_pk != ["exchange", "symbol", "market"]:
+            conn.execute("DROP TABLE IF EXISTS market_snapshots__ex")
+            conn.execute(
+                """CREATE TABLE market_snapshots__ex (
+                    exchange TEXT NOT NULL DEFAULT 'binance',
+                    symbol TEXT NOT NULL,
+                    market TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    change_1m_pct REAL DEFAULT 0,
+                    change_5m_pct REAL DEFAULT 0,
+                    change_1h_pct REAL DEFAULT 0,
+                    change_24h_pct REAL DEFAULT 0,
+                    quote_volume_24h REAL DEFAULT 0,
+                    market_cap_usdt REAL,
+                    ath_price REAL,
+                    atl_price REAL,
+                    stats_updated_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (exchange, symbol, market)
+                )"""
+            )
+            if snap_cols:
+                has_ex = "exchange" in snap_cols
+                conn.execute(
+                    f"""INSERT OR IGNORE INTO market_snapshots__ex
+                        (exchange, symbol, market, price, change_1m_pct, change_5m_pct,
+                         change_1h_pct, change_24h_pct, quote_volume_24h, market_cap_usdt,
+                         ath_price, atl_price, stats_updated_at, updated_at)
+                        SELECT {("'binance'" if not has_ex else "COALESCE(exchange,'binance')")},
+                               symbol, market, price, change_1m_pct, change_5m_pct,
+                               change_1h_pct, change_24h_pct, quote_volume_24h, market_cap_usdt,
+                               ath_price, atl_price, stats_updated_at, updated_at
+                        FROM market_snapshots"""
+                )
+            conn.execute("DROP TABLE IF EXISTS market_snapshots")
+            conn.execute("ALTER TABLE market_snapshots__ex RENAME TO market_snapshots")
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_market_snapshots_ex_market_chg5m "
+            "ON market_snapshots(exchange, market, change_5m_pct DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_market_snapshots_ex_market_chg24 "
+            "ON market_snapshots(exchange, market, change_24h_pct DESC)"
+        )
+
+        # --- daily_pnl_reports / items ---
+        report_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(daily_pnl_reports)")
+        }
+        report_pk = self._pk_cols(conn, "daily_pnl_reports")
+        if "exchange" not in report_cols or report_pk != ["report_date", "exchange"]:
+            conn.execute("DROP TABLE IF EXISTS daily_pnl_reports__ex")
+            conn.execute(
+                """CREATE TABLE daily_pnl_reports__ex (
+                    report_date TEXT NOT NULL,
+                    exchange TEXT NOT NULL DEFAULT 'binance',
+                    total_pnl_usdt REAL NOT NULL DEFAULT 0,
+                    closed_count INTEGER NOT NULL DEFAULT 0,
+                    win_count INTEGER NOT NULL DEFAULT 0,
+                    loss_count INTEGER NOT NULL DEFAULT 0,
+                    avg_pnl_pct REAL,
+                    avg_hold_hours REAL,
+                    generated_at TEXT NOT NULL,
+                    run_id TEXT,
+                    PRIMARY KEY (report_date, exchange)
+                )"""
+            )
+            if report_cols:
+                has_ex = "exchange" in report_cols
+                conn.execute(
+                    f"""INSERT OR IGNORE INTO daily_pnl_reports__ex
+                        (report_date, exchange, total_pnl_usdt, closed_count, win_count,
+                         loss_count, avg_pnl_pct, avg_hold_hours, generated_at, run_id)
+                        SELECT report_date,
+                               {("'binance'" if not has_ex else "COALESCE(exchange,'binance')")},
+                               total_pnl_usdt, closed_count, win_count, loss_count,
+                               avg_pnl_pct, avg_hold_hours, generated_at, run_id
+                        FROM daily_pnl_reports"""
+                )
+            conn.execute("DROP TABLE IF EXISTS daily_pnl_reports")
+            conn.execute("ALTER TABLE daily_pnl_reports__ex RENAME TO daily_pnl_reports")
+
+        item_cols = {row[1] for row in conn.execute("PRAGMA table_info(daily_pnl_items)")}
+        if "exchange" not in item_cols:
+            conn.execute("DROP TABLE IF EXISTS daily_pnl_items__ex")
+            conn.execute(
+                """CREATE TABLE daily_pnl_items__ex (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    report_date TEXT NOT NULL,
+                    exchange TEXT NOT NULL DEFAULT 'binance',
+                    position_id INTEGER,
+                    symbol TEXT NOT NULL,
+                    buy_trade_id INTEGER,
+                    sell_trade_id INTEGER,
+                    buy_price REAL,
+                    sell_price REAL,
+                    buy_amount_usdt REAL,
+                    sell_amount_usdt REAL,
+                    buy_time TEXT,
+                    sell_time TEXT,
+                    buy_alert_type TEXT,
+                    sell_alert_type TEXT,
+                    buy_alert_level TEXT,
+                    sell_alert_level TEXT,
+                    buy_alert_no TEXT,
+                    sell_alert_no TEXT,
+                    buy_order_no TEXT,
+                    sell_order_no TEXT,
+                    pnl_usdt REAL,
+                    pnl_pct REAL,
+                    hold_hours REAL,
+                    fee_usdt REAL,
+                    peak_price REAL
+                )"""
+            )
+            if item_cols:
+                def _col(name: str, default: str = "NULL") -> str:
+                    return name if name in item_cols else default
+
+                conn.execute(
+                    f"""INSERT INTO daily_pnl_items__ex
+                       (report_date, exchange, position_id, symbol, buy_trade_id, sell_trade_id,
+                        buy_price, sell_price, buy_amount_usdt, sell_amount_usdt,
+                        buy_time, sell_time, buy_alert_type, sell_alert_type,
+                        buy_alert_level, sell_alert_level, buy_alert_no, sell_alert_no,
+                        buy_order_no, sell_order_no, pnl_usdt, pnl_pct, hold_hours,
+                        fee_usdt, peak_price)
+                       SELECT report_date, 'binance',
+                              {_col('position_id')}, {_col('symbol', "''")},
+                              {_col('buy_trade_id')}, {_col('sell_trade_id')},
+                              {_col('buy_price')}, {_col('sell_price')},
+                              {_col('buy_amount_usdt')}, {_col('sell_amount_usdt')},
+                              {_col('buy_time')}, {_col('sell_time')},
+                              {_col('buy_alert_type')}, {_col('sell_alert_type')},
+                              {_col('buy_alert_level')}, {_col('sell_alert_level')},
+                              {_col('buy_alert_no')}, {_col('sell_alert_no')},
+                              {_col('buy_order_no')}, {_col('sell_order_no')},
+                              {_col('pnl_usdt')}, {_col('pnl_pct')}, {_col('hold_hours')},
+                              {_col('fee_usdt')}, {_col('peak_price')}
+                       FROM daily_pnl_items"""
+                )
+            conn.execute("DROP TABLE IF EXISTS daily_pnl_items")
+            conn.execute("ALTER TABLE daily_pnl_items__ex RENAME TO daily_pnl_items")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_daily_pnl_items_date_ex "
+            "ON daily_pnl_items(report_date, exchange)"
+        )
+
+        # --- account_snapshots / wallet_transfers / backtest_runs ---
+        acct_cols = {row[1] for row in conn.execute("PRAGMA table_info(account_snapshots)")}
+        if "exchange" not in acct_cols:
+            conn.execute(
+                "ALTER TABLE account_snapshots ADD COLUMN exchange TEXT NOT NULL DEFAULT 'binance'"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_account_snapshots_ex_run_wallet "
+            "ON account_snapshots(exchange, run_id, wallet, id DESC)"
+        )
+
+        xfer_cols = {row[1] for row in conn.execute("PRAGMA table_info(wallet_transfers)")}
+        if "exchange" not in xfer_cols:
+            conn.execute(
+                "ALTER TABLE wallet_transfers ADD COLUMN exchange TEXT NOT NULL DEFAULT 'binance'"
+            )
+
+        bt_cols = {row[1] for row in conn.execute("PRAGMA table_info(backtest_runs)")}
+        if "exchange" not in bt_cols:
+            conn.execute(
+                "ALTER TABLE backtest_runs ADD COLUMN exchange TEXT NOT NULL DEFAULT 'binance'"
+            )
+
+        # --- unique indexes scoped by exchange ---
+        conn.execute("DROP INDEX IF EXISTS idx_trade_records_exchange_order_id")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_trade_records_ex_order_id "
+            "ON trade_records(exchange, exchange_order_id) "
+            "WHERE exchange_order_id IS NOT NULL AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"
+        )
+        # order_no / alert_no：全局唯一改为 (exchange, …)
+        conn.execute("DROP INDEX IF EXISTS idx_trade_records_order_no")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_trade_records_ex_order_no "
+            "ON trade_records(exchange, order_no) "
+            "WHERE order_no IS NOT NULL AND TRIM(order_no) != ''"
+        )
+        conn.execute("DROP INDEX IF EXISTS idx_alert_log_alert_no")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_log_ex_alert_no "
+            "ON alert_log(exchange, alert_no) "
+            "WHERE alert_no IS NOT NULL AND TRIM(alert_no) != ''"
+        )
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_positions_open_ex_symbol "
+                "ON positions(exchange, market, symbol, IFNULL(position_side, ''), IFNULL(run_id, '')) "
+                "WHERE status='open'"
+            )
+        except sqlite3.IntegrityError:
+            # 历史脏数据：同所同币开仓重复时跳过，不阻断迁移
+            pass
 
     def _backfill_alert_numbers(self, conn: sqlite3.Connection) -> None:
         from trading.order_no import make_alert_no
@@ -384,11 +615,12 @@ class Database:
         run_id: str | None = None,
         delta_usdt: float | None = None,
         wallet: str = "spot",
+        exchange: str = "binance",
     ) -> None:
         conn.execute(
             """INSERT INTO account_snapshots
-               (timestamp, balance_usdt, event, trade_id, run_id, delta_usdt, wallet)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (timestamp, balance_usdt, event, trade_id, run_id, delta_usdt, wallet, exchange)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 timestamp.isoformat(),
                 balance_usdt,
@@ -397,20 +629,22 @@ class Database:
                 run_id,
                 delta_usdt,
                 wallet or "spot",
+                (exchange or "binance").lower(),
             ),
         )
 
     def insert_transfer(self, conn: sqlite3.Connection, record: dict[str, Any]) -> int:
         cur = conn.execute(
             """INSERT INTO wallet_transfers
-               (from_wallet, to_wallet, amount_usdt, timestamp, run_id)
-               VALUES (?, ?, ?, ?, ?)""",
+               (from_wallet, to_wallet, amount_usdt, timestamp, run_id, exchange)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             (
                 record["from_wallet"],
                 record["to_wallet"],
                 record["amount_usdt"],
                 record["timestamp"],
                 record.get("run_id"),
+                str(record.get("exchange") or "binance").lower(),
             ),
         )
         return int(cur.lastrowid)
@@ -421,12 +655,16 @@ class Database:
         *,
         run_id: str = "live",
         limit: int = 50,
+        exchange: str | None = None,
     ) -> list[sqlite3.Row]:
-        return conn.execute(
-            """SELECT * FROM wallet_transfers
-               WHERE run_id=? ORDER BY id DESC LIMIT ?""",
-            (run_id, limit),
-        ).fetchall()
+        sql = "SELECT * FROM wallet_transfers WHERE run_id=?"
+        params: list[Any] = [run_id]
+        if exchange and exchange not in ("all", ""):
+            sql += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        return conn.execute(sql, params).fetchall()
 
     def sum_cash_adjustments(
         self,
@@ -435,12 +673,14 @@ class Database:
         run_id: str = "live",
         since: str | None = None,
         wallet: str = "spot",
+        exchange: str = "binance",
     ) -> float:
         sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
                  FROM account_snapshots
                  WHERE run_id=? AND event IN ('deposit', 'withdraw')
-                   AND COALESCE(wallet, 'spot')=?"""
-        params: list[Any] = [run_id, wallet or "spot"]
+                   AND COALESCE(wallet, 'spot')=?
+                   AND LOWER(COALESCE(exchange, 'binance'))=?"""
+        params: list[Any] = [run_id, wallet or "spot", (exchange or "binance").lower()]
         if since:
             sql += " AND timestamp >= ?"
             params.append(since)
@@ -658,6 +898,7 @@ class Database:
         run_id: str | None = None,
         *,
         market: str | None = None,
+        exchange: str | None = None,
     ) -> list[sqlite3.Row]:
         sql = "SELECT * FROM positions WHERE status='open'"
         params: list[Any] = []
@@ -667,6 +908,9 @@ class Database:
         if market:
             sql += " AND market=?"
             params.append(market)
+        if exchange and exchange not in ("all", ""):
+            sql += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
         return conn.execute(sql, params).fetchall()
 
     def get_balance_from_snapshots(
@@ -675,13 +919,15 @@ class Database:
         run_id: str,
         *,
         wallet: str = "spot",
+        exchange: str = "binance",
     ) -> float | None:
         w = wallet or "spot"
         cur = conn.execute(
             """SELECT balance_usdt FROM account_snapshots
                WHERE run_id=? AND COALESCE(wallet, 'spot')=?
+                 AND LOWER(COALESCE(exchange, 'binance'))=?
                ORDER BY id DESC LIMIT 1""",
-            (run_id, w),
+            (run_id, w, (exchange or "binance").lower()),
         )
         row = cur.fetchone()
         return float(row["balance_usdt"]) if row else None
@@ -714,13 +960,15 @@ class Database:
         change_24h_pct: float,
         quote_volume_24h: float,
         updated_at: datetime,
+        exchange: str = "binance",
     ) -> None:
+        ex = (exchange or "binance").lower()
         conn.execute(
             """INSERT INTO market_snapshots
-               (symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct, change_24h_pct,
-                quote_volume_24h, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(symbol, market) DO UPDATE SET
+               (exchange, symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct,
+                change_24h_pct, quote_volume_24h, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(exchange, symbol, market) DO UPDATE SET
                  price=excluded.price,
                  change_1m_pct=excluded.change_1m_pct,
                  change_5m_pct=excluded.change_5m_pct,
@@ -729,6 +977,7 @@ class Database:
                  quote_volume_24h=excluded.quote_volume_24h,
                  updated_at=excluded.updated_at""",
             (
+                ex,
                 symbol,
                 market,
                 price,
@@ -750,10 +999,10 @@ class Database:
             return 0
         conn.executemany(
             """INSERT INTO market_snapshots
-               (symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct, change_24h_pct,
-                quote_volume_24h, updated_at, market_cap_usdt)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(symbol, market) DO UPDATE SET
+               (exchange, symbol, market, price, change_1m_pct, change_5m_pct, change_1h_pct,
+                change_24h_pct, quote_volume_24h, updated_at, market_cap_usdt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(exchange, symbol, market) DO UPDATE SET
                  price=excluded.price,
                  change_1m_pct=excluded.change_1m_pct,
                  change_5m_pct=excluded.change_5m_pct,
@@ -764,6 +1013,7 @@ class Database:
                  market_cap_usdt=COALESCE(excluded.market_cap_usdt, market_snapshots.market_cap_usdt)""",
             [
                 (
+                    str(r.get("exchange") or "binance").lower(),
                     r["symbol"],
                     r["market"],
                     r["price"],
@@ -788,14 +1038,15 @@ class Database:
         *,
         market: str = "spot",
         limit: int = 150,
+        exchange: str = "binance",
     ) -> list[str]:
         """按 24h 成交额取 Top N，用于 ATH/市值 enrich（避免全量几千次 REST）。"""
         cur = conn.execute(
             """SELECT symbol FROM market_snapshots
-               WHERE market=?
+               WHERE exchange=? AND market=?
                ORDER BY quote_volume_24h DESC
                LIMIT ?""",
-            (market, limit),
+            ((exchange or "binance").lower(), market, limit),
         )
         return [str(r["symbol"]) for r in cur.fetchall()]
 
@@ -807,11 +1058,12 @@ class Database:
         order_by: str = "change_24h_pct",
         market: str = "spot",
         min_quote_volume_24h: float | None = None,
+        exchange: str = "binance",
     ) -> list[sqlite3.Row]:
         allowed = {"change_5m_pct", "change_1h_pct", "change_24h_pct", "change_1m_pct", "updated_at"}
         col = order_by if order_by in allowed else "change_24h_pct"
-        where = ["market=?"]
-        params: list[Any] = [market]
+        where = ["exchange=?", "market=?"]
+        params: list[Any] = [(exchange or "binance").lower(), market]
         if min_quote_volume_24h is not None:
             where.append("quote_volume_24h >= ?")
             params.append(min_quote_volume_24h)
@@ -830,17 +1082,20 @@ class Database:
         symbols: set[str] | frozenset[str],
         *,
         market: str = "spot",
+        exchange: str = "binance",
     ) -> int:
         if not symbols:
             return 0
-        existing = self.list_market_snapshot_symbols(conn, market=market)
+        existing = self.list_market_snapshot_symbols(
+            conn, market=market, exchange=exchange
+        )
         stale = [sym for sym in existing if sym not in symbols]
         if not stale:
             return 0
         placeholders = ",".join("?" * len(stale))
         cur = conn.execute(
-            f"DELETE FROM market_snapshots WHERE market=? AND symbol IN ({placeholders})",
-            [market, *stale],
+            f"DELETE FROM market_snapshots WHERE exchange=? AND market=? AND symbol IN ({placeholders})",
+            [(exchange or "binance").lower(), market, *stale],
         )
         return cur.rowcount
 
@@ -917,14 +1172,15 @@ class Database:
         tab: str = "all",
         search: str = "",
         min_quote_volume_24h: float | None = None,
+        exchange: str = "binance",
     ) -> int:
         extra, params = self._market_snapshot_filters(
             tab=tab,
             search=search,
             min_quote_volume_24h=min_quote_volume_24h,
         )
-        where = ["market=?"]
-        qparams: list[Any] = [market]
+        where = ["exchange=?", "market=?"]
+        qparams: list[Any] = [(exchange or "binance").lower(), market]
         if extra:
             where.append(extra)
             qparams.extend(params)
@@ -943,6 +1199,7 @@ class Database:
         offset: int = 0,
         search: str = "",
         min_quote_volume_24h: float | None = None,
+        exchange: str = "binance",
     ) -> list[sqlite3.Row]:
         col, direction = self._market_snapshot_sort(order_by, order_dir)
         extra, params = self._market_snapshot_filters(
@@ -950,8 +1207,8 @@ class Database:
             search=search,
             min_quote_volume_24h=min_quote_volume_24h,
         )
-        where = ["market=?"]
-        qparams: list[Any] = [market]
+        where = ["exchange=?", "market=?"]
+        qparams: list[Any] = [(exchange or "binance").lower(), market]
         if extra:
             where.append(extra)
             qparams.extend(params)
@@ -968,6 +1225,7 @@ class Database:
         *,
         market: str = "spot",
         order_by: str = "change_5m_pct",
+        exchange: str = "binance",
     ) -> list[sqlite3.Row]:
         allowed = {
             "change_5m_pct",
@@ -995,18 +1253,22 @@ class Database:
         ) else "ASC"
         cur = conn.execute(
             f"""SELECT * FROM market_snapshots
-                WHERE market=?
+                WHERE exchange=? AND market=?
                 ORDER BY {col} {direction}, symbol ASC""",
-            (market,),
+            ((exchange or "binance").lower(), market),
         )
         return cur.fetchall()
 
     def list_market_snapshot_symbols(
-        self, conn: sqlite3.Connection, *, market: str = "spot"
+        self,
+        conn: sqlite3.Connection,
+        *,
+        market: str = "spot",
+        exchange: str = "binance",
     ) -> list[str]:
         cur = conn.execute(
-            "SELECT symbol FROM market_snapshots WHERE market=? ORDER BY symbol",
-            (market,),
+            "SELECT symbol FROM market_snapshots WHERE exchange=? AND market=? ORDER BY symbol",
+            ((exchange or "binance").lower(), market),
         )
         return [str(r["symbol"]) for r in cur.fetchall()]
 
@@ -1020,16 +1282,18 @@ class Database:
         ath_price: float | None,
         atl_price: float | None,
         stats_updated_at: datetime,
+        exchange: str = "binance",
     ) -> None:
         conn.execute(
             """UPDATE market_snapshots
                SET market_cap_usdt=?, ath_price=?, atl_price=?, stats_updated_at=?
-               WHERE symbol=? AND market=?""",
+               WHERE exchange=? AND symbol=? AND market=?""",
             (
                 market_cap_usdt,
                 ath_price,
                 atl_price,
                 stats_updated_at.isoformat(),
+                (exchange or "binance").lower(),
                 symbol,
                 market,
             ),
@@ -1200,26 +1464,34 @@ class Database:
         *,
         run_id: str | None = None,
         limit: int = 500,
+        exchange: str | None = None,
     ) -> list[sqlite3.Row]:
+        where: list[str] = []
+        params: list[Any] = []
         if run_id:
-            cur = conn.execute(
-                """SELECT timestamp, balance_usdt, event FROM account_snapshots
-                   WHERE run_id=? ORDER BY id DESC LIMIT ?""",
-                (run_id, limit),
-            )
-        else:
-            cur = conn.execute(
-                """SELECT timestamp, balance_usdt, event FROM account_snapshots
-                   ORDER BY id DESC LIMIT ?""",
-                (limit,),
-            )
-        rows = cur.fetchall()
+            where.append("run_id=?")
+            params.append(run_id)
+        if exchange and exchange not in ("all", ""):
+            where.append("LOWER(COALESCE(exchange, 'binance'))=?")
+            params.append(exchange.lower())
+        sql = "SELECT timestamp, balance_usdt, event, exchange FROM account_snapshots"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = conn.execute(sql, params).fetchall()
         return list(reversed(rows))
 
-    def has_daily_report(self, conn: sqlite3.Connection, report_date: str) -> bool:
+    def has_daily_report(
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        *,
+        exchange: str = "binance",
+    ) -> bool:
         row = conn.execute(
-            "SELECT 1 FROM daily_pnl_reports WHERE report_date=? LIMIT 1",
-            (report_date,),
+            "SELECT 1 FROM daily_pnl_reports WHERE report_date=? AND exchange=? LIMIT 1",
+            (report_date, (exchange or "binance").lower()),
         ).fetchone()
         return row is not None
 
@@ -1231,17 +1503,26 @@ class Database:
         items: list[dict[str, Any]],
         *,
         run_id: str = "live",
+        exchange: str = "binance",
     ) -> None:
         generated_at = datetime.utcnow().isoformat()
-        conn.execute("DELETE FROM daily_pnl_items WHERE report_date=?", (report_date,))
-        conn.execute("DELETE FROM daily_pnl_reports WHERE report_date=?", (report_date,))
+        ex = (exchange or "binance").lower()
+        conn.execute(
+            "DELETE FROM daily_pnl_items WHERE report_date=? AND exchange=?",
+            (report_date, ex),
+        )
+        conn.execute(
+            "DELETE FROM daily_pnl_reports WHERE report_date=? AND exchange=?",
+            (report_date, ex),
+        )
         conn.execute(
             """INSERT INTO daily_pnl_reports
-               (report_date, total_pnl_usdt, closed_count, win_count, loss_count,
+               (report_date, exchange, total_pnl_usdt, closed_count, win_count, loss_count,
                 avg_pnl_pct, avg_hold_hours, generated_at, run_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 report_date,
+                ex,
                 summary["total_pnl_usdt"],
                 summary["closed_count"],
                 summary["win_count"],
@@ -1255,15 +1536,16 @@ class Database:
         for item in items:
             conn.execute(
                 """INSERT INTO daily_pnl_items
-                   (report_date, position_id, symbol, buy_trade_id, sell_trade_id,
+                   (report_date, exchange, position_id, symbol, buy_trade_id, sell_trade_id,
                     buy_price, sell_price, buy_amount_usdt, sell_amount_usdt,
                     buy_time, sell_time, buy_alert_type, sell_alert_type,
                     buy_alert_level, sell_alert_level, buy_alert_no, sell_alert_no,
                     buy_order_no, sell_order_no, pnl_usdt, pnl_pct, hold_hours,
                     fee_usdt, peak_price)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     report_date,
+                    ex,
                     item.get("position_id"),
                     item["symbol"],
                     item.get("buy_trade_id"),
@@ -1291,17 +1573,27 @@ class Database:
             )
 
     def get_daily_report_summary(
-        self, conn: sqlite3.Connection, report_date: str
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        *,
+        exchange: str = "binance",
     ) -> sqlite3.Row | None:
         return conn.execute(
-            "SELECT * FROM daily_pnl_reports WHERE report_date=?",
-            (report_date,),
+            "SELECT * FROM daily_pnl_reports WHERE report_date=? AND exchange=?",
+            (report_date, (exchange or "binance").lower()),
         ).fetchone()
 
-    def count_daily_report_items(self, conn: sqlite3.Connection, report_date: str) -> int:
+    def count_daily_report_items(
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        *,
+        exchange: str = "binance",
+    ) -> int:
         row = conn.execute(
-            "SELECT COUNT(*) AS n FROM daily_pnl_items WHERE report_date=?",
-            (report_date,),
+            "SELECT COUNT(*) AS n FROM daily_pnl_items WHERE report_date=? AND exchange=?",
+            (report_date, (exchange or "binance").lower()),
         ).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1312,25 +1604,30 @@ class Database:
         *,
         limit: int = 10,
         offset: int = 0,
+        exchange: str = "binance",
     ) -> list[sqlite3.Row]:
         return conn.execute(
             """SELECT * FROM daily_pnl_items
-               WHERE report_date=?
+               WHERE report_date=? AND exchange=?
                ORDER BY sell_time ASC, id ASC
                LIMIT ? OFFSET ?""",
-            (report_date, limit, offset),
+            (report_date, (exchange or "binance").lower(), limit, offset),
         ).fetchall()
 
     def get_daily_report_pie(
-        self, conn: sqlite3.Connection, report_date: str
+        self,
+        conn: sqlite3.Connection,
+        report_date: str,
+        *,
+        exchange: str = "binance",
     ) -> list[dict[str, Any]]:
         rows = conn.execute(
             """SELECT symbol, SUM(pnl_usdt) AS pnl_usdt
                FROM daily_pnl_items
-               WHERE report_date=?
+               WHERE report_date=? AND exchange=?
                GROUP BY symbol
                ORDER BY ABS(SUM(pnl_usdt)) DESC""",
-            (report_date,),
+            (report_date, (exchange or "binance").lower()),
         ).fetchall()
         return [
             {
@@ -1347,14 +1644,43 @@ class Database:
         *,
         limit: int = 30,
         offset: int = 0,
+        exchange: str | None = None,
     ) -> list[sqlite3.Row]:
+        if exchange and exchange not in ("all", ""):
+            return conn.execute(
+                """SELECT * FROM daily_pnl_reports
+                   WHERE exchange=?
+                   ORDER BY report_date DESC
+                   LIMIT ? OFFSET ?""",
+                (exchange.lower(), limit, offset),
+            ).fetchall()
         return conn.execute(
-            """SELECT * FROM daily_pnl_reports
+            """SELECT report_date,
+                      SUM(total_pnl_usdt) AS total_pnl_usdt,
+                      SUM(closed_count) AS closed_count,
+                      SUM(win_count) AS win_count,
+                      SUM(loss_count) AS loss_count,
+                      MAX(generated_at) AS generated_at
+               FROM daily_pnl_reports
+               GROUP BY report_date
                ORDER BY report_date DESC
                LIMIT ? OFFSET ?""",
             (limit, offset),
         ).fetchall()
 
-    def count_daily_reports(self, conn: sqlite3.Connection) -> int:
-        row = conn.execute("SELECT COUNT(*) AS n FROM daily_pnl_reports").fetchone()
+    def count_daily_reports(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        exchange: str | None = None,
+    ) -> int:
+        if exchange and exchange not in ("all", ""):
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM daily_pnl_reports WHERE exchange=?",
+                (exchange.lower(),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT report_date) AS n FROM daily_pnl_reports"
+            ).fetchone()
         return int(row["n"]) if row else 0

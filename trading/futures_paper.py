@@ -202,6 +202,7 @@ class PaperFuturesExecutor:
                 "funding_paid_usdt": 0.0,
                 "trough_price": trough,
                 "open_fee_usdt": fee,
+                "exchange": "binance"
             },
         )
         self._positions[pos_id] = {
@@ -250,6 +251,7 @@ class PaperFuturesExecutor:
                 "position_id": pos_id,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange": "binance"
             },
         )
         return TradeRecord(
@@ -364,6 +366,7 @@ class PaperFuturesExecutor:
                 "pnl_pct": pnl_pct,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange": "binance"
             },
         )
         return TradeRecord(

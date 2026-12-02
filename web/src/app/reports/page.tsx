@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import ListPagination, { PageSize } from "@/components/ListPagination";
 import PnlPieChart from "@/components/PnlPieChart";
-import { useVenueTitle } from "@/context/VenueContext";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import {
   alertAnchor,
@@ -136,6 +136,7 @@ function ReportMobileCard({ row }: { row: ReportItem }) {
 }
 
 export default function ReportsPage() {
+  const { venueQuery } = useVenue();
   const venueTitle = useVenueTitle();
   const [dates, setDates] = useState<DateOption[]>([]);
   const [selectedDate, setSelectedDate] = useState(todayKey());
@@ -144,13 +145,15 @@ export default function ReportsPage() {
   const [pageSize, setPageSize] = useState<PageSize>(10);
 
   const loadDates = useCallback(() => {
-    apiFetch<{ items: DateOption[] }>("/api/reports/dates?limit=60").then((res) => {
+    apiFetch<{ items: DateOption[] }>(
+      `/api/reports/dates?limit=60&venue=${encodeURIComponent(venueQuery)}`,
+    ).then((res) => {
       setDates(res.items);
       if (res.items.length && !res.items.some((d) => d.report_date === selectedDate)) {
         setSelectedDate(res.items[0].report_date);
       }
     });
-  }, [selectedDate]);
+  }, [selectedDate, venueQuery]);
 
   useEffect(() => {
     loadDates();
@@ -158,14 +161,14 @@ export default function ReportsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedDate, pageSize]);
+  }, [selectedDate, pageSize, venueQuery]);
 
   useEffect(() => {
     const offset = (page - 1) * pageSize;
     apiFetch<DailyReport>(
-      `/api/reports/daily?date=${encodeURIComponent(selectedDate)}&limit=${pageSize}&offset=${offset}`,
+      `/api/reports/daily?date=${encodeURIComponent(selectedDate)}&limit=${pageSize}&offset=${offset}&venue=${encodeURIComponent(venueQuery)}`,
     ).then(setReport);
-  }, [selectedDate, page, pageSize]);
+  }, [selectedDate, page, pageSize, venueQuery]);
 
   const summary = report?.summary;
   const items = report?.items ?? [];
