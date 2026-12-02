@@ -218,6 +218,14 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             "LISTING_LIVE（开盘 TRADING）→ S 级告警，可触发买入。"
                         ),
                     },
+                    {
+                        "title": "Upbit 上币强制开仓",
+                        "body": (
+                            f"{'已启用' if (cfg.get('upbit') or {}).get('enabled', True) else '未启用'}；"
+                            "公告后在币安匹配 BASEUSDT，存在则忽略评分/指标强制开现货+合约多；"
+                            "平仓仍走现有止盈止损/巡检逻辑。"
+                        ),
+                    },
                 ],
             },
             {

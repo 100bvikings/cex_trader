@@ -1,0 +1,145 @@
+"""Upbit 上币公告解析 + 强制开仓门槛豁免。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from core.models import AlertLevel, PumpMetrics, ScoreBreakdown
+from core.upbit_listing import UpbitListingDetector
+from trading.models import TradeSignal
+from trading.paper import PaperTradingExecutor
+
+
+def test_extract_bases_en_and_ko() -> None:
+    assert UpbitListingDetector.extract_bases(
+        "Market Support for Haedal Protocol(HAEDAL) (KRW Market)"
+    ) == ["HAEDAL"]
+    assert UpbitListingDetector.extract_bases(
+        "밈코인(MEME2) 신규 거래지원 안내 (KRW, USDT 마켓)"
+    ) == ["MEME2"]
+    bases = UpbitListingDetector.extract_bases(
+        "Market Support for Ritual(RITUAL), Space and Time(SXT), Tellor(TRB) (KRW Market)"
+    )
+    assert bases == ["RITUAL", "SXT", "TRB"]
+
+
+def test_listing_title_filter() -> None:
+    det = UpbitListingDetector({"upbit": {"require_krw_market": True}})
+    assert det._is_listing_title(
+        "Market Support for Haedal Protocol(HAEDAL) (KRW Market)"
+    )
+    assert not det._is_listing_title("Investment Warning (REI)")
+    assert not det._is_listing_title(
+        "Market Support for KGeN(KGEN) (BTC, USDT Market)"
+    )  # no KRW when require_krw
+    det_any = UpbitListingDetector({"upbit": {"require_krw_market": False}})
+    assert det_any._is_listing_title(
+        "Market Support for KGeN(KGEN) (BTC, USDT Market)"
+    )
+
+
+def test_bootstrap_marks_seen_without_events() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        seen = Path(td) / "seen.json"
+        det = UpbitListingDetector(
+            {"upbit": {"enabled": True, "seen_path": str(seen), "require_krw_market": True}}
+        )
+        notices = [
+            {
+                "id": 1001,
+                "title": "Market Support for Foo(FOO) (KRW Market)",
+                "uuid": "u1",
+            }
+        ]
+        det.fetch_notices = MagicMock(return_value=notices)  # type: ignore[method-assign]
+        assert det.poll() == []
+        assert "1001" in det._seen
+        # second poll with same id → still empty
+        assert det.poll() == []
+
+
+def test_poll_emits_new_listing() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        seen = Path(td) / "seen.json"
+        seen.write_text(json.dumps(["1"]))
+        det = UpbitListingDetector(
+            {"upbit": {"enabled": True, "seen_path": str(seen), "require_krw_market": True}}
+        )
+        det.fetch_notices = MagicMock(  # type: ignore[method-assign]
+            return_value=[
+                {
+                    "id": 2002,
+                    "title": "Market Support for Bar(BAR) (KRW Market)",
+                    "uuid": "u2",
+                }
+            ]
+        )
+        events = det.poll()
+        assert len(events) == 1
+        assert events[0].base == "BAR"
+        assert events[0].notice_id == "2002"
+
+
+def test_force_open_skips_score_gates() -> None:
+    db = MagicMock()
+    cfg = {
+        "trading": {
+            "enabled": True,
+            "buy_triggers": {
+                "alert_levels": ["A"],
+                "alert_types": ["PUMP_SPOT"],
+                "min_score": 72,
+                "force_open_alert_types": ["UPBIT_LISTING"],
+                "min_cost_usdt": 5,
+            },
+            "paper": {
+                "initial_balance_usdt": 10000,
+                "fixed_usdt": 500,
+                "max_open_positions": 5,
+                "max_position_per_symbol": 1,
+            },
+        }
+    }
+    ex = PaperTradingExecutor(cfg, db, run_id="live")
+    ex._positions = {}
+    ex.get_balance = lambda: 10000.0  # type: ignore[method-assign]
+    signal = TradeSignal(
+        symbol="BARUSDT",
+        market="spot",
+        side="buy",
+        price=1.0,
+        alert_type="UPBIT_LISTING",
+        alert_level=AlertLevel.S,
+        score=ScoreBreakdown(total=0),
+        signal_time=datetime.now(timezone.utc),
+        metrics=PumpMetrics(change_1h_pct=0.0),
+    )
+    assert ex._buy_skip_reason(signal) is None
+
+    # normal pump with score 0 still blocked
+    pump = TradeSignal(
+        symbol="BARUSDT",
+        market="spot",
+        side="buy",
+        price=1.0,
+        alert_type="PUMP_SPOT",
+        alert_level=AlertLevel.A,
+        score=ScoreBreakdown(total=10),
+        signal_time=datetime.now(timezone.utc),
+        metrics=PumpMetrics(change_1h_pct=10.0),
+    )
+    reason = ex._buy_skip_reason(pump)
+    assert reason is not None
+
+
+if __name__ == "__main__":
+    test_extract_bases_en_and_ko()
+    test_listing_title_filter()
+    test_bootstrap_marks_seen_without_events()
+    test_poll_emits_new_listing()
+    test_force_open_skips_score_gates()
+    print("ok")

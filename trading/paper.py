@@ -330,10 +330,29 @@ class PaperTradingExecutor:
             return f"symbol win-lock ({symbol})"
         return None
 
+    def _is_force_open(self, signal: TradeSignal) -> bool:
+        """高优先级强制开仓（如 Upbit 上币）：忽略评分/指标门槛。"""
+        force_types = self.buy_triggers.get("force_open_alert_types") or ["UPBIT_LISTING"]
+        return signal.alert_type in force_types
+
     def _buy_skip_reason(self, signal: TradeSignal) -> str | None:
         symbol = signal.symbol
         if not self.cfg.get("enabled", True):
             return "trading disabled"
+        # 强制开仓：跳过等级/类型/评分/动量/1h/追高；仅挡重复持仓与资金不足
+        if self._is_force_open(signal):
+            sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == symbol)
+            if sym_open >= self.max_per_symbol:
+                return f"already holding {symbol}"
+            open_count = len(self.get_open_positions())
+            if open_count >= self.max_open and not self._replace_when_full_enabled():
+                return f"max open positions ({open_count}/{self.max_open})"
+            cost = self._position_size(signal)
+            min_cost = float(self.buy_triggers.get("min_cost_usdt", 5) or 5)
+            bal = self.get_balance()
+            if bal < max(min_cost, cost * 0.5):
+                return f"insufficient balance ({bal:.1f} USDT)"
+            return None
         lock_reason = self._buy_lock_reason(symbol)
         if lock_reason:
             return lock_reason
