@@ -69,6 +69,18 @@ listing:
     en: ["Will List", "Listing", "Launch", "Seed Tag", "Open Trading"]
     zh: ["上线", "开放交易", "种子标签", "上市", "即将上线"]
 
+# Upbit 上币公告 → 币安强制开仓（忽略评分/指标；平仓仍走现有逻辑）
+upbit:
+  enabled: true
+  poll_interval_seconds: 20
+  category: trade
+  per_page: 20
+  require_krw_market: true
+  open_spot: true
+  open_futures: true
+  telegram_alert: true
+  seen_path: data/seen_upbit_announcements.json
+
 indicators:
   rsi_period: 14
   macd: [12, 26, 9]
@@ -256,7 +268,7 @@ scoring:
         funding_rate_hot: 0.001
         oi_change_1h_bullish: 0.15
     catalyst:
-      s_grade_triggers: [LISTING_ANNOUNCE, LISTING_LIVE]
+      s_grade_triggers: [LISTING_ANNOUNCE, LISTING_LIVE, UPBIT_LISTING]
       new_listing_bonus: 35
       keyword_bonus: 15
     flow:
@@ -326,6 +338,7 @@ trading:
     min_score: 72
     s_grade_always_buy: false
     s_grade_buy_types: []
+    force_open_alert_types: [UPBIT_LISTING]
     require_1h_confirm: true
     min_change_1h_pct: 5.0
     max_rsi: 80
@@ -658,6 +671,7 @@ aggressive_mode:
       alert_levels: [A]
       alert_types: [PUMP_SPOT, RESONANCE]
       min_score: 72
+      force_open_alert_types: [UPBIT_LISTING]
       require_1h_confirm: true
       min_change_1h_pct: 5.0
       max_rsi: 80

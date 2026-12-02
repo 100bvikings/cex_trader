@@ -25,6 +25,7 @@ from core.alert_manager import AlertManager
 from core.config import load_config
 from core.config_manager import ConfigManager
 from core.listing_detector import ListingDetector
+from core.upbit_listing import UpbitListingDetector, UpbitListingEvent
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -41,7 +42,7 @@ from core.rolling_window import RollingWindowStore
 from core.scoring.engine import ScoringEngine
 from core.sell_detector import SellDetector
 from core.symbol_registry import SymbolRegistry
-from notifier.telegram import notify_signal, notify_trade
+from notifier.telegram import notify_signal, notify_trade, send_telegram
 from onchain.provider import create_onchain_provider
 from api.app import create_app, set_monitor
 from api.serializers import alert_signal_to_dict
@@ -116,6 +117,7 @@ class LiveMonitor:
         self._bind_executors(config)
         self.registry = SymbolRegistry()
         self.listing = ListingDetector(config)
+        self.upbit = UpbitListingDetector(config)
         self.windows = RollingWindowStore()
         self.resonance = ResonanceTracker.from_config(config)
         self.onchain = create_onchain_provider(config)
@@ -197,6 +199,7 @@ class LiveMonitor:
         self.listing.cfg = config.get("listing", {})
         self.listing.keywords_en = self.listing.cfg.get("keywords", {}).get("en", [])
         self.listing.keywords_zh = self.listing.cfg.get("keywords", {}).get("zh", [])
+        self.upbit.reload(config)
         logger.info("Config hot-reloaded")
 
     def _spot_volume_filter(self) -> dict:
@@ -452,6 +455,153 @@ class LiveMonitor:
             except Exception as exc:
                 logger.warning("Listing poll error: %s", exc)
             await asyncio.sleep(interval)
+
+    async def poll_upbit_listings(self) -> None:
+        """Upbit 上币公告 → 币安有对应交易对则强制开现货+合约（忽略指标）。"""
+        while True:
+            cfg = self.config.get("upbit") or {}
+            interval = float(cfg.get("poll_interval_seconds", 20))
+            if not bool(cfg.get("enabled", True)):
+                await asyncio.sleep(max(interval, 5.0))
+                continue
+            try:
+                events = self.upbit.poll()
+                for ev in events:
+                    await self._emit_upbit_listing(ev)
+            except Exception as exc:
+                logger.warning("Upbit listing poll error: %s", exc)
+            await asyncio.sleep(max(interval, 5.0))
+
+    def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
+        try:
+            if market == "usdt_m":
+                return float(self.rest.get_futures_mark_price(symbol) or 0)
+            raw = self.rest.get_klines(symbol, "1m", limit=1, market="spot")
+            return float(raw[-1][4]) if raw else 0.0
+        except Exception as exc:
+            logger.info("Upbit open: price resolve failed %s %s: %s", market, symbol, exc)
+            return 0.0
+
+    async def _emit_upbit_listing(self, ev: UpbitListingEvent) -> None:
+        cfg = self.config.get("upbit") or {}
+        open_spot = bool(cfg.get("open_spot", True))
+        open_fut = bool(cfg.get("open_futures", True))
+        symbol = f"{ev.base}USDT"
+        binance = self.config.get("binance") or {}
+        with httpx.Client(timeout=15) as client:
+            spot_set = SymbolRegistry.fetch_spot_symbols(
+                client, str(binance.get("spot_base_url") or "https://api.binance.com")
+            )
+            fut_set: set[str] = set()
+            if open_fut:
+                try:
+                    fut_set = SymbolRegistry.fetch_futures_symbols(
+                        client,
+                        str(binance.get("futures_base_url") or "https://fapi.binance.com"),
+                    )
+                except Exception as exc:
+                    logger.warning("Upbit: futures exchangeInfo failed: %s", exc)
+
+        on_spot = symbol in spot_set
+        on_fut = symbol in fut_set
+        if not on_spot and not on_fut:
+            logger.info(
+                "Upbit listing %s (%s): not on Binance spot/futures — skip open",
+                ev.base,
+                ev.title[:80],
+            )
+            return
+
+        score = ScoreBreakdown(total=100, catalyst=100)
+        signal = AlertSignal(
+            symbol=symbol,
+            market=Market.SPOT if on_spot else Market.USDT_M,
+            alert_type="UPBIT_LISTING",
+            level=AlertLevel.S,
+            score=score,
+            price=0.0,
+            metrics=compute_pump_metrics([], Market.SPOT, self.config.get("pump", {})),
+            signal_time=ev.detected_at,
+            message=f"[Upbit] {ev.title}\n{ev.url}",
+        )
+        # 高优先级：绕过冷却也应尽量记录；若冷却挡住仍继续尝试开仓
+        emitted = self.alert_manager.should_emit(signal)
+        if emitted:
+            self._stats["alerts"] += 1
+            bal = self.paper.get_balance()
+            notify_signal(signal, self.config, bal)
+            self._push_dashboard_event(
+                {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
+            )
+        if bool(cfg.get("telegram_alert", True)):
+            send_telegram(
+                f"📢 [Upbit上币] {symbol}\n{ev.title}\n"
+                f"Binance spot={'Y' if on_spot else 'N'} futures={'Y' if on_fut else 'N'}\n"
+                f"{ev.url}",
+                self.config,
+            )
+
+        with self.db.session() as conn:
+            alert_id = None
+            if emitted:
+                alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
+
+            if open_spot and on_spot:
+                price = self._resolve_binance_price(symbol, market="spot")
+                if price > 0:
+                    ts = TradeSignal(
+                        symbol=symbol,
+                        market="spot",
+                        side="buy",
+                        price=price,
+                        alert_type="UPBIT_LISTING",
+                        alert_level=AlertLevel.S,
+                        score=score,
+                        signal_time=ev.detected_at,
+                    )
+                    rec = self.paper.on_buy_signal(ts, conn)
+                    if rec and alert_id:
+                        self.db.link_alert_trade(conn, alert_id, rec.order_no)
+                    if rec:
+                        logger.info(
+                            "Upbit FORCE spot BUY %s @ %s [%s]",
+                            symbol,
+                            price,
+                            rec.order_no,
+                        )
+                        self._notify_trade(
+                            action="open",
+                            symbol=symbol,
+                            market="spot",
+                            side="BUY",
+                            price=price,
+                            rec=rec,
+                            alert_type="UPBIT_LISTING",
+                            reason=ev.title[:120],
+                        )
+                    else:
+                        logger.info("Upbit spot open skipped/failed for %s", symbol)
+                else:
+                    logger.info("Upbit spot open: no price for %s", symbol)
+
+            if open_fut and on_fut:
+                fprice = self._resolve_binance_price(symbol, market="usdt_m")
+                if fprice > 0:
+                    ok = await self._open_futures_intent(
+                        symbol=symbol,
+                        side="LONG",
+                        price=fprice,
+                        alert_type="UPBIT_LISTING",
+                        reason=f"Upbit listing {ev.base}: {ev.title[:80]}",
+                        signal_time=ev.detected_at,
+                        alert_level="S",
+                        score=100.0,
+                        alert_id=alert_id,
+                    )
+                    if not ok:
+                        logger.info("Upbit futures open skipped/failed for %s", symbol)
+                else:
+                    logger.info("Upbit futures open: no price for %s", symbol)
 
     async def _emit_listing(self, ev) -> None:
         score = ScoreBreakdown(total=100, catalyst=100)
@@ -1789,6 +1939,7 @@ class LiveMonitor:
         tasks = [
             ws.run(),
             self.poll_listings(),
+            self.poll_upbit_listings(),
             run_health_server(health_port, self.health, stop_event=stop),
             persist_loop(),
             self.position_patrol_loop(stop),
