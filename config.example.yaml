@@ -10,6 +10,24 @@ binance:
   futures_base_url: "https://fapi.binance.com"
   request_delay: 0.05
 
+exchanges:
+  best_price: true
+  preference: [binance, okx, bitget]
+  binance:
+    enabled: true
+  okx:
+    enabled: true
+    demo: true
+    base_url: "https://www.okx.com"
+    # Demo: OKX_DEMO_API_KEY / OKX_DEMO_API_SECRET / OKX_DEMO_PASSPHRASE
+    # Live: OKX_API_KEY / OKX_API_SECRET / OKX_PASSPHRASE（demo: false）
+  bitget:
+    enabled: true
+    demo: true
+    base_url: "https://api.bitget.com"
+    # Demo: BITGET_DEMO_API_KEY / BITGET_DEMO_API_SECRET / BITGET_DEMO_PASSPHRASE
+    # Live: BITGET_API_KEY / BITGET_API_SECRET / BITGET_PASSPHRASE（demo: false）
+
 markets:
   spot:
     enabled: true

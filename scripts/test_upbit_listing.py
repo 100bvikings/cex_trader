@@ -143,7 +143,7 @@ def test_telegram_format_marks_upbit_and_no_pair() -> None:
         rows=[("FOOUSDT", False, False), ("BARUSDT", True, True)],
     )
     assert "🇰🇷 [UPBIT]" in text
-    assert "仅告警" in text
+    assert "币安无交易对" in text
     assert "将尝试开仓" in text
     assert "FOOUSDT" in text
 

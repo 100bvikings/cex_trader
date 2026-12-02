@@ -27,6 +27,13 @@ from core.config_manager import ConfigManager
 from core.listing_detector import ListingDetector
 from core.upbit_listing import UpbitListingDetector, UpbitListingEvent, format_upbit_telegram
 from core.upbit_x import UpbitXListingDetector
+from exchanges import (
+    ExchangeId,
+    ExchangeRouter,
+    MarketKind as XMarketKind,
+    build_market_clients,
+    build_trading_clients,
+)
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -120,6 +127,7 @@ class LiveMonitor:
         self.listing = ListingDetector(config)
         self.upbit = UpbitListingDetector(config)
         self.upbit_x = UpbitXListingDetector(config)
+        self._init_exchange_router(config)
         self.windows = RollingWindowStore()
         self.resonance = ResonanceTracker.from_config(config)
         self.onchain = create_onchain_provider(config)
@@ -133,6 +141,30 @@ class LiveMonitor:
         self._funding_last_slot: str | None = None
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
+
+    def _init_exchange_router(self, config: dict) -> None:
+        """多交易所行情客户端 + 择优路由（资金按所隔离在后续交易层）。"""
+        ex_cfg = config.get("exchanges") or {}
+        self.exchange_markets = build_market_clients(config)
+        self.exchange_traders = build_trading_clients(config)
+        pref_raw = ex_cfg.get("preference") or ["binance", "okx", "bitget"]
+        preference: list[ExchangeId] = []
+        for name in pref_raw:
+            try:
+                preference.append(ExchangeId(str(name).lower()))
+            except ValueError:
+                continue
+        self.exchange_router = ExchangeRouter(
+            self.exchange_markets,
+            preference=preference or [ExchangeId.BINANCE],
+            best_price=bool(ex_cfg.get("best_price", True)),
+        )
+        logger.info(
+            "Exchange router ready: markets=%s traders=%s best_price=%s",
+            [e.value for e in self.exchange_markets],
+            [e.value for e in self.exchange_traders],
+            ex_cfg.get("best_price", True),
+        )
 
     def _push_dashboard_event(self, payload: dict) -> None:
         asyncio.create_task(bus.publish(payload))
@@ -203,6 +235,7 @@ class LiveMonitor:
         self.listing.keywords_zh = self.listing.cfg.get("keywords", {}).get("zh", [])
         self.upbit.reload(config)
         self.upbit_x.reload(config)
+        self._init_exchange_router(config)
         logger.info("Config hot-reloaded")
 
     def _spot_volume_filter(self) -> dict:
@@ -599,26 +632,42 @@ class LiveMonitor:
         return spot_set, fut_set
 
     async def _emit_upbit_notice(self, events: list[UpbitListingEvent]) -> None:
-        """同一 notice：TG 推一次（无论是否开仓）；再按币种尝试强制开仓。"""
+        """同一 notice：TG 推一次；多所择优/回退开仓（币安没有则 OKX/Bitget）。"""
         if not events:
             return
         cfg = self.config.get("upbit") or {}
         open_spot = bool(cfg.get("open_spot", True))
         open_fut = bool(cfg.get("open_futures", True))
         head = events[0]
-        spot_set, fut_set = self._fetch_binance_tradable(
-            want_spot=open_spot, want_futures=open_fut
-        )
 
+        venue_lines: list[str] = []
         rows: list[tuple[str, bool, bool]] = []
         for ev in events:
             symbol = f"{ev.base}USDT"
-            rows.append((symbol, symbol in spot_set, symbol in fut_set))
+            avail = self.exchange_router.availability(ev.base)
+            on_binance_spot = any(
+                a.exchange == ExchangeId.BINANCE and a.spot for a in avail
+            )
+            on_binance_fut = any(
+                a.exchange == ExchangeId.BINANCE and a.futures for a in avail
+            )
+            rows.append((symbol, on_binance_spot, on_binance_fut))
+            parts = []
+            for a in avail:
+                parts.append(
+                    f"{a.exchange.value}[s={'Y' if a.spot else 'N'}/"
+                    f"f={'Y' if a.futures else 'N'}]"
+                )
+            venue_lines.append(f"• {ev.base}: " + " ".join(parts))
 
-        # 无论能否开仓，来源告警必推一次（seen 已保证同 notice 不会再进这里）
         if bool(cfg.get("telegram_alert", True)):
             send_telegram(
-                format_upbit_telegram(title=head.title, url=head.url, rows=rows),
+                format_upbit_telegram(
+                    title=head.title,
+                    url=head.url,
+                    rows=rows,
+                    venue_lines=venue_lines,
+                ),
                 self.config,
             )
 
@@ -638,83 +687,136 @@ class LiveMonitor:
                     signal_time=ev.detected_at,
                     message=(
                         f"🇰🇷[UPBIT] {ev.title}\n"
-                        f"spot={'Y' if on_spot else 'N'} "
-                        f"futures={'Y' if on_fut else 'N'}\n{ev.url}"
+                        + "\n".join(venue_lines)
+                        + f"\n{ev.url}"
                     ),
                 )
-                # Upbit 高优：绕过冷却强制入库/看板，避免与普通泵告警混淆后被挡
                 self._stats["alerts"] += 1
-                self.alert_manager.should_emit(signal)  # 仍写入冷却，防其它路径重复
+                self.alert_manager.should_emit(signal)
                 bal = self.paper.get_balance()
                 self._push_dashboard_event(
                     {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
                 )
                 alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
 
-                if not on_spot and not on_fut:
+                opened_any = False
+                if open_spot:
+                    opened_any = (
+                        await self._upbit_open_routed(
+                            conn,
+                            base=ev.base,
+                            market=XMarketKind.SPOT,
+                            score=score,
+                            signal_time=ev.detected_at,
+                            alert_id=alert_id,
+                            title=ev.title,
+                        )
+                        or opened_any
+                    )
+                if open_fut:
+                    opened_any = (
+                        await self._upbit_open_routed(
+                            conn,
+                            base=ev.base,
+                            market=XMarketKind.USDT_M,
+                            score=score,
+                            signal_time=ev.detected_at,
+                            alert_id=alert_id,
+                            title=ev.title,
+                        )
+                        or opened_any
+                    )
+                if not opened_any:
                     logger.info(
-                        "Upbit listing %s: not on Binance — alert only (%s)",
+                        "Upbit listing %s: no venue available/open failed (%s)",
                         symbol,
                         ev.title[:80],
                     )
-                    continue
 
-                if open_spot and on_spot:
-                    price = self._resolve_binance_price(symbol, market="spot")
-                    if price > 0:
-                        ts = TradeSignal(
-                            symbol=symbol,
-                            market="spot",
-                            side="buy",
-                            price=price,
-                            alert_type="UPBIT_LISTING",
-                            alert_level=AlertLevel.S,
-                            score=score,
-                            signal_time=ev.detected_at,
-                        )
-                        rec = self.paper.on_buy_signal(ts, conn)
-                        if rec and alert_id:
-                            self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                        if rec:
-                            logger.info(
-                                "Upbit FORCE spot BUY %s @ %s [%s]",
-                                symbol,
-                                price,
-                                rec.order_no,
-                            )
-                            self._notify_trade(
-                                action="open",
-                                symbol=symbol,
-                                market="spot",
-                                side="BUY",
-                                price=price,
-                                rec=rec,
-                                alert_type="UPBIT_LISTING",
-                                reason=ev.title[:120],
-                            )
-                        else:
-                            logger.info("Upbit spot open skipped/failed for %s", symbol)
-                    else:
-                        logger.info("Upbit spot open: no price for %s", symbol)
+    async def _upbit_open_routed(
+        self,
+        conn,
+        *,
+        base: str,
+        market: XMarketKind,
+        score: ScoreBreakdown,
+        signal_time: datetime,
+        alert_id: int | None,
+        title: str,
+    ) -> bool:
+        """多所择优开仓：有交易对的所里选最优 ask；币安走现有 paper/futures，其它所记路由并可选 demo 实下。"""
+        route = self.exchange_router.pick_entry(base, market)
+        if not route:
+            return False
+        symbol = f"{base.upper()}USDT"
+        price = float(route.quote.buy_price)
+        ex = route.exchange
+        reason = f"Upbit→{ex.value} {market.value} ({route.reason}) {title[:60]}"
+        logger.info(
+            "Upbit route %s %s → %s %s @ %s (%s)",
+            base,
+            market.value,
+            ex.value,
+            route.quote.native_symbol,
+            price,
+            route.reason,
+        )
 
-                if open_fut and on_fut:
-                    fprice = self._resolve_binance_price(symbol, market="usdt_m")
-                    if fprice > 0:
-                        ok = await self._open_futures_intent(
-                            symbol=symbol,
-                            side="LONG",
-                            price=fprice,
-                            alert_type="UPBIT_LISTING",
-                            reason=f"Upbit listing {ev.base}: {ev.title[:80]}",
-                            signal_time=ev.detected_at,
-                            alert_level="S",
-                            score=100.0,
-                            alert_id=alert_id,
-                        )
-                        if not ok:
-                            logger.info("Upbit futures open skipped/failed for %s", symbol)
-                    else:
-                        logger.info("Upbit futures open: no price for %s", symbol)
+        if market == XMarketKind.SPOT:
+            # 非币安：若有交易客户端则尝试 demo/live；同时本地 paper 记账（资金隔离后续按 exchange 拆账本）
+            if ex != ExchangeId.BINANCE and ex in self.exchange_traders:
+                try:
+                    paper_usdt = float(
+                        (self.config.get("trading") or {})
+                        .get("paper", {})
+                        .get("fixed_usdt", 500)
+                    )
+                    self.exchange_traders[ex].place_market_buy(
+                        market=market, base=base, quote_usdt=paper_usdt
+                    )
+                    logger.info("Upbit venue order placed on %s for %s", ex.value, base)
+                except Exception as exc:
+                    logger.warning("Upbit venue order %s failed: %s", ex.value, exc)
+            ts = TradeSignal(
+                symbol=symbol,
+                market="spot",
+                side="buy",
+                price=price,
+                alert_type="UPBIT_LISTING",
+                alert_level=AlertLevel.S,
+                score=score,
+                signal_time=signal_time,
+                reason=reason,
+            )
+            rec = self.paper.on_buy_signal(ts, conn)
+            if rec and alert_id:
+                self.db.link_alert_trade(conn, alert_id, rec.order_no)
+            if rec:
+                self._notify_trade(
+                    action="open",
+                    symbol=symbol,
+                    market="spot",
+                    side="BUY",
+                    price=price,
+                    rec=rec,
+                    alert_type="UPBIT_LISTING",
+                    reason=reason,
+                )
+                return True
+            return False
+
+        ok = await self._open_futures_intent(
+            symbol=symbol,
+            side="LONG",
+            price=price,
+            alert_type="UPBIT_LISTING",
+            reason=reason,
+            signal_time=signal_time,
+            alert_level="S",
+            score=100.0,
+            alert_id=alert_id,
+        )
+        return bool(ok)
 
     async def _emit_listing(self, ev) -> None:
         is_fut = str(getattr(ev, "market", "spot") or "spot").lower() in (
