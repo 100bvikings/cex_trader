@@ -72,7 +72,8 @@ listing:
 # Upbit 上币公告 → 币安强制开仓（忽略评分/指标；平仓仍走现有逻辑）
 upbit:
   enabled: true
-  poll_interval_seconds: 20
+  # 公告页无官方严限频；CDN max-age≈1s，5s 轮询足够安全
+  poll_interval_seconds: 5
   category: trade
   per_page: 20
   require_krw_market: true

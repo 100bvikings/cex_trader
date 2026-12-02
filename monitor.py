@@ -460,9 +460,9 @@ class LiveMonitor:
         """Upbit 上币公告 → 币安有对应交易对则强制开现货+合约（忽略指标）。"""
         while True:
             cfg = self.config.get("upbit") or {}
-            interval = float(cfg.get("poll_interval_seconds", 20))
+            interval = float(cfg.get("poll_interval_seconds", 5))
             if not bool(cfg.get("enabled", True)):
-                await asyncio.sleep(max(interval, 5.0))
+                await asyncio.sleep(max(interval, 1.0))
                 continue
             try:
                 events = self.upbit.poll()
@@ -470,7 +470,7 @@ class LiveMonitor:
                     await self._emit_upbit_listing(ev)
             except Exception as exc:
                 logger.warning("Upbit listing poll error: %s", exc)
-            await asyncio.sleep(max(interval, 5.0))
+            await asyncio.sleep(max(interval, 1.0))
 
     def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
         try:

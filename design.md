@@ -394,7 +394,7 @@ exchangeInfo diff  → symbol 首次 TRADING  → LISTING_LIVE（S 级，可买�
 
 ### 6.3b Upbit 上币强制开仓
 
-- 轮询 `api-manager.upbit.com` 交易类公告（默认约 20s）
+- 轮询 `api-manager.upbit.com` 交易类公告（默认约 5s；公告页无官方严限频，CDN≈1s 缓存）
 - 匹配「Market Support / 신규 거래지원」且含 KRW（可配）
 - 从标题括号提取 ticker → 币安 `BASEUSDT`
 - **现货/合约有 TRADING 则强制开多**（`alert_type=UPBIT_LISTING`），忽略评分、1h、MTF、追高等门槛

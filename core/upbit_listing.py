@@ -116,9 +116,12 @@ class UpbitListingDetector:
         return "https://upbit.com/service_center/notice"
 
     def fetch_notices(self, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
+        import time
+
         own = client is None
         c = client or httpx.Client(timeout=15.0)
         try:
+            # CDN 常有 max-age≈1s；加随机参数降低 HIT 旧数据概率
             resp = c.get(
                 self.API_URL,
                 params={
@@ -126,10 +129,12 @@ class UpbitListingDetector:
                     "page": 1,
                     "per_page": self.per_page,
                     "category": self.category,
+                    "_": int(time.time() * 1000),
                 },
                 headers={
                     "Accept": "application/json",
                     "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
+                    "Cache-Control": "no-cache",
                 },
             )
             resp.raise_for_status()
