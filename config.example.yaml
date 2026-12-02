@@ -86,6 +86,16 @@ upbit:
   proxy: ""
   error_backoff_max_seconds: 300
   seen_path: data/seen_upbit_announcements.json
+  x:
+    enabled: true
+    username: Official_Upbit
+    user_id: "1641009608822231041"
+    poll_interval_seconds: 15
+    telegram_fallback: true
+    telegram_channel: upbit_news
+    jina_fallback: true
+    bearer_token: ""
+    seen_path: data/seen_upbit_x_posts.json
 
 indicators:
   rsi_period: 14

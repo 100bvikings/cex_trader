@@ -87,6 +87,18 @@ upbit:
   proxy: ""
   error_backoff_max_seconds: 300
   seen_path: data/seen_upbit_announcements.json
+  # 官方社媒：X @Official_Upbit + Telegram @upbit_news（绕过 CMS Cloudflare）
+  x:
+    enabled: true
+    username: Official_Upbit
+    user_id: "1641009608822231041"
+    poll_interval_seconds: 15
+    telegram_fallback: true
+    telegram_channel: upbit_news
+    jina_fallback: true
+    # 可选：X API Bearer，或环境变量 X_BEARER_TOKEN
+    bearer_token: ""
+    seen_path: data/seen_upbit_x_posts.json
 
 indicators:
   rsi_period: 14

@@ -26,6 +26,7 @@ from core.config import load_config
 from core.config_manager import ConfigManager
 from core.listing_detector import ListingDetector
 from core.upbit_listing import UpbitListingDetector, UpbitListingEvent, format_upbit_telegram
+from core.upbit_x import UpbitXListingDetector
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -118,6 +119,7 @@ class LiveMonitor:
         self.registry = SymbolRegistry()
         self.listing = ListingDetector(config)
         self.upbit = UpbitListingDetector(config)
+        self.upbit_x = UpbitXListingDetector(config)
         self.windows = RollingWindowStore()
         self.resonance = ResonanceTracker.from_config(config)
         self.onchain = create_onchain_provider(config)
@@ -200,6 +202,7 @@ class LiveMonitor:
         self.listing.keywords_en = self.listing.cfg.get("keywords", {}).get("en", [])
         self.listing.keywords_zh = self.listing.cfg.get("keywords", {}).get("zh", [])
         self.upbit.reload(config)
+        self.upbit_x.reload(config)
         logger.info("Config hot-reloaded")
 
     def _spot_volume_filter(self) -> dict:
@@ -516,6 +519,30 @@ class LiveMonitor:
                 await asyncio.sleep(max(backoff, interval))
                 continue
             await asyncio.sleep(max(interval, 1.0))
+
+    async def poll_upbit_x_listings(self) -> None:
+        """Upbit 官方 X (@Official_Upbit) 上币帖 → 与 CMS 同路径强制开仓。
+
+        用于绕过 VPS 上 api-manager.upbit.com 的 Cloudflare 403。
+        """
+        while True:
+            cfg = self.config.get("upbit") or {}
+            xcfg = (cfg.get("x") or {}) if isinstance(cfg.get("x"), dict) else {}
+            interval = float(xcfg.get("poll_interval_seconds", cfg.get("poll_interval_seconds", 15)))
+            if not bool(cfg.get("enabled", True)) or not bool(xcfg.get("enabled", True)):
+                await asyncio.sleep(max(interval, 5.0))
+                continue
+            try:
+                events = self.upbit_x.poll()
+                if events:
+                    by_notice: dict[str, list[UpbitListingEvent]] = {}
+                    for ev in events:
+                        by_notice.setdefault(ev.notice_id, []).append(ev)
+                    for notice_events in by_notice.values():
+                        await self._emit_upbit_notice(notice_events)
+            except Exception as exc:
+                logger.warning("Upbit X listing poll error: %s", exc)
+            await asyncio.sleep(max(interval, 5.0))
 
     def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
         """现货/合约价格分流：合约用 mark→last→合约K线；现货用 ticker→现货K线。"""
@@ -2102,6 +2129,7 @@ class LiveMonitor:
             ws.run(),
             self.poll_listings(),
             self.poll_upbit_listings(),
+            self.poll_upbit_x_listings(),
             run_health_server(health_port, self.health, stop_event=stop),
             persist_loop(),
             self.position_patrol_loop(stop),
