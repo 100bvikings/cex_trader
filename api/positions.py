@@ -7,6 +7,7 @@ from typing import Any
 
 from api.portfolio import resolve_mark_prices
 from binance.rest_client import BinanceRestClient
+from notifier.telegram import notify_trade
 
 
 def _paper_executor(monitor_ref: Any):
@@ -37,6 +38,36 @@ def _trade_payload(rec: Any) -> dict[str, Any]:
         "order_no": rec.order_no,
         "balance_after": round(rec.balance_after, 2),
     }
+
+
+def _notify_trade_rec(
+    monitor_ref: Any,
+    *,
+    action: str,
+    market: str,
+    side: str,
+    rec: Any,
+    alert_type: str = "",
+    reason: str = "",
+) -> None:
+    cfg = getattr(monitor_ref, "config", None) if monitor_ref is not None else None
+    if not isinstance(cfg, dict):
+        return
+    notify_trade(
+        cfg,
+        action=action,
+        symbol=str(rec.symbol),
+        market=market,
+        side=side,
+        price=float(rec.price),
+        cost_usdt=float(rec.cost_usdt) if rec.cost_usdt is not None else None,
+        pnl_pct=float(rec.pnl_pct) if rec.pnl_pct is not None else None,
+        pnl_usdt=float(rec.pnl_usdt) if rec.pnl_usdt is not None else None,
+        balance=float(rec.balance_after) if rec.balance_after is not None else None,
+        alert_type=alert_type,
+        reason=reason,
+        order_no=rec.order_no,
+    )
 
 
 def close_position_manual(
@@ -76,12 +107,22 @@ def close_position_manual(
         if market == "usdt_m":
             fut = _futures_executor(monitor_ref)
             rec = fut.close_position(conn, position_id, price=sell_price, pct=pct)
+            close_side = str(row["position_side"] or "LONG")
         else:
             paper = _paper_executor(monitor_ref)
             rec = paper.manual_close(conn, position_id, price=sell_price, pct=pct)
+            close_side = "SELL"
         if not rec:
             raise ValueError("Close failed")
 
+    _notify_trade_rec(
+        monitor_ref,
+        action="close",
+        market=market if market in ("spot", "usdt_m") else "spot",
+        side=close_side,
+        rec=rec,
+        alert_type="MANUAL_CLOSE",
+    )
     return {
         "ok": True,
         "position_id": position_id,
@@ -129,6 +170,14 @@ def close_exchange_position_manual(
                 )
                 if not rec:
                     raise ValueError("Close failed")
+                _notify_trade_rec(
+                    monitor_ref,
+                    action="close",
+                    market="spot",
+                    side="SELL",
+                    rec=rec,
+                    alert_type="MANUAL_CLOSE",
+                )
                 return {
                     "ok": True,
                     "position_id": int(row["id"]),
@@ -144,6 +193,14 @@ def close_exchange_position_manual(
             )
             if not rec:
                 raise ValueError("Close failed")
+            _notify_trade_rec(
+                monitor_ref,
+                action="close",
+                market="spot",
+                side="SELL",
+                rec=rec,
+                alert_type="MANUAL_CLOSE",
+            )
             return {
                 "ok": True,
                 "position_id": None,
@@ -184,6 +241,14 @@ def close_exchange_position_manual(
             )
             if not rec:
                 raise ValueError("Close failed")
+            _notify_trade_rec(
+                monitor_ref,
+                action="close",
+                market="usdt_m",
+                side=side,
+                rec=rec,
+                alert_type="MANUAL_CLOSE",
+            )
             return {
                 "ok": True,
                 "position_id": int(matched["id"]),
@@ -204,6 +269,14 @@ def close_exchange_position_manual(
         )
         if not rec:
             raise ValueError("Close failed")
+        _notify_trade_rec(
+            monitor_ref,
+            action="close",
+            market="usdt_m",
+            side=side,
+            rec=rec,
+            alert_type="MANUAL_CLOSE",
+        )
         return {
             "ok": True,
             "position_id": None,
@@ -241,6 +314,20 @@ def close_all_positions_manual(
             fut = _futures_executor(monitor_ref)
             records = fut.close_all(conn, prices, signal_time=now)
             closed = [_trade_payload(rec) for rec in records]
+            for rec in records:
+                side = "SELL"
+                for pos in positions:
+                    if pos.get("id") == rec.position_id:
+                        side = str(pos.get("position_side") or "LONG")
+                        break
+                _notify_trade_rec(
+                    monitor_ref,
+                    action="close",
+                    market="usdt_m",
+                    side=side,
+                    rec=rec,
+                    alert_type="CLOSE_ALL",
+                )
             closed_ids = {r.position_id for r in records if r.position_id is not None}
             for pos in positions:
                 if int(pos["id"]) in closed_ids:
@@ -274,6 +361,14 @@ def close_all_positions_manual(
                     if rec:
                         closed.append(_trade_payload(rec))
                         sold_symbols.add(str(sym).upper())
+                        _notify_trade_rec(
+                            monitor_ref,
+                            action="close",
+                            market="spot",
+                            side="SELL",
+                            rec=rec,
+                            alert_type="CLOSE_ALL",
+                        )
                     else:
                         failed.append(
                             {"position_id": pid, "symbol": sym, "error": "close failed"}
@@ -286,7 +381,16 @@ def close_all_positions_manual(
                     signal_time=now,
                     skip_symbols=sold_symbols,
                 )
-                closed.extend(_trade_payload(rec) for rec in extra)
+                for rec in extra:
+                    closed.append(_trade_payload(rec))
+                    _notify_trade_rec(
+                        monitor_ref,
+                        action="close",
+                        market="spot",
+                        side="SELL",
+                        rec=rec,
+                        alert_type="CLOSE_ALL",
+                    )
                 failed.extend(extra_failed)
 
     return {
@@ -342,6 +446,14 @@ def open_futures_manual(
         if not rec:
             raise ValueError("Open failed (disabled, duplicate, or max positions)")
 
+    _notify_trade_rec(
+        monitor_ref,
+        action="open",
+        market="usdt_m",
+        side=side_u,
+        rec=rec,
+        alert_type="MANUAL_OPEN",
+    )
     return {
         "ok": True,
         "market": "usdt_m",

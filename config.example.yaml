@@ -559,6 +559,9 @@ telegram:
   enabled: true
   # bot_token / chat_id 请用环境变量 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
   notify_levels: [S, A, B]
+  # 默认只推开仓/平仓；设 notify_alerts: true 可恢复评分信号推送
+  notify_alerts: false
+  notify_trades: true
 
 websocket:
   reconnect_delay_seconds: 5
