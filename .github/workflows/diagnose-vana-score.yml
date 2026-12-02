@@ -1,0 +1,111 @@
+name: Diagnose VANA score
+
+on:
+  push:
+    branches: [cursor/diagnose-vana-score-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dump VANA alert score breakdowns
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?}"; : "${SSH_USER:?}"; : "${SSH_KEY:?}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          B64=$(base64 -w0 <<'PY'
+          import json, sqlite3
+          from pathlib import Path
+
+          con = sqlite3.connect("/app/data/trades.db")
+          con.row_factory = sqlite3.Row
+          print("tables", [r[0] for r in con.execute("select name from sqlite_master where type='table'").fetchall()])
+          for table in ("alert_log", "alerts"):
+              cols = [r[1] for r in con.execute(f"pragma table_info({table})").fetchall()]
+              print(table, "cols", cols)
+              if not cols:
+                  continue
+              # find time + symbol columns
+              ts = "signal_time" if "signal_time" in cols else ("created_at" if "created_at" in cols else None)
+              if not ts or "symbol" not in cols:
+                  continue
+              rows = con.execute(
+                  f"""select * from {table}
+                      where symbol like 'VANA%'
+                        and {ts} >= '2026-12-02T03:00:00'
+                        and {ts} <= '2026-12-02T05:30:00'
+                      order by id"""
+              ).fetchall()
+              print(f"=== {table} VANA rows {len(rows)} ===")
+              for r in rows:
+                  d = dict(r)
+                  sb = d.get("score_breakdown")
+                  try:
+                      sbj = json.loads(sb) if isinstance(sb, str) else sb
+                  except Exception:
+                      sbj = sb
+                  print({
+                      "id": d.get("id"),
+                      "ts": d.get(ts),
+                      "level": d.get("level") or d.get("alert_level"),
+                      "type": d.get("alert_type") or d.get("type"),
+                      "score": d.get("score"),
+                      "breakdown": sbj,
+                      "message": (d.get("message") or "")[:180],
+                  })
+          # also print nearby skip context from nothing; show scoring thresholds from env not available
+          # dump all VANA alerts today
+          if "alert_log" in [r[0] for r in con.execute("select name from sqlite_master where type='table'")]:
+              rows = con.execute(
+                  """select signal_time, alert_level, alert_type, score, score_breakdown, message
+                     from alert_log where symbol like 'VANA%' and signal_time >= '2026-12-01T16:00:00'
+                     order by id"""
+              ).fetchall()
+              print(f"=== all VANA alerts today {len(rows)} ===")
+              for r in rows:
+                  d = dict(r)
+                  sb = d.get("score_breakdown")
+                  try:
+                      sbj = json.loads(sb) if isinstance(sb, str) else sb
+                  except Exception:
+                      sbj = sb
+                  print(d["signal_time"], d["alert_level"], d["alert_type"], "score=", d["score"])
+                  if isinstance(sbj, dict):
+                      keys = ["pump_score", "entry_quality_delta", "entry_quality_notes", "rsi", "momentum", "volume_price", "technical"]
+                      # breakdown may nest differently
+                      slim = {k: sbj.get(k) for k in keys if k in sbj}
+                      # also dimension fields at top level of ScoreBreakdown.to_dict
+                      for k in ("momentum", "volume_price", "technical", "chip_leverage", "catalyst", "flow", "penalties", "total", "details"):
+                          if k in sbj:
+                              slim[k] = sbj[k]
+                      print("  ", json.dumps(slim, ensure_ascii=False)[:800])
+          PY
+          )
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '$B64' | base64 -d > /tmp/vana_score.py
+             docker cp /tmp/vana_score.py binance-pump-monitor:/tmp/vana_score.py
+             docker exec binance-pump-monitor python /tmp/vana_score.py
+             echo '=== related log lines ==='
+             docker logs binance-pump-monitor --since 2026-12-02T03:15:00 --until 2026-12-02T03:30:00 2>&1 | grep -iE 'VANA|score|alert|level|entry_quality|pump' | head -80
+             echo '=== aggressive flag / scoring from health ==='
+             curl -sf http://127.0.0.1:8080/health || true
+             echo
+             grep -nE 'strong_alert_min_score|alert_min_score|min_score|aggressive' config.yaml | head -40
+             echo '=== done ==='
+            "
