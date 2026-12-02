@@ -97,3 +97,5 @@ jobs:
 
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
             "DEPLOY_DIR=$DEPLOY_DIR bash -lc 'echo $SCRIPT | base64 -d | bash'"
+
+# redeploy verify 20261202T115535Z
