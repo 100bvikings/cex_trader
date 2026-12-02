@@ -12,7 +12,7 @@ import {
   TradePreviewCard,
 } from "@/components/DashboardPreviewCards";
 import VenuesOverview from "@/components/VenuesOverview";
-import { useVenueTitle } from "@/context/VenueContext";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 
 export type DashboardSummary = {
@@ -57,6 +57,7 @@ export default function DashboardClient({
   initialBootstrap: DashboardBootstrap | null;
 }) {
   const { connected } = useAlertWs();
+  const { venueQuery, isAll } = useVenue();
   const venueTitle = useVenueTitle();
   const [summary, setSummary] = useState<DashboardSummary | null>(initialBootstrap?.summary ?? null);
   const [alerts, setAlerts] = useState<AlertItem[]>(initialBootstrap?.alerts.items ?? []);
@@ -68,12 +69,47 @@ export default function DashboardClient({
     let cancelled = false;
     const refresh = (showLoading = false) => {
       if (showLoading) setLoading(true);
-      apiFetch<DashboardBootstrap>("/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20")
-        .then((data) => {
+      // 总览：资产按所选所；告警/成交按 venue 过滤（策略仍共享）
+      const boot = apiFetch<DashboardBootstrap>(
+        "/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20",
+      );
+      const port = apiFetch<{
+        total_usdt?: number;
+        cash_usdt?: number;
+        positions_value_usdt?: number;
+        holdings?: Holding[];
+        wallets?: { spot: number; usdt_m: number };
+        futures_equity_usdt?: number;
+        open_futures_positions?: number;
+        venues_aggregate?: { equity_usdt: number };
+      }>(`/api/portfolio?venue=${encodeURIComponent(venueQuery)}`);
+      const al = apiFetch<{ items: AlertItem[] }>(
+        `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
+      );
+      const tr = apiFetch<{ items: TradePreview[] }>(
+        `/api/trades?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
+      );
+      Promise.all([boot, port, al, tr])
+        .then(([data, portfolio, alertRes, tradeRes]) => {
           if (cancelled) return;
-          setSummary(data.summary);
-          setAlerts(data.alerts.items);
-          setTrades(data.trades.items);
+          const s = { ...data.summary };
+          if (isAll && portfolio.venues_aggregate?.equity_usdt != null) {
+            s.balance = portfolio.venues_aggregate.equity_usdt;
+          } else if (portfolio.total_usdt != null) {
+            s.balance = portfolio.total_usdt;
+          }
+          if (portfolio.cash_usdt != null) s.cash_usdt = portfolio.cash_usdt;
+          if (portfolio.positions_value_usdt != null) {
+            s.positions_value_usdt = portfolio.positions_value_usdt;
+          }
+          if (portfolio.holdings) s.holdings = portfolio.holdings;
+          if (portfolio.wallets) s.wallets = portfolio.wallets;
+          if (portfolio.futures_equity_usdt != null) {
+            s.futures_equity_usdt = portfolio.futures_equity_usdt;
+          }
+          setSummary(s);
+          setAlerts(alertRes.items || []);
+          setTrades(tradeRes.items || []);
         })
         .catch(() => {})
         .finally(() => {
@@ -86,7 +122,7 @@ export default function DashboardClient({
       cancelled = true;
       clearInterval(t);
     };
-  }, []);
+  }, [venueQuery, isAll]);
 
   return (
     <div className="space-y-4 sm:space-y-6">

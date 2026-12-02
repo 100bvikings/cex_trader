@@ -18,6 +18,8 @@ export type AlertItem = {
   message?: string;
   score_breakdown?: Record<string, number | string | object>;
   trade_order_no?: string | null;
+  exchange?: string;
+  venues_seen?: string[];
 };
 
 export default function AlertCard({
@@ -39,9 +41,19 @@ export default function AlertCard({
             {alert.alert_level}
           </span>
           <span className="font-mono font-semibold">{displaySymbol(alert.symbol)}</span>
+          {alert.exchange && (
+            <span className="rounded bg-bn-yellow/10 px-1.5 py-0.5 text-xs text-bn-yellow">
+              {alert.exchange}
+            </span>
+          )}
           <span className="rounded bg-bn-bg px-1.5 py-0.5 text-xs text-bn-muted">{alert.market}</span>
         </div>
-        <div className="mt-1 text-sm text-bn-muted">{alert.alert_type}</div>
+        <div className="mt-1 text-sm text-bn-muted">
+          {alert.alert_type}
+          {alert.venues_seen && alert.venues_seen.length > 1
+            ? ` · 聚合自 ${alert.venues_seen.join("/")}`
+            : ""}
+        </div>
         {alert.alert_no && (
           <div className="mt-1 font-mono text-xs text-bn-yellow">{alert.alert_no}</div>
         )}

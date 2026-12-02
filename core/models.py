@@ -106,6 +106,10 @@ class AlertSignal:
     signal_time: datetime
     message: str = ""
     patterns: list[str] = field(default_factory=list)
+    """执行所（跨所聚合后择优）；开平仓绑定此所。"""
+    exchange: str = "binance"
+    """同段时间观察到有交易对的所列表（供告警中心展示）。"""
+    venues_seen: list[str] = field(default_factory=list)
 
     def should_notify(self, levels: list[str]) -> bool:
         return self.level.value in levels

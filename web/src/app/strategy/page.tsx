@@ -40,7 +40,8 @@ export default function StrategyPage() {
       <div>
         <h1 className="text-xl font-semibold sm:text-2xl">策略说明</h1>
         <p className="mt-1 text-sm text-bn-muted">
-          {venueTitle} · 查看策略逻辑，或在「策略配置」中改参数并热加载。
+          策略跨所共享（与顶部交易所切换无关）· 查看逻辑或热加载参数
+          {venueTitle ? ` · 当前浏览：${venueTitle}` : ""}
           {docs?.aggressive_mode && (
             <span className="ml-2 text-bn-yellow">· 妖币激进模式已生效</span>
           )}

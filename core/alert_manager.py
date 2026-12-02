@@ -49,6 +49,7 @@ class AlertManager:
         self._cooldown_path.write_text(json.dumps(data, indent=2))
 
     def _key(self, signal: AlertSignal) -> str:
+        # 跨所聚合：同一币种/市场/类型共用冷却，避免多所重复告警与重复开单
         return f"{signal.market.value}:{signal.symbol}:{signal.alert_type}"
 
     def should_emit(self, signal: AlertSignal) -> bool:
@@ -87,5 +88,7 @@ class AlertManager:
                 "message": signal.message,
                 "score_breakdown": signal.score.to_dict(),
                 "run_id": run_id,
+                "exchange": getattr(signal, "exchange", None) or "binance",
+                "venues_seen": getattr(signal, "venues_seen", None) or [],
             },
         )

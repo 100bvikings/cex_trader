@@ -283,7 +283,16 @@ def create_app(
             if venue_id == "all":
                 multi = build_venues_balances(_config, venue=None)
                 data["venues"] = multi.get("items") or []
-                data["venues_aggregate"] = multi.get("aggregate") or {}
+                agg = multi.get("aggregate") or {}
+                data["venues_aggregate"] = agg
+                # 「全部」总资产 = 各所合计（与单所视图隔离）
+                if agg.get("equity_usdt") is not None:
+                    data["total_usdt"] = float(agg["equity_usdt"])
+                if agg.get("spot_usdt") is not None:
+                    data["cash_usdt"] = float(agg["spot_usdt"])
+                    data["spot_equity_usdt"] = float(agg["spot_usdt"])
+                if agg.get("futures_usdt") is not None:
+                    data["futures_equity_usdt"] = float(agg["futures_usdt"])
             return data
 
         return await asyncio.to_thread(_load)
@@ -294,12 +303,23 @@ def create_app(
         offset: int = Query(0, ge=0),
         level: str | None = None,
         symbol: str | None = None,
+        venue: str | None = Query(None),
     ):
         assert _db
+        exchange_filter = (venue or "").strip().lower() or None
+        if exchange_filter in ("all", ""):
+            exchange_filter = None
         with _db.session() as conn:
-            total = _db.count_alerts(conn, level=level, symbol=symbol)
+            total = _db.count_alerts(
+                conn, level=level, symbol=symbol, exchange=exchange_filter
+            )
             rows = _db.get_recent_alerts(
-                conn, limit=limit, offset=offset, level=level, symbol=symbol
+                conn,
+                limit=limit,
+                offset=offset,
+                level=level,
+                symbol=symbol,
+                exchange=exchange_filter,
             )
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 

@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS alert_log (
     score_breakdown TEXT,
     run_id TEXT,
     trade_order_no TEXT,
-    alert_no TEXT
+    alert_no TEXT,
+    exchange TEXT NOT NULL DEFAULT 'binance',
+    venues_seen TEXT
 );
 
 CREATE TABLE IF NOT EXISTS backtest_runs (
@@ -236,6 +238,15 @@ class Database:
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_log_alert_no ON alert_log(alert_no)"
             )
+        if "exchange" not in alert_cols:
+            conn.execute(
+                "ALTER TABLE alert_log ADD COLUMN exchange TEXT NOT NULL DEFAULT 'binance'"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alert_log_exchange ON alert_log(exchange)"
+            )
+        if "venues_seen" not in alert_cols:
+            conn.execute("ALTER TABLE alert_log ADD COLUMN venues_seen TEXT")
         snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(market_snapshots)")}
         if "market_cap_usdt" not in snap_cols:
             conn.execute("ALTER TABLE market_snapshots ADD COLUMN market_cap_usdt REAL")
@@ -605,11 +616,17 @@ class Database:
             signal_ts = datetime.fromisoformat(signal_time.replace("Z", "+00:00"))
         alert_no = alert.get("alert_no") or make_alert_no(alert["symbol"], signal_ts)
 
+        venues_seen = alert.get("venues_seen") or []
+        if isinstance(venues_seen, list):
+            venues_seen_s = json.dumps(venues_seen)
+        else:
+            venues_seen_s = str(venues_seen)
         cur = conn.execute(
             """INSERT INTO alert_log
                (symbol, market, alert_type, alert_level, score, price,
-                signal_time, message, score_breakdown, run_id, trade_order_no, alert_no)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                signal_time, message, score_breakdown, run_id, trade_order_no, alert_no,
+                exchange, venues_seen)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 alert["symbol"],
                 alert["market"],
@@ -623,6 +640,8 @@ class Database:
                 alert.get("run_id"),
                 alert.get("trade_order_no"),
                 alert_no,
+                str(alert.get("exchange") or "binance").lower(),
+                venues_seen_s,
             ),
         )
         return int(cur.lastrowid)
@@ -1063,6 +1082,7 @@ class Database:
         *,
         level: str | None = None,
         symbol: str | None = None,
+        exchange: str | None = None,
     ) -> int:
         q = "SELECT COUNT(*) AS n FROM alert_log WHERE 1=1"
         params: list[Any] = []
@@ -1072,6 +1092,9 @@ class Database:
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)
+        if exchange and exchange not in ("all", ""):
+            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1083,6 +1106,7 @@ class Database:
         offset: int = 0,
         level: str | None = None,
         symbol: str | None = None,
+        exchange: str | None = None,
     ) -> list[sqlite3.Row]:
         q = "SELECT * FROM alert_log WHERE 1=1"
         params: list[Any] = []
@@ -1092,6 +1116,9 @@ class Database:
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)
+        if exchange and exchange not in ("all", ""):
+            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
         q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()

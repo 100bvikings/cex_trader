@@ -34,6 +34,7 @@ from exchanges import (
     build_market_clients,
     build_trading_clients,
 )
+from exchanges.alert_route import attach_venue_to_signal
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -326,9 +327,11 @@ class LiveMonitor:
         alert_id: int | None,
         interval: str,
         quote_volume_24h: float | None = None,
+        exchange: str = "binance",
     ) -> None:
         if market != Market.SPOT or alert_type not in ("PUMP_SPOT", "RESONANCE", "LISTING_LIVE"):
             return
+        venue = (exchange or "binance").lower()
         # 现货同样：4h 定趋势，1h 找点；顶部拒收禁多（保住本金）
         entry_cs: list[Candle] = []
         trend_cs: list[Candle] | None = None
@@ -372,6 +375,28 @@ class LiveMonitor:
                     score.details.get("size_mult") or 1.0
                 )
                 score.details["spot_scalp_reason"] = scalp.reason
+
+        # 非币安：在择优所下单，并本地记账带 exchange
+        if venue != "binance":
+            try:
+                ex_id = ExchangeId(venue)
+            except ValueError:
+                ex_id = None
+            if ex_id and ex_id in self.exchange_traders:
+                try:
+                    base = symbol.upper().replace("USDT", "")
+                    paper_usdt = float(
+                        (self.config.get("trading") or {})
+                        .get("paper", {})
+                        .get("fixed_usdt", 500)
+                    )
+                    self.exchange_traders[ex_id].place_market_buy(
+                        market=XMarketKind.SPOT, base=base, quote_usdt=paper_usdt
+                    )
+                    logger.info("Venue BUY placed on %s for %s", venue, symbol)
+                except Exception as exc:
+                    logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
+
         ts = TradeSignal(
             symbol=symbol,
             market="spot",
@@ -386,7 +411,21 @@ class LiveMonitor:
             prior_alert_chg_4h=prior_chg,
             prior_alert_hours_ago=prior_hours,
         )
+        # 本地/币安执行器记账，并打上执行所（开平仓绑定）
         rec = self.paper.on_buy_signal(ts, conn)
+        if rec:
+            try:
+                conn.execute(
+                    "UPDATE trade_records SET exchange=? WHERE order_no=?",
+                    (venue, rec.order_no),
+                )
+                if rec.position_id is not None:
+                    conn.execute(
+                        "UPDATE positions SET exchange=? WHERE id=?",
+                        (venue, rec.position_id),
+                    )
+            except Exception as exc:
+                logger.debug("Tag trade exchange failed: %s", exc)
         self._record_pump_alert(symbol, signal_time, metrics)
         if rec:
             if alert_id:
@@ -693,6 +732,7 @@ class LiveMonitor:
                 )
                 self._stats["alerts"] += 1
                 self.alert_manager.should_emit(signal)
+                attach_venue_to_signal(signal, self.exchange_router)
                 bal = self.paper.get_balance()
                 self._push_dashboard_event(
                     {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
@@ -838,6 +878,7 @@ class LiveMonitor:
             message=f"{ev.title}\n{ev.url}",
         )
         if self.alert_manager.should_emit(signal):
+            attach_venue_to_signal(signal, self.exchange_router)
             self._stats["alerts"] += 1
             bal = self.paper.get_balance()
             notify_signal(signal, self.config, bal)
@@ -1027,6 +1068,19 @@ class LiveMonitor:
             )
             if not self.alert_manager.should_emit(signal):
                 return
+            # 跨所聚合后择优：一条告警绑定一个执行所
+            route = attach_venue_to_signal(signal, self.exchange_router)
+            if route is not None:
+                price = float(signal.price)
+                logger.info(
+                    "Alert venue %s %s → %s @ %s (%s) seen=%s",
+                    symbol,
+                    alert_type,
+                    signal.exchange,
+                    price,
+                    route.reason,
+                    signal.venues_seen,
+                )
             self._stats["alerts"] += 1
             bal = self.paper.get_balance()
             notify_signal(signal, self.config, bal)
@@ -1047,6 +1101,7 @@ class LiveMonitor:
                     alert_id=alert_id,
                     interval=interval,
                     quote_volume_24h=quote_volume_24h,
+                    exchange=signal.exchange,
                 )
                 await self._emit_futures_from_alert(
                     conn,
@@ -1058,6 +1113,7 @@ class LiveMonitor:
                     price=price,
                     signal_time=signal_time,
                     alert_id=alert_id,
+                    exchange=signal.exchange,
                 )
 
         except Exception as exc:
@@ -1075,8 +1131,10 @@ class LiveMonitor:
         price: float,
         signal_time: datetime,
         alert_id: int | None,
+        exchange: str = "binance",
     ) -> None:
-        """合约开仓：可选跟多；泵告警记入衰竭开空候选。"""
+        """合约开仓：可选跟多；泵告警记入衰竭开空候选。执行所由告警择优绑定。"""
+        _ = exchange  # 合约多所执行后续接入；参数先贯通避免丢绑定
         if not self.futures_paper.enabled:
             return
         # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
