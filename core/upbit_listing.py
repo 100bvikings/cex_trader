@@ -21,7 +21,9 @@ logger = logging.getLogger(__name__)
 _TICKER_IN_PARENS = re.compile(r"\(([A-Za-z0-9]{2,15})\)")
 _DEFAULT_INCLUDE = (
     "Market Support for",
+    "Market Support",  # X 帖常用：Market Support Memecoin(MEME2)
     "신규 거래지원",
+    "신규 디지털 자산",
     "거래지원 안내",
 )
 _DEFAULT_EXCLUDE = (
@@ -31,6 +33,8 @@ _DEFAULT_EXCLUDE = (
     "거래지원 종료",
     "Termination of",
     "Delisting",
+    "연기",  # 交易支持延期
+    "Postponement",
 )
 
 # 浏览器头；不要带 Origin（Upbit 对 Origin 有更严限频）
