@@ -32,7 +32,7 @@ _DEFAULT_EXCLUDE = (
     "Delisting",
 )
 
-# 浏览器 UA；不要带 Origin（Upbit 对 Origin 有更严限频）
+# 浏览器头；不要带 Origin（Upbit 对 Origin 有更严限频）
 _BROWSER_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
@@ -80,6 +80,14 @@ def format_upbit_telegram(
     return "\n".join(lines)
 
 
+def _parse_notices_payload(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data") or {}
+    notices = data.get("notices") or data.get("list") or []
+    return list(notices)
+
+
 class UpbitListingDetector:
     """轮询 Upbit 公告；仅对新 notice 提取上币 ticker。"""
 
@@ -97,6 +105,7 @@ class UpbitListingDetector:
         self.title_include = list(self.cfg.get("title_include") or _DEFAULT_INCLUDE)
         self.title_exclude = list(self.cfg.get("title_exclude") or _DEFAULT_EXCLUDE)
         self.fetch_retries = int(self.cfg.get("fetch_retries", 3))
+        self.impersonate = str(self.cfg.get("impersonate") or "chrome120")
         seen = self.cfg.get("seen_path") or "data/seen_upbit_announcements.json"
         self.seen_path = Path(seen)
         self.seen_path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,13 +163,7 @@ class UpbitListingDetector:
             return f"https://upbit.com/service_center/notice?id={uuid}"
         return "https://upbit.com/service_center/notice"
 
-    def _request_once(
-        self,
-        client: httpx.Client,
-        *,
-        bust_cache: bool,
-        lang: str,
-    ) -> httpx.Response:
+    def _params(self, *, bust_cache: bool) -> dict[str, Any]:
         params: dict[str, Any] = {
             "os": "web",
             "page": 1,
@@ -169,43 +172,104 @@ class UpbitListingDetector:
         }
         if bust_cache:
             params["_"] = int(time.time() * 1000)
+        return params
+
+    def _fetch_via_curl_cffi(self, *, bust_cache: bool, lang: str) -> list[dict[str, Any]]:
+        """TLS 指纹伪装，绕过部分 Cloudflare 对机房 IP / 默认 httpx 的拦截。"""
+        from curl_cffi import requests as creq
+
         headers = dict(_BROWSER_HEADERS)
         headers["Accept-Language"] = lang
-        return client.get(self.API_URL, params=params, headers=headers)
+        resp = creq.get(
+            self.API_URL,
+            params=self._params(bust_cache=bust_cache),
+            headers=headers,
+            impersonate=self.impersonate,
+            timeout=20,
+        )
+        if resp.status_code in (403, 429, 503):
+            raise httpx.HTTPStatusError(
+                f"Upbit HTTP {resp.status_code}",
+                request=httpx.Request("GET", self.API_URL),
+                response=httpx.Response(resp.status_code),
+            )
+        if resp.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                f"Upbit HTTP {resp.status_code}",
+                request=httpx.Request("GET", self.API_URL),
+                response=httpx.Response(resp.status_code),
+            )
+        return _parse_notices_payload(resp.json())
+
+    def _fetch_via_httpx(
+        self,
+        client: httpx.Client,
+        *,
+        bust_cache: bool,
+        lang: str,
+    ) -> list[dict[str, Any]]:
+        headers = dict(_BROWSER_HEADERS)
+        headers["Accept-Language"] = lang
+        resp = client.get(
+            self.API_URL,
+            params=self._params(bust_cache=bust_cache),
+            headers=headers,
+        )
+        if resp.status_code in (403, 429, 503):
+            raise httpx.HTTPStatusError(
+                f"Upbit HTTP {resp.status_code}",
+                request=resp.request,
+                response=resp,
+            )
+        resp.raise_for_status()
+        return _parse_notices_payload(resp.json())
 
     def fetch_notices(self, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
         own = client is None
         c = client or httpx.Client(timeout=20.0, follow_redirects=True)
         last_exc: Exception | None = None
         try:
-            # 多策略：带/不带 cache-bust；英/韩语言。VPS 常被 CF 拦，需 UA + 重试。
+            # 多策略：curl_cffi TLS 伪装优先；失败再 httpx。带/不带 cache-bust；英/韩语言。
             attempts: list[tuple[bool, str]] = [
                 (False, "en-US,en;q=0.9,ko;q=0.8"),
                 (True, "en-US,en;q=0.9,ko;q=0.8"),
                 (False, "ko-KR,ko;q=0.9,en;q=0.8"),
             ]
             retries = max(1, self.fetch_retries)
+            use_cffi = True
+            try:
+                import curl_cffi  # noqa: F401
+            except Exception:
+                use_cffi = False
+
             for attempt in range(retries):
                 bust, lang = attempts[attempt % len(attempts)]
                 try:
-                    resp = self._request_once(c, bust_cache=bust, lang=lang)
-                    if resp.status_code in (403, 429, 503):
-                        logger.warning(
-                            "Upbit announcements HTTP %s (attempt %s/%s, bust=%s)",
-                            resp.status_code,
-                            attempt + 1,
-                            retries,
-                            bust,
-                        )
-                        time.sleep(0.4 * (attempt + 1))
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json().get("data") or {}
-                    notices = data.get("notices") or data.get("list") or []
-                    return list(notices)
+                    if use_cffi:
+                        try:
+                            notices = self._fetch_via_curl_cffi(bust_cache=bust, lang=lang)
+                            return notices
+                        except Exception as cffi_exc:
+                            last_exc = cffi_exc
+                            logger.warning(
+                                "Upbit curl_cffi failed (attempt %s/%s, bust=%s): %s",
+                                attempt + 1,
+                                retries,
+                                bust,
+                                cffi_exc,
+                            )
+                    notices = self._fetch_via_httpx(c, bust_cache=bust, lang=lang)
+                    return notices
                 except Exception as exc:
                     last_exc = exc
-                    time.sleep(0.4 * (attempt + 1))
+                    logger.warning(
+                        "Upbit announcements HTTP failed (attempt %s/%s, bust=%s): %s",
+                        attempt + 1,
+                        retries,
+                        bust,
+                        exc,
+                    )
+                    time.sleep(0.5 * (attempt + 1))
             if last_exc:
                 raise last_exc
             return []

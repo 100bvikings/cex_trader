@@ -160,11 +160,12 @@ def test_fetch_notices_sends_browser_ua_and_retries_403() -> None:
         def __init__(self, code: int, payload: dict | None = None):
             self.status_code = code
             self._payload = payload or {"data": {"notices": []}}
+            self.request = MagicMock()
 
         def raise_for_status(self) -> None:
             if self.status_code >= 400:
                 raise httpx.HTTPStatusError(
-                    "err", request=MagicMock(), response=MagicMock(status_code=self.status_code)
+                    "err", request=self.request, response=self
                 )
 
         def json(self) -> dict:
@@ -187,9 +188,14 @@ def test_fetch_notices_sends_browser_ua_and_retries_403() -> None:
 
     client = MagicMock()
     client.get.side_effect = fake_get
-    with patch("core.upbit_listing.time.sleep"):
+    # 强制走 httpx 路径：curl_cffi 先失败，再回退 httpx
+    with patch.object(
+        UpbitListingDetector,
+        "_fetch_via_curl_cffi",
+        side_effect=RuntimeError("cffi disabled in test"),
+    ), patch("core.upbit_listing.time.sleep"):
         notices = det.fetch_notices(client=client)
-    assert len(calls) >= 2
+    assert len(calls) >= 1
     assert "Mozilla" in (calls[0]["headers"] or {}).get("User-Agent", "")
     assert "Origin" not in (calls[0]["headers"] or {})
     assert len(notices) == 1

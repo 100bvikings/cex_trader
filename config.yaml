@@ -81,6 +81,8 @@ upbit:
   open_futures: true
   telegram_alert: true
   fetch_retries: 3
+  # curl_cffi TLS 伪装，缓解 VPS 机房 IP 被 Cloudflare 403
+  impersonate: chrome120
   seen_path: data/seen_upbit_announcements.json
 
 indicators:
