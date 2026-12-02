@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""交易记录查询默认应包含 binance_demo，不能只查 paper。"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from analysis.db import Database
+
+
+def main() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE trade_records (
+          id INTEGER PRIMARY KEY,
+          mode TEXT, symbol TEXT, market TEXT, side TEXT,
+          price REAL, quantity REAL, cost_usdt REAL, fee_usdt REAL,
+          alert_type TEXT, alert_level TEXT, score REAL,
+          score_breakdown TEXT, signal_time TEXT, position_id INTEGER,
+          pnl_usdt REAL, pnl_pct REAL, run_id TEXT, order_no TEXT,
+          exchange_order_id TEXT, client_order_id TEXT
+        );
+        INSERT INTO trade_records (id, mode, symbol, market, side, price, quantity, cost_usdt, signal_time)
+        VALUES
+          (1, 'paper', 'AAAUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-01T00:00:00'),
+          (2, 'binance_demo', 'BBBUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-02T00:00:00'),
+          (3, 'live_futures', 'CCCUSDT', 'usdt_m', 'close_long', 1, 1, 1, '2026-01-03T00:00:00');
+        """
+    )
+    db = Database.__new__(Database)
+    # default: include demo
+    rows = db.get_trades(conn, limit=10)
+    modes = {r["mode"] for r in rows}
+    assert "binance_demo" in modes, modes
+    assert "paper" in modes, modes
+    assert db.count_trades(conn) == 3
+    # explicit paper-only still works
+    assert db.count_trades(conn, mode="paper") == 1
+    assert [r["symbol"] for r in db.get_trades(conn, mode="paper")] == ["AAAUSDT"]
+    print("test_trades_mode_filter: OK")
+
+
+if __name__ == "__main__":
+    main()

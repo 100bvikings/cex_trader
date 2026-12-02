@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-02 — 现货卖出按 LOT_SIZE 取整 + 交易记录可见 Demo 成交
+
+- 根因：本地仓 `manual_close` 直接用持仓数量下市价卖，未按 `stepSize` 向下取整，币安返回 `-1013 Filter failure: LOT_SIZE`（一键平仓先失败一串，再靠交易所余额清算补卖）。
+- 现所有现货市价卖出路径先 `_clamp_sell_qty`（读 LOT_SIZE 后 floor），避免精度被拒。
+- 交易记录页空白：`get_trades`/`count_trades` 默认只查 `mode=paper`，Demo 成交写入 `binance_demo` 被滤掉；现默认包含 paper/demo/live。
+
+---
+
 ## 2026-12-01 — 买入评分改为「入场质量」
 
 - 根因是评分标准本身：旧总分偏「涨得越猛越高」，≥90 追高单曾是最大亏损源，约 60 反而更接近可做点。

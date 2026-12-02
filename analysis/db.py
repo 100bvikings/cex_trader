@@ -1080,16 +1080,36 @@ class Database:
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()
 
+    @staticmethod
+    def _trade_mode_clause(
+        *,
+        mode: str | None = None,
+        modes: list[str] | tuple[str, ...] | None = None,
+    ) -> tuple[str, list[Any]]:
+        """Dashboard 默认包含 paper + Demo/实盘；勿只查 paper（Demo 成交会整页空白）。"""
+        if modes is not None:
+            use = [str(m) for m in modes if m]
+        elif mode:
+            use = [str(mode)]
+        else:
+            use = ["paper", "binance_demo", "live", "live_futures"]
+        if not use:
+            use = ["paper", "binance_demo", "live", "live_futures"]
+        placeholders = ",".join("?" for _ in use)
+        return f"mode IN ({placeholders})", use
+
     def count_trades(
         self,
         conn: sqlite3.Connection,
         *,
         symbol: str | None = None,
-        mode: str = "paper",
+        mode: str | None = None,
+        modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
     ) -> int:
-        q = "SELECT COUNT(*) AS n FROM trade_records WHERE mode=?"
-        params: list[Any] = [mode]
+        mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
+        q = f"SELECT COUNT(*) AS n FROM trade_records WHERE {mode_sql}"
+        params: list[Any] = list(mode_params)
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)
@@ -1104,13 +1124,15 @@ class Database:
         conn: sqlite3.Connection,
         *,
         symbol: str | None = None,
-        mode: str = "paper",
+        mode: str | None = None,
+        modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
-        q = "SELECT * FROM trade_records WHERE mode=?"
-        params: list[Any] = [mode]
+        mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
+        q = f"SELECT * FROM trade_records WHERE {mode_sql}"
+        params: list[Any] = list(mode_params)
         if symbol:
             q += " AND symbol=?"
             params.append(symbol)

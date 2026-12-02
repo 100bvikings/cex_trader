@@ -170,7 +170,18 @@ class LiveSpotExecutor:
             signed=True,
         )
 
+    def _clamp_sell_qty(self, symbol: str, quantity: float) -> float:
+        """按 LOT_SIZE stepSize 向下取整，避免 -1013 Filter failure: LOT_SIZE。"""
+        step, min_qty, _min_notional = self._lot_filters(symbol)
+        qty = self._floor_to_step(float(quantity), step)
+        if qty < float(min_qty) or qty <= 0:
+            return 0.0
+        return qty
+
     def _market_sell_qty(self, symbol: str, quantity: float) -> dict[str, Any]:
+        qty = self._clamp_sell_qty(symbol, quantity)
+        if qty <= 0:
+            raise ValueError(f"{symbol} sell qty below LOT_SIZE after floor ({quantity})")
         return self.client.request(
             "POST",
             "/api/v3/order",
@@ -178,7 +189,7 @@ class LiveSpotExecutor:
                 "symbol": symbol.upper(),
                 "side": "SELL",
                 "type": "MARKET",
-                "quantity": self._fmt_qty(quantity),
+                "quantity": self._fmt_qty(qty),
                 "newOrderRespType": "FULL",
             },
             signed=True,
@@ -186,7 +197,8 @@ class LiveSpotExecutor:
 
     @staticmethod
     def _fmt_qty(q: float) -> str:
-        s = f"{q:.8f}".rstrip("0").rstrip(".")
+        # 最多 8 位小数，去掉尾零；调用方应已按 stepSize 取整
+        s = f"{float(q):.8f}".rstrip("0").rstrip(".")
         return s or "0"
 
     def _bnb_usdt(self) -> float | None:
@@ -407,6 +419,7 @@ class LiveSpotExecutor:
         if sell_qty <= 0:
             return None
         try:
+            # _market_sell_qty 内会按 LOT_SIZE stepSize 取整
             order = self._market_sell_qty(pos["symbol"], sell_qty)
         except Exception as exc:
             logger.warning("Live spot SELL failed %s: %s", pos["symbol"], exc)
