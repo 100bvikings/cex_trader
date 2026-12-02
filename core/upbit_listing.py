@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -104,8 +105,16 @@ class UpbitListingDetector:
         self.require_krw = bool(self.cfg.get("require_krw_market", True))
         self.title_include = list(self.cfg.get("title_include") or _DEFAULT_INCLUDE)
         self.title_exclude = list(self.cfg.get("title_exclude") or _DEFAULT_EXCLUDE)
-        self.fetch_retries = int(self.cfg.get("fetch_retries", 3))
+        self.fetch_retries = int(self.cfg.get("fetch_retries", 2))
         self.impersonate = str(self.cfg.get("impersonate") or "chrome120")
+        # 机房 IP 常被 CF 硬拦；可配 HTTP(S) 代理（优先 upbit.proxy）
+        self.proxy = (
+            str(self.cfg.get("proxy") or "").strip()
+            or os.environ.get("UPBIT_HTTPS_PROXY", "").strip()
+            or os.environ.get("HTTPS_PROXY", "").strip()
+            or os.environ.get("https_proxy", "").strip()
+            or None
+        )
         seen = self.cfg.get("seen_path") or "data/seen_upbit_announcements.json"
         self.seen_path = Path(seen)
         self.seen_path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,13 +189,15 @@ class UpbitListingDetector:
 
         headers = dict(_BROWSER_HEADERS)
         headers["Accept-Language"] = lang
-        resp = creq.get(
-            self.API_URL,
-            params=self._params(bust_cache=bust_cache),
-            headers=headers,
-            impersonate=self.impersonate,
-            timeout=20,
-        )
+        kwargs: dict[str, Any] = {
+            "params": self._params(bust_cache=bust_cache),
+            "headers": headers,
+            "impersonate": self.impersonate,
+            "timeout": 20,
+        }
+        if self.proxy:
+            kwargs["proxies"] = {"http": self.proxy, "https": self.proxy}
+        resp = creq.get(self.API_URL, **kwargs)
         if resp.status_code in (403, 429, 503):
             raise httpx.HTTPStatusError(
                 f"Upbit HTTP {resp.status_code}",
@@ -226,7 +237,10 @@ class UpbitListingDetector:
 
     def fetch_notices(self, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
         own = client is None
-        c = client or httpx.Client(timeout=20.0, follow_redirects=True)
+        client_kwargs: dict[str, Any] = {"timeout": 20.0, "follow_redirects": True}
+        if self.proxy and client is None:
+            client_kwargs["proxy"] = self.proxy
+        c = client or httpx.Client(**client_kwargs)
         last_exc: Exception | None = None
         try:
             # 多策略：curl_cffi TLS 伪装优先；失败再 httpx。带/不带 cache-bust；英/韩语言。
@@ -251,6 +265,18 @@ class UpbitListingDetector:
                             return notices
                         except Exception as cffi_exc:
                             last_exc = cffi_exc
+                            # 403/硬拦时不再连打 httpx（同一出口 IP 几乎必失败）
+                            msg = str(cffi_exc)
+                            if "403" in msg or "429" in msg:
+                                logger.warning(
+                                    "Upbit curl_cffi blocked (attempt %s/%s)%s: %s",
+                                    attempt + 1,
+                                    retries,
+                                    f" via proxy" if self.proxy else "",
+                                    cffi_exc,
+                                )
+                                time.sleep(0.4 * (attempt + 1))
+                                continue
                             logger.warning(
                                 "Upbit curl_cffi failed (attempt %s/%s, bust=%s): %s",
                                 attempt + 1,
@@ -277,15 +303,8 @@ class UpbitListingDetector:
             if own:
                 c.close()
 
-    def poll(self, *, client: httpx.Client | None = None) -> list[UpbitListingEvent]:
-        if not self.enabled:
-            return []
-        try:
-            notices = self.fetch_notices(client=client)
-        except Exception as exc:
-            logger.warning("Upbit announcement fetch failed: %s", exc)
-            return []
-
+    def ingest_notices(self, notices: list[dict[str, Any]]) -> list[UpbitListingEvent]:
+        """把已拉取的 notices 写入 seen，并返回新上币事件。"""
         now = datetime.now(timezone.utc)
         # 首次启动：只记 id，避免历史公告全量开仓
         if not self._bootstrapped:
@@ -331,3 +350,13 @@ class UpbitListingDetector:
         if dirty:
             self._save_seen()
         return events
+
+    def poll(self, *, client: httpx.Client | None = None) -> list[UpbitListingEvent]:
+        if not self.enabled:
+            return []
+        try:
+            notices = self.fetch_notices(client=client)
+        except Exception as exc:
+            logger.warning("Upbit announcement fetch failed: %s", exc)
+            raise
+        return self.ingest_notices(notices)

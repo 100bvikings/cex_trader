@@ -80,9 +80,12 @@ upbit:
   open_spot: true
   open_futures: true
   telegram_alert: true
-  fetch_retries: 3
-  # curl_cffi TLS 伪装，缓解 VPS 机房 IP 被 Cloudflare 403
+  fetch_retries: 2
+  # curl_cffi TLS 伪装；若 VPS IP 仍被 CF 硬拦，配置出口代理：
+  # proxy: "http://user:pass@host:port"  或环境变量 UPBIT_HTTPS_PROXY
   impersonate: chrome120
+  proxy: ""
+  error_backoff_max_seconds: 300
   seen_path: data/seen_upbit_announcements.json
 
 indicators:

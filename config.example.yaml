@@ -80,8 +80,11 @@ upbit:
   open_spot: true
   open_futures: true
   telegram_alert: true
-  fetch_retries: 3
+  fetch_retries: 2
   impersonate: chrome120
+  # VPS 被 Cloudflare 硬拦时填代理，或设 UPBIT_HTTPS_PROXY
+  proxy: ""
+  error_backoff_max_seconds: 300
   seen_path: data/seen_upbit_announcements.json
 
 indicators:
