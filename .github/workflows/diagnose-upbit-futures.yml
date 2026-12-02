@@ -31,65 +31,69 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
+          SCRIPT=$(cat <<'EOS' | base64 -w0
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          echo "=== git HEAD ==="
+          git rev-parse --short HEAD
+          git log -1 --oneline
+          echo
+          echo "=== compose ps ==="
+          docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}'
+          echo
+          echo "=== Upbit fetch via monitor container ==="
+          docker exec binance-pump-monitor python -c '
+          import traceback
+          try:
+              from core.upbit_listing import UpbitListingDetector
+              det = UpbitListingDetector({"upbit": {"enabled": True, "fetch_retries": 3, "seen_path": "/tmp/seen_upbit_diag.json"}})
+              notices = det.fetch_notices()
+              print("UPBIT_OK", len(notices))
+              if notices:
+                  print("FIRST", notices[0].get("id"), (notices[0].get("title") or "")[:80])
+          except Exception as e:
+              print("UPBIT_FAIL", type(e).__name__, e)
+              traceback.print_exc()
+          '
+          echo
+          echo "=== Futures EVAA price/klines via monitor ==="
+          docker exec binance-pump-monitor python -c '
+          import traceback
+          from binance.rest_client import BinanceRestClient
+          rest = BinanceRestClient("https://api.binance.com", "https://fapi.binance.com")
+          try:
+              try:
+                  rest.get_spot_price("EVAAUSDT")
+                  print("SPOT_UNEXPECTED_OK")
+              except Exception as e:
+                  print("SPOT_EXPECTED_FAIL", type(e).__name__, str(e)[:120])
+              mark = rest.get_futures_mark_price("EVAAUSDT")
+              last = rest.get_futures_price("EVAAUSDT")
+              kl = rest.get_klines("EVAAUSDT", "1m", market="usdt_m", limit=3)
+              print("FUT_OK", "mark", mark, "last", last, "klines", len(kl), "close", kl[-1][4] if kl else None)
+              ft = rest.get_futures_tickers_24hr()
+              evaa = next((t for t in ft if t.get("symbol")=="EVAAUSDT"), None)
+              print("FUT_TICKERS", len(ft), "EVAA_chg", (evaa or {}).get("priceChangePercent"))
+              try:
+                  rest.get_klines("EVAAUSDT", "1m", market="spot", limit=1)
+                  print("SPOT_KLINES_UNEXPECTED_OK")
+              except Exception as e:
+                  print("SPOT_KLINES_EXPECTED_FAIL", type(e).__name__)
+          except Exception as e:
+              print("FUT_FAIL", type(e).__name__, e)
+              traceback.print_exc()
+          finally:
+              rest.close()
+          '
+          echo
+          echo "=== recent Upbit / gainer / futures logs ==="
+          docker logs binance-pump-monitor --since 30m 2>&1 \
+            | grep -Ein "Upbit|gainer|usdt_m|EVAA|403|futures LISTING|FORCE|Gainer scan" \
+            | tail -n 100 || true
+          echo
+          echo "=== done ==="
+          EOS
+          )
+
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
-            "set -euo pipefail
-             cd $DEPLOY_DIR
-             echo '=== git HEAD ==='
-             git rev-parse --short HEAD
-             git log -1 --oneline
-             echo
-             echo '=== compose ps ==='
-             docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}'
-             echo
-             echo '=== Upbit fetch via monitor container ==='
-             docker exec binance-pump-monitor python - <<'PY'
-             import traceback
-             try:
-                 from core.upbit_listing import UpbitListingDetector
-                 det = UpbitListingDetector({'upbit': {'enabled': True, 'fetch_retries': 3, 'seen_path': '/tmp/seen_upbit_diag.json'}})
-                 notices = det.fetch_notices()
-                 print('UPBIT_OK', len(notices))
-                 if notices:
-                     print('FIRST', notices[0].get('id'), (notices[0].get('title') or '')[:80])
-             except Exception as e:
-                 print('UPBIT_FAIL', type(e).__name__, e)
-                 traceback.print_exc()
-             PY
-             echo
-             echo '=== Futures EVAA price/klines via monitor ==='
-             docker exec binance-pump-monitor python - <<'PY'
-             import traceback
-             from binance.rest_client import BinanceRestClient
-             rest = BinanceRestClient('https://api.binance.com', 'https://fapi.binance.com')
-             try:
-                 rest.get_spot_price('EVAAUSDT')
-                 print('SPOT_UNEXPECTED_OK')
-             except Exception as e:
-                 print('SPOT_EXPECTED_FAIL', type(e).__name__, str(e)[:120])
-             try:
-                 mark = rest.get_futures_mark_price('EVAAUSDT')
-                 last = rest.get_futures_price('EVAAUSDT')
-                 kl = rest.get_klines('EVAAUSDT', '1m', market='usdt_m', limit=3)
-                 print('FUT_OK', 'mark', mark, 'last', last, 'klines', len(kl), 'close', kl[-1][4] if kl else None)
-                 ft = rest.get_futures_tickers_24hr()
-                 evaa = next((t for t in ft if t.get('symbol')=='EVAAUSDT'), None)
-                 print('FUT_TICKERS', len(ft), 'EVAA_chg', evaa.get('priceChangePercent') if evaa else None)
-                 try:
-                     rest.get_klines('EVAAUSDT', '1m', market='spot', limit=1)
-                     print('SPOT_KLINES_UNEXPECTED_OK')
-                 except Exception as e:
-                     print('SPOT_KLINES_EXPECTED_FAIL', type(e).__name__)
-             except Exception as e:
-                 print('FUT_FAIL', type(e).__name__, e)
-                 traceback.print_exc()
-             finally:
-                 rest.close()
-             PY
-             echo
-             echo '=== recent Upbit / gainer / futures logs ==='
-             docker logs binance-pump-monitor --since 30m 2>&1 \
-               | grep -Ein 'Upbit|gainer|usdt_m|EVAA|403|futures LISTING|FORCE|mark|Gainer scan' \
-               | tail -n 100 || true
-             echo
-             echo '=== done ==='
-            "
+            "DEPLOY_DIR=$DEPLOY_DIR bash -lc 'echo $SCRIPT | base64 -d | bash'"
