@@ -1,0 +1,77 @@
+# 临时诊断：拉 VPS 上一键平仓相关日志（不改服务、不部署）
+name: Diagnose close-all
+
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "docker logs --since (UTC RFC3339 or relative)"
+        required: false
+        default: "2026-12-02T00:00:00"
+      until:
+        description: "docker logs --until (empty = now)"
+        required: false
+        default: "2026-12-02T00:40:00"
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Pull VPS close-all / liquidate logs
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== compose ps ==='
+             docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+             echo
+             echo '=== monitor logs (filtered) ==='
+             UNTIL_ARG=''
+             if [ -n '${UNTIL}' ]; then UNTIL_ARG='--until ${UNTIL}'; fi
+             docker logs binance-pump-monitor --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+               | grep -Ein 'close|liquidate|SELL|ERROR|WARN|504|502|timeout|dust|LOT|account fetch|exchange|market.?sell|exception|Traceback|close_all|manual_close' \
+               | tail -n 200 || true
+             echo
+             echo '=== api logs (filtered) ==='
+             docker logs binance-pump-api --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+               | grep -Ein 'close-all|close_all|proxy|504|502|timeout|ERROR|WARN|Exception|Traceback|/api/positions' \
+               | tail -n 120 || true
+             echo
+             echo '=== web logs (filtered) ==='
+             docker logs binance-pump-dashboard --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+               | grep -Ein 'close-all|504|502|timeout|ERROR|Backend unreachable' \
+               | tail -n 80 || true
+             echo
+             echo '=== monitor.log file (filtered) ==='
+             if [ -f logs/monitor.log ]; then
+               grep -Ein 'close|liquidate|SELL|ERROR|WARN|dust|timeout' logs/monitor.log | tail -n 120 || true
+             else
+               echo '(no logs/monitor.log)'
+             fi
+             echo
+             echo '=== nginx error.log tail (if present) ==='
+             sudo tail -n 80 /var/log/nginx/error.log 2>/dev/null || tail -n 80 /var/log/nginx/error.log 2>/dev/null || echo '(no nginx error.log access)'
+             echo
+             echo '=== done ==='
+            "
