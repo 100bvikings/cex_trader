@@ -148,6 +148,53 @@ def test_telegram_format_marks_upbit_and_no_pair() -> None:
     assert "FOOUSDT" in text
 
 
+def test_fetch_notices_sends_browser_ua_and_retries_403() -> None:
+    from unittest.mock import patch
+
+    import httpx
+
+    det = UpbitListingDetector({"upbit": {"enabled": True, "fetch_retries": 2}})
+    calls: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, code: int, payload: dict | None = None):
+            self.status_code = code
+            self._payload = payload or {"data": {"notices": []}}
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError(
+                    "err", request=MagicMock(), response=MagicMock(status_code=self.status_code)
+                )
+
+        def json(self) -> dict:
+            return self._payload
+
+    def fake_get(url, params=None, headers=None):
+        calls.append({"params": params, "headers": headers})
+        if len(calls) == 1:
+            return FakeResp(403)
+        return FakeResp(
+            200,
+            {
+                "data": {
+                    "notices": [
+                        {"id": 9, "title": "Market Support for Z(ZZZ) (KRW Market)", "uuid": "u"}
+                    ]
+                }
+            },
+        )
+
+    client = MagicMock()
+    client.get.side_effect = fake_get
+    with patch("core.upbit_listing.time.sleep"):
+        notices = det.fetch_notices(client=client)
+    assert len(calls) >= 2
+    assert "Mozilla" in (calls[0]["headers"] or {}).get("User-Agent", "")
+    assert "Origin" not in (calls[0]["headers"] or {})
+    assert len(notices) == 1
+
+
 if __name__ == "__main__":
     test_extract_bases_en_and_ko()
     test_listing_title_filter()
@@ -155,4 +202,5 @@ if __name__ == "__main__":
     test_poll_emits_new_listing()
     test_force_open_skips_score_gates()
     test_telegram_format_marks_upbit_and_no_pair()
+    test_fetch_notices_sends_browser_ua_and_retries_403()
     print("ok")

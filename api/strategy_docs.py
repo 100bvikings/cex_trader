@@ -222,8 +222,8 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "title": "Upbit 上币强制开仓",
                         "body": (
                             f"{'已启用' if (cfg.get('upbit') or {}).get('enabled', True) else '未启用'}；"
-                            "🇰🇷[UPBIT] 来源告警（无论是否开仓）按 notice 只推 TG 一次，seen 后静默；"
-                            "币安有 BASEUSDT 则忽略指标强制开现货+合约；平仓走现有逻辑。"
+                            "🇰🇷[UPBIT] 来源告警只推 TG 一次；现货/合约价与 K 线分流；"
+                            "另有合约 24h 涨幅榜覆盖仅合约币；平仓走现有逻辑。"
                         ),
                     },
                 ],

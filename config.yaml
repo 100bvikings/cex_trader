@@ -80,6 +80,7 @@ upbit:
   open_spot: true
   open_futures: true
   telegram_alert: true
+  fetch_retries: 3
   seen_path: data/seen_upbit_announcements.json
 
 indicators:
@@ -610,6 +611,13 @@ runtime:
     min_quote_volume_24h: 1000000
     min_change_24h_pct: 5.0
     rescan_cooldown_minutes: 30
+    # 合约涨幅榜（覆盖仅有合约、无现货的币，如 EVAA）
+    futures:
+      enabled: true
+      top_n: 20
+      min_quote_volume_24h: 1000000
+      min_change_24h_pct: 5.0
+      rescan_cooldown_minutes: 30
   stale_position_cleanup:
     enabled: false
     shanghai_hour: 0

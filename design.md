@@ -394,12 +394,12 @@ exchangeInfo diff  → symbol 首次 TRADING  → LISTING_LIVE（S 级，可买�
 
 ### 6.3b Upbit 上币强制开仓
 
-- 轮询 `api-manager.upbit.com` 交易类公告（默认约 5s；公告页无官方严限频，CDN≈1s 缓存）
+- 轮询 `api-manager.upbit.com` 交易类公告（默认约 5s；浏览器 UA + 重试抗 CF 403）
 - 匹配「Market Support / 신규 거래지원」且含 KRW（可配）
-- 从标题括号提取 ticker → 币安 `BASEUSDT`
-- **来源告警**：`🇰🇷 [UPBIT]` 特殊标记；**无论是否开仓都推 TG 一次**（按 notice id）；seen 后后续轮询静默
-- **现货/合约有 TRADING 则强制开多**（`alert_type=UPBIT_LISTING`），忽略评分、1h、MTF、追高等门槛
-- 首次启动只记 seen，避免历史公告回放开仓
+- 从标题括号提取 ticker → 币安 `BASEUSDT`（现货 / 合约 exchangeInfo **独立**判断）
+- **来源告警**：`🇰🇷 [UPBIT]`；无论是否开仓都推 TG 一次；seen 后静默
+- **开仓分流**：现货用现货价；合约用 mark/last/合约 K 线；忽略评分门槛强制开
+- 另有合约 24h 涨幅榜扫描，覆盖仅有合约、无现货的币
 - 平仓仍走现有 position patrol / sell_risk
 
 ### 6.4 Telegram 推送

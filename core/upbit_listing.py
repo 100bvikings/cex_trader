@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,18 @@ _DEFAULT_EXCLUDE = (
     "Termination of",
     "Delisting",
 )
+
+# 浏览器 UA；不要带 Origin（Upbit 对 Origin 有更严限频）
+_BROWSER_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://upbit.com/service_center/notice",
+}
 
 
 @dataclass
@@ -83,6 +96,7 @@ class UpbitListingDetector:
         self.require_krw = bool(self.cfg.get("require_krw_market", True))
         self.title_include = list(self.cfg.get("title_include") or _DEFAULT_INCLUDE)
         self.title_exclude = list(self.cfg.get("title_exclude") or _DEFAULT_EXCLUDE)
+        self.fetch_retries = int(self.cfg.get("fetch_retries", 3))
         seen = self.cfg.get("seen_path") or "data/seen_upbit_announcements.json"
         self.seen_path = Path(seen)
         self.seen_path.parent.mkdir(parents=True, exist_ok=True)
@@ -140,32 +154,61 @@ class UpbitListingDetector:
             return f"https://upbit.com/service_center/notice?id={uuid}"
         return "https://upbit.com/service_center/notice"
 
-    def fetch_notices(self, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
-        import time
+    def _request_once(
+        self,
+        client: httpx.Client,
+        *,
+        bust_cache: bool,
+        lang: str,
+    ) -> httpx.Response:
+        params: dict[str, Any] = {
+            "os": "web",
+            "page": 1,
+            "per_page": self.per_page,
+            "category": self.category,
+        }
+        if bust_cache:
+            params["_"] = int(time.time() * 1000)
+        headers = dict(_BROWSER_HEADERS)
+        headers["Accept-Language"] = lang
+        return client.get(self.API_URL, params=params, headers=headers)
 
+    def fetch_notices(self, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
         own = client is None
-        c = client or httpx.Client(timeout=15.0)
+        c = client or httpx.Client(timeout=20.0, follow_redirects=True)
+        last_exc: Exception | None = None
         try:
-            # CDN 常有 max-age≈1s；加随机参数降低 HIT 旧数据概率
-            resp = c.get(
-                self.API_URL,
-                params={
-                    "os": "web",
-                    "page": 1,
-                    "per_page": self.per_page,
-                    "category": self.category,
-                    "_": int(time.time() * 1000),
-                },
-                headers={
-                    "Accept": "application/json",
-                    "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
-                    "Cache-Control": "no-cache",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json().get("data") or {}
-            notices = data.get("notices") or data.get("list") or []
-            return list(notices)
+            # 多策略：带/不带 cache-bust；英/韩语言。VPS 常被 CF 拦，需 UA + 重试。
+            attempts: list[tuple[bool, str]] = [
+                (False, "en-US,en;q=0.9,ko;q=0.8"),
+                (True, "en-US,en;q=0.9,ko;q=0.8"),
+                (False, "ko-KR,ko;q=0.9,en;q=0.8"),
+            ]
+            retries = max(1, self.fetch_retries)
+            for attempt in range(retries):
+                bust, lang = attempts[attempt % len(attempts)]
+                try:
+                    resp = self._request_once(c, bust_cache=bust, lang=lang)
+                    if resp.status_code in (403, 429, 503):
+                        logger.warning(
+                            "Upbit announcements HTTP %s (attempt %s/%s, bust=%s)",
+                            resp.status_code,
+                            attempt + 1,
+                            retries,
+                            bust,
+                        )
+                        time.sleep(0.4 * (attempt + 1))
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json().get("data") or {}
+                    notices = data.get("notices") or data.get("list") or []
+                    return list(notices)
+                except Exception as exc:
+                    last_exc = exc
+                    time.sleep(0.4 * (attempt + 1))
+            if last_exc:
+                raise last_exc
+            return []
         finally:
             if own:
                 c.close()
