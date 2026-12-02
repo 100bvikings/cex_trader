@@ -1,0 +1,156 @@
+# 临时诊断：VPS 上 EVAA 是否被监控/开仓
+name: Diagnose EVAA
+
+on:
+  push:
+    branches: [cursor/diagnose-evaa-6735]
+  workflow_dispatch:
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dump EVAA alerts/trades/logs on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # base64 remote script to avoid nested-quote hell
+          SCRIPT=$(cat <<'EOS' | base64 -w0
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          echo "=== host $(hostname) utc $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+          echo "=== compose ps ==="
+          docker compose ps 2>/dev/null || docker ps --format 'table {{.Names}}\t{{.Status}}' || true
+
+          DB=""
+          for p in data/trades.db /data/trades.db; do
+            if [ -f "$p" ]; then DB="$p"; break; fi
+          done
+          # also find inside monitor container
+          if [ -z "$DB" ]; then
+            DB=$(docker exec binance-pump-monitor sh -c 'ls /app/data/trades.db 2>/dev/null || ls /data/trades.db 2>/dev/null || true' || true)
+          fi
+          echo "=== db path hint: ${DB:-unknown} ==="
+
+          python3 - <<'PY'
+          import json, sqlite3, os, subprocess
+          from pathlib import Path
+
+          candidates = [
+              Path("data/trades.db"),
+              Path("/data/trades.db"),
+          ]
+          # copy from container if needed
+          for c in ("binance-pump-monitor", "binance-pump-api"):
+              try:
+                  subprocess.check_call(
+                      ["docker", "cp", f"{c}:/app/data/trades.db", "/tmp/trades_evaa.db"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  candidates.insert(0, Path("/tmp/trades_evaa.db"))
+                  break
+              except Exception:
+                  try:
+                      subprocess.check_call(
+                          ["docker", "cp", f"{c}:/data/trades.db", "/tmp/trades_evaa.db"],
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                      )
+                      candidates.insert(0, Path("/tmp/trades_evaa.db"))
+                      break
+                  except Exception:
+                      pass
+
+          db = next((p for p in candidates if p.exists()), None)
+          print("=== using db", db, "===")
+          if not db:
+              raise SystemExit(0)
+          conn = sqlite3.connect(str(db))
+          conn.row_factory = sqlite3.Row
+          print("tables", [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")])
+
+          def dump(sql, title):
+              print(f"=== {title} ===")
+              rows = conn.execute(sql).fetchall()
+              print("count", len(rows))
+              for r in rows:
+                  d = dict(r)
+                  # trim huge breakdown
+                  if "score_breakdown" in d and d["score_breakdown"]:
+                      try:
+                          d["score_breakdown"] = json.loads(d["score_breakdown"]) if isinstance(d["score_breakdown"], str) else d["score_breakdown"]
+                      except Exception:
+                          pass
+                  print(d)
+
+          dump(
+              """SELECT id, symbol, market, alert_type, alert_level, score, price, signal_time, message, alert_no
+                 FROM alert_log WHERE symbol LIKE '%EVAA%' OR message LIKE '%EVAA%' OR alert_type LIKE '%UPBIT%'
+                 ORDER BY id DESC LIMIT 40""",
+              "alert_log EVAA / recent UPBIT",
+          )
+          dump(
+              """SELECT id, symbol, market, status, entry_price, quantity, entry_cost_usdt, entry_time, peak_price
+                 FROM positions WHERE symbol LIKE '%EVAA%' ORDER BY id DESC LIMIT 20""",
+              "positions EVAA",
+          )
+          dump(
+              """SELECT id, mode, symbol, market, side, price, cost_usdt, pnl_pct, alert_type, alert_level, score, signal_time, order_no
+                 FROM trade_records WHERE symbol LIKE '%EVAA%' ORDER BY id DESC LIMIT 30""",
+              "trades EVAA",
+          )
+          dump(
+              """SELECT id, symbol, market, alert_type, alert_level, score, price, signal_time
+                 FROM alert_log WHERE signal_time >= datetime('now','-12 hours')
+                 ORDER BY id DESC LIMIT 30""",
+              "alerts last 12h (any)",
+          )
+          dump(
+              """SELECT id, symbol, market, side, price, pnl_pct, alert_type, signal_time, order_no
+                 FROM trade_records WHERE signal_time >= datetime('now','-12 hours')
+                 ORDER BY id DESC LIMIT 30""",
+              "trades last 12h (any)",
+          )
+          PY
+
+          echo "=== monitor docker logs EVAA (24h) ==="
+          docker logs binance-pump-monitor --since 24h 2>&1 \
+            | grep -iE 'EVAA|UPBIT' | tail -n 120 || true
+
+          echo "=== monitor.log EVAA ==="
+          if [ -f logs/monitor.log ]; then
+            grep -iE 'EVAA|UPBIT' logs/monitor.log | tail -n 80 || true
+          else
+            echo '(no logs/monitor.log)'
+          fi
+
+          echo "=== upbit seen file sample ==="
+          if [ -f data/seen_upbit_announcements.json ]; then
+            python3 -c "import json; d=json.load(open('data/seen_upbit_announcements.json')); print('seen_count',len(d)); print('tail',d[-10:] if isinstance(d,list) else list(d)[-10:])"
+          else
+            docker exec binance-pump-monitor sh -c 'test -f /app/data/seen_upbit_announcements.json && wc -c /app/data/seen_upbit_announcements.json || echo missing' || echo '(no seen file)'
+          fi
+          echo "=== done ==="
+          EOS
+          )
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=20 "$SSH_USER@$HOST" \
+            "export DEPLOY_DIR='$DEPLOY_DIR'; echo $SCRIPT | base64 -d | bash"
