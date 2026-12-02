@@ -64,7 +64,7 @@ jobs:
             | tail -n 40 || true
           echo
           echo "=== probe inside monitor container ==="
-          docker exec binance-pump-monitor python - <<'PY'
+          docker exec -i binance-pump-monitor python - <<'PY'
           import os, traceback
           from core.config import load_config
           from exchanges import ExchangeId, MarketKind, build_market_clients, build_trading_clients
