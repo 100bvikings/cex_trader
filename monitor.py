@@ -479,7 +479,9 @@ class LiveMonitor:
         """Upbit 上币公告 → 必推一次 TG；币安有对则强制开现货+合约。
 
         notice id 写入 seen 后后续轮询静默，不会因反复拉到同一公告重复推送。
+        VPS 机房 IP 被 Cloudflare 硬拦时指数退避，避免 5s 连打刷屏。
         """
+        fail_streak = 0
         while True:
             cfg = self.config.get("upbit") or {}
             interval = float(cfg.get("poll_interval_seconds", 5))
@@ -488,6 +490,7 @@ class LiveMonitor:
                 continue
             try:
                 events = self.upbit.poll()
+                fail_streak = 0
                 if events:
                     by_notice: dict[str, list[UpbitListingEvent]] = {}
                     for ev in events:
@@ -495,7 +498,23 @@ class LiveMonitor:
                     for notice_events in by_notice.values():
                         await self._emit_upbit_notice(notice_events)
             except Exception as exc:
-                logger.warning("Upbit listing poll error: %s", exc)
+                fail_streak += 1
+                backoff = min(
+                    float(cfg.get("error_backoff_max_seconds", 300)),
+                    interval * (2 ** min(fail_streak, 6)),
+                )
+                if fail_streak == 1 or fail_streak % 5 == 0:
+                    logger.warning(
+                        "Upbit listing poll error (streak=%s), backoff %.0fs: %s%s",
+                        fail_streak,
+                        backoff,
+                        exc,
+                        " — set upbit.proxy / UPBIT_HTTPS_PROXY if CF blocks this IP"
+                        if "403" in str(exc) or "429" in str(exc)
+                        else "",
+                    )
+                await asyncio.sleep(max(backoff, interval))
+                continue
             await asyncio.sleep(max(interval, 1.0))
 
     def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
