@@ -6,11 +6,25 @@ import { ScoreHoverTrigger } from "@/components/AlertScoreBreakdown";
 import { alertAnchor, displaySymbol, fmtTime, levelClass, orderAnchor } from "@/lib/format";
 
 function alertRowClass(alert: AlertItem) {
+  if (alert.alert_type === "UPBIT_LISTING") {
+    return "bg-sky-500/10 hover:bg-sky-500/15";
+  }
   const orderNo = alert.trade_order_no;
   if (!orderNo) return "hover:bg-bn-bg/50";
   if (orderNo.startsWith("BUY")) return "bg-bn-green/10 hover:bg-bn-green/15";
   if (orderNo.startsWith("SELL")) return "bg-bn-red/10 hover:bg-bn-red/15";
   return "hover:bg-bn-bg/50";
+}
+
+function alertTypeLabel(alertType: string) {
+  if (alertType === "UPBIT_LISTING") {
+    return (
+      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
+        🇰🇷 UPBIT
+      </span>
+    );
+  }
+  return <span className="font-mono text-xs">{alertType}</span>;
 }
 
 function AlertMobileCard({ a }: { a: AlertItem }) {
@@ -30,7 +44,7 @@ function AlertMobileCard({ a }: { a: AlertItem }) {
             </Link>
             <span className="rounded bg-bn-bg px-1.5 py-0.5 text-[10px] text-bn-muted">{a.market}</span>
           </div>
-          <div className="mt-1 font-mono text-xs text-bn-muted">{a.alert_type}</div>
+          <div className="mt-1">{alertTypeLabel(a.alert_type)}</div>
           {a.alert_no && <div className="mt-1 truncate font-mono text-[11px] text-bn-yellow">{a.alert_no}</div>}
         </div>
         <div className="shrink-0 text-right">
@@ -107,7 +121,7 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
                   </Link>
                 </td>
                 <td className="px-4 py-2.5 text-xs text-bn-muted">{a.market}</td>
-                <td className="px-4 py-2.5 font-mono text-xs">{a.alert_type}</td>
+                <td className="px-4 py-2.5">{alertTypeLabel(a.alert_type)}</td>
                 <td className="px-4 py-2.5 font-mono text-bn-yellow">
                   <ScoreHoverTrigger alert={a}>{a.score?.toFixed(0) ?? "—"}</ScoreHoverTrigger>
                 </td>

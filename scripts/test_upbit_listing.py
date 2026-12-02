@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from core.models import AlertLevel, PumpMetrics, ScoreBreakdown
-from core.upbit_listing import UpbitListingDetector
+from core.upbit_listing import UpbitListingDetector, format_upbit_telegram
 from trading.models import TradeSignal
 from trading.paper import PaperTradingExecutor
 
@@ -136,10 +136,23 @@ def test_force_open_skips_score_gates() -> None:
     assert reason is not None
 
 
+def test_telegram_format_marks_upbit_and_no_pair() -> None:
+    text = format_upbit_telegram(
+        title="Market Support for Foo(FOO) (KRW Market)",
+        url="https://upbit.com/x",
+        rows=[("FOOUSDT", False, False), ("BARUSDT", True, True)],
+    )
+    assert "🇰🇷 [UPBIT]" in text
+    assert "仅告警" in text
+    assert "将尝试开仓" in text
+    assert "FOOUSDT" in text
+
+
 if __name__ == "__main__":
     test_extract_bases_en_and_ko()
     test_listing_title_filter()
     test_bootstrap_marks_seen_without_events()
     test_poll_emits_new_listing()
     test_force_open_skips_score_gates()
+    test_telegram_format_marks_upbit_and_no_pair()
     print("ok")
