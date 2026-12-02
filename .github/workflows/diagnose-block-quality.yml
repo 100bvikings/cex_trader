@@ -7,7 +7,7 @@ on:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Analyze blocked symbols post-price on VPS
         env:
@@ -18,9 +18,7 @@ jobs:
           DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
         run: |
           set -euo pipefail
-          : "${HOST:?}"
-          : "${SSH_USER:?}"
-          : "${SSH_KEY:?}"
+          : "${HOST:?}"; : "${SSH_USER:?}"; : "${SSH_KEY:?}"
           PORT="${PORT:-22}"
           DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
           mkdir -p ~/.ssh
@@ -28,77 +26,71 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-          # Extract exact Skip lines from today, then analyze price action via Binance from VPS
-          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" bash -s <<EOF
-          set -euo pipefail
-          cd $DEPLOY_DIR
-          echo '=== raw skip lines today ==='
-          docker logs binance-pump-monitor --since 2026-12-01T16:00:00 2>&1 \
-            | grep -E 'Skip (live spot buy|spot BUY)' || true
-          echo
-          # write skips to file then analyze
-          docker logs binance-pump-monitor --since 2026-12-01T16:00:00 2>&1 \
-            | grep -E 'Skip (live spot buy|spot BUY)' > /tmp/skips.txt || true
-          wc -l /tmp/skips.txt
-          docker cp /tmp/skips.txt binance-pump-monitor:/tmp/skips.txt
-          docker exec binance-pump-monitor python - <<'PY'
+          # Upload analyzer script via base64 to avoid nested-heredoc issues
+          B64=$(base64 -w0 <<'PY'
           import json, re, urllib.parse, urllib.request
           from datetime import datetime, timezone, timedelta
           from pathlib import Path
 
           SH = timezone(timedelta(hours=8))
-          text = Path('/tmp/skips.txt').read_text(errors='ignore')
-          # 2026-12-02 00:33:59,981 [INFO] Skip spot BUY GNSUSDT: 顶部拒收禁多(hanging_man)
+          text = Path("/tmp/skips.txt").read_text(errors="ignore")
           pat = re.compile(
-              r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*Skip (?:live spot buy|spot BUY) ([A-Z0-9]+):\s*(.*)$',
+              r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*Skip (?:live spot buy|spot BUY) ([A-Z0-9]+):\s*(.*)$",
               re.M,
           )
           events = []
           for m in pat.finditer(text):
-              ts = datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+              ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
               sym, detail = m.group(2), m.group(3).strip()
-              if 'level B' in detail:
-                  reason = 'level_B'
-              elif 'score' in detail and '<' in detail:
-                  reason = 'min_score'
-              elif '1h confirm' in detail:
-                  reason = '1h_confirm'
-              elif 'repeat alert' in detail:
-                  reason = 'repeat_chase'
-              elif '4h' in detail or '下跌' in detail:
-                  reason = 'mtf_downtrend'
-              elif '顶部' in detail or '禁多' in detail:
-                  reason = 'mtf_top'
+              if "level B" in detail:
+                  reason = "level_B"
+              elif "score" in detail and "<" in detail:
+                  reason = "min_score"
+              elif "1h confirm" in detail:
+                  reason = "1h_confirm"
+              elif "repeat alert" in detail:
+                  reason = "repeat_chase"
+              elif "4h" in detail or "下跌" in detail:
+                  reason = "mtf_downtrend"
+              elif "顶部" in detail or "禁多" in detail:
+                  reason = "mtf_top"
               else:
-                  reason = 'other'
+                  reason = "other"
               events.append((sym, ts, reason, detail))
 
+
           def get_klines(symbol, interval, start_ms, limit=500):
-              # try demo then public
+              last = None
               for base in (
-                  'https://demo-api.binance.com',
-                  'https://api.binance.com',
-                  'https://data-api.binance.vision',
+                  "https://data-api.binance.vision",
+                  "https://api.binance.com",
+                  "https://demo-api.binance.com",
               ):
-                  q = urllib.parse.urlencode({
-                      'symbol': symbol, 'interval': interval,
-                      'startTime': start_ms, 'limit': limit,
-                  })
-                  url = f'{base}/api/v3/klines?{q}'
+                  q = urllib.parse.urlencode(
+                      {
+                          "symbol": symbol,
+                          "interval": interval,
+                          "startTime": start_ms,
+                          "limit": limit,
+                      }
+                  )
+                  url = f"{base}/api/v3/klines?{q}"
                   try:
-                      with urllib.request.urlopen(url, timeout=20) as r:
+                      req = urllib.request.Request(url, headers={"User-Agent": "cex-trader-diag/1.0"})
+                      with urllib.request.urlopen(req, timeout=25) as r:
                           return json.loads(r.read().decode()), base
                   except Exception as e:
                       last = e
-              raise last
+              raise RuntimeError(last)
+
 
           def pct(a, b):
               return (b - a) / a * 100 if a else 0.0
 
+
           def analyze(sym, ts, reason, detail):
-              start = int((ts - timedelta(hours=1)).timestamp() * 1000)
-              kl, src = get_klines(sym, '5m', start, 300)
               tms = int(ts.timestamp() * 1000)
+              kl, src = get_klines(sym, "5m", tms - 60 * 60 * 1000, 400)
               entry_px = None
               entry_i = None
               for i, k in enumerate(kl):
@@ -107,90 +99,126 @@ jobs:
                       entry_i = i
                       break
               if entry_px is None:
-                  entry_px = float(kl[-1][4]); entry_i = len(kl)-1
+                  entry_px = float(kl[-1][4])
+                  entry_i = len(kl) - 1
 
-              def fwd(minutes):
+              def window(minutes):
                   end_ms = tms + minutes * 60_000
                   highs, lows, last = [], [], entry_px
                   for k in kl[entry_i:]:
-                      if k[0] > end_ms: break
-                      highs.append(float(k[2])); lows.append(float(k[3])); last = float(k[4])
-                  if not highs: return 0.0,0.0,0.0
+                      if k[0] > end_ms:
+                          break
+                      highs.append(float(k[2]))
+                      lows.append(float(k[3]))
+                      last = float(k[4])
+                  if not highs:
+                      return 0.0, 0.0, 0.0
                   return pct(entry_px, max(highs)), pct(entry_px, min(lows)), pct(entry_px, last)
 
-              now = fwd(24*60)  # rest of available bars ~ until now in fetched window
-              # refetch with more bars from block time for "now"
-              kl2, _ = get_klines(sym, '15m', tms - 5*60_000, 96)
+              # also load longer horizon 15m from block
+              kl2, _ = get_klines(sym, "15m", tms - 5 * 60 * 1000, 120)
               highs, lows, last = [], [], entry_px
               for k in kl2:
-                  if k[0] < tms: continue
-                  highs.append(float(k[2])); lows.append(float(k[3])); last = float(k[4])
-              nowp = (
+                  if k[0] < tms:
+                      continue
+                  highs.append(float(k[2]))
+                  lows.append(float(k[3]))
+                  last = float(k[4])
+              since = (
                   pct(entry_px, max(highs)) if highs else 0.0,
                   pct(entry_px, min(lows)) if lows else 0.0,
                   pct(entry_px, last),
               )
-              h1 = fwd(60)
-              max_up, max_dn, last_p = nowp
-              # wrong block: missed upside
+              h1 = window(60)
+              h4 = window(240)
+              max_up, max_dn, last_p = since
               if max_up >= 10 and last_p >= 3 and max_dn > -8:
-                  verdict = 'LIKELY_WRONG'
+                  verdict = "LIKELY_WRONG"
               elif max_up >= 15 and last_p >= 0:
-                  verdict = 'LIKELY_WRONG'
+                  verdict = "LIKELY_WRONG"
               elif max_dn <= -8 and last_p <= 0:
-                  verdict = 'CORRECT'
+                  verdict = "CORRECT"
               elif max_up < 5 and abs(last_p) < 4:
-                  verdict = 'NEUTRAL'
+                  verdict = "NEUTRAL"
               else:
-                  verdict = 'AMBIGUOUS'
+                  verdict = "AMBIGUOUS"
               return {
-                  'symbol': sym,
-                  'sh': ts.astimezone(SH).strftime('%m-%d %H:%M'),
-                  'reason': reason,
-                  'detail': detail,
-                  'entry': round(entry_px, 6),
-                  'h1': tuple(round(x,2) for x in h1),
-                  'since': tuple(round(x,2) for x in nowp),
-                  'verdict': verdict,
-                  'src': src,
+                  "symbol": sym,
+                  "sh": ts.astimezone(SH).strftime("%m-%d %H:%M"),
+                  "reason": reason,
+                  "detail": detail,
+                  "entry": round(entry_px, 6),
+                  "h1": tuple(round(x, 2) for x in h1),
+                  "h4": tuple(round(x, 2) for x in h4),
+                  "since": tuple(round(x, 2) for x in since),
+                  "verdict": verdict,
+                  "src": src,
               }
 
-          print(f'parsed events: {len(events)}')
+          print(f"parsed events: {len(events)}")
           rows = []
           for e in events:
               try:
                   rows.append(analyze(*e))
               except Exception as ex:
-                  rows.append({'symbol': e[0], 'sh': str(e[1]), 'reason': e[2], 'detail': e[3], 'error': str(ex)})
+                  rows.append(
+                      {
+                          "symbol": e[0],
+                          "sh": e[1].astimezone(SH).strftime("%m-%d %H:%M"),
+                          "reason": e[2],
+                          "detail": e[3],
+                          "error": repr(ex),
+                      }
+                  )
 
-          print('=== per event (since-block: max_up / max_dd / last) ===')
+          print("=== per event (since=max_up/max_dd/last) ===")
           for r in rows:
-              if 'error' in r:
-                  print('ERR', r); continue
-              print(f"{r['sh']} {r['symbol']:12} {r['reason']:14} since={r['since']} h1={r['h1']} => {r['verdict']}")
+              if "error" in r:
+                  print(f"ERR {r['sh']} {r['symbol']} {r['reason']}: {r['error']}")
+                  continue
+              print(
+                  f"{r['sh']} {r['symbol']:12} {r['reason']:14} since={r['since']} h1={r['h1']} h4={r['h4']} => {r['verdict']}"
+              )
               print(f"           {r['detail']}")
 
-          print('\n=== symbol summary ===')
+          print("\n=== symbol summary ===")
           by = {}
           for r in rows:
-              if 'error' in r: continue
-              by.setdefault(r['symbol'], []).append(r)
+              if "error" in r:
+                  continue
+              by.setdefault(r["symbol"], []).append(r)
           for sym, rs in sorted(by.items()):
-              best_up = max(x['since'][0] for x in rs)
-              worst_dn = min(x['since'][1] for x in rs)
-              best_last = max(x['since'][2] for x in rs)
-              reasons = sorted({x['reason'] for x in rs})
-              wrongs = sum(1 for x in rs if x['verdict']=='LIKELY_WRONG')
-              corrects = sum(1 for x in rs if x['verdict']=='CORRECT')
+              best_up = max(x["since"][0] for x in rs)
+              worst_dn = min(x["since"][1] for x in rs)
+              best_last = max(x["since"][2] for x in rs)
+              reasons = sorted({x["reason"] for x in rs})
+              wrongs = sum(1 for x in rs if x["verdict"] == "LIKELY_WRONG")
+              corrects = sum(1 for x in rs if x["verdict"] == "CORRECT")
               if wrongs and best_last >= 3:
-                  label = '可能误拦'
+                  label = "可能误拦"
               elif corrects and best_up < 8:
-                  label = '拦得合理'
+                  label = "拦得合理"
               elif best_up < 5 and abs(best_last) < 4:
-                  label = '中性震荡'
+                  label = "中性震荡"
               else:
-                  label = '难一刀切'
-              print(f"{sym:12} {label:8} reasons={reasons} max_up={best_up:.1f}% max_dd={worst_dn:.1f}% best_last={best_last:.1f}% wrong_events={wrongs}/{len(rs)}")
+                  label = "难一刀切"
+              print(
+                  f"{sym:12} {label:8} reasons={reasons} max_up={best_up:.1f}% max_dd={worst_dn:.1f}% best_last={best_last:.1f}% wrong_events={wrongs}/{len(rs)}"
+              )
           PY
-          echo '=== done ==='
-          EOF
+          )
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== raw skips ==='
+             docker logs binance-pump-monitor --since 2026-12-01T16:00:00 2>&1 | grep -E 'Skip (live spot buy|spot BUY)' || true
+             docker logs binance-pump-monitor --since 2026-12-01T16:00:00 2>&1 | grep -E 'Skip (live spot buy|spot BUY)' > /tmp/skips.txt || true
+             wc -l /tmp/skips.txt
+             echo '$B64' | base64 -d > /tmp/analyze_blocks.py
+             docker cp /tmp/skips.txt binance-pump-monitor:/tmp/skips.txt
+             docker cp /tmp/analyze_blocks.py binance-pump-monitor:/tmp/analyze_blocks.py
+             echo '=== analysis ==='
+             docker exec binance-pump-monitor python /tmp/analyze_blocks.py
+             echo '=== done ==='
+            "
