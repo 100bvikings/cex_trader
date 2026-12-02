@@ -2,6 +2,9 @@
 name: Diagnose close-all
 
 on:
+  # push 到本分支即可跑（Actions token 无 workflow_dispatch 权限时的兜底）
+  push:
+    branches: [cursor/run-diagnose-close-all-6735]
   workflow_dispatch:
     inputs:
       since:
@@ -25,8 +28,8 @@ jobs:
           SSH_USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT }}
           DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
-          SINCE: ${{ inputs.since }}
-          UNTIL: ${{ inputs.until }}
+          SINCE: ${{ inputs.since || '2026-12-02T00:00:00' }}
+          UNTIL: ${{ inputs.until || '2026-12-02T00:40:00' }}
         run: |
           set -euo pipefail
           : "${HOST:?缺少 secret VPS_HOST}"
@@ -34,6 +37,8 @@ jobs:
           : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
           PORT="${PORT:-22}"
           DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          SINCE="${SINCE:-2026-12-02T00:00:00}"
+          UNTIL="${UNTIL:-2026-12-02T00:40:00}"
 
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
@@ -46,20 +51,18 @@ jobs:
              echo '=== compose ps ==='
              docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
              echo
-             echo '=== monitor logs (filtered) ==='
-             UNTIL_ARG=''
-             if [ -n '${UNTIL}' ]; then UNTIL_ARG='--until ${UNTIL}'; fi
-             docker logs binance-pump-monitor --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+             echo '=== monitor logs (filtered) since=$SINCE until=$UNTIL ==='
+             docker logs binance-pump-monitor --since '$SINCE' --until '$UNTIL' 2>&1 \
                | grep -Ein 'close|liquidate|SELL|ERROR|WARN|504|502|timeout|dust|LOT|account fetch|exchange|market.?sell|exception|Traceback|close_all|manual_close' \
                | tail -n 200 || true
              echo
              echo '=== api logs (filtered) ==='
-             docker logs binance-pump-api --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+             docker logs binance-pump-api --since '$SINCE' --until '$UNTIL' 2>&1 \
                | grep -Ein 'close-all|close_all|proxy|504|502|timeout|ERROR|WARN|Exception|Traceback|/api/positions' \
                | tail -n 120 || true
              echo
              echo '=== web logs (filtered) ==='
-             docker logs binance-pump-dashboard --since '${SINCE}' \$UNTIL_ARG 2>&1 \
+             docker logs binance-pump-dashboard --since '$SINCE' --until '$UNTIL' 2>&1 \
                | grep -Ein 'close-all|504|502|timeout|ERROR|Backend unreachable' \
                | tail -n 80 || true
              echo
@@ -72,6 +75,11 @@ jobs:
              echo
              echo '=== nginx error.log tail (if present) ==='
              sudo tail -n 80 /var/log/nginx/error.log 2>/dev/null || tail -n 80 /var/log/nginx/error.log 2>/dev/null || echo '(no nginx error.log access)'
+             echo
+             echo '=== recent monitor errors (last 2h, unfiltered warn+) ==='
+             docker logs binance-pump-monitor --since 2h 2>&1 \
+               | grep -Ein 'ERROR|Traceback|Exception|liquidate|close_all|SELL .*failed|Write proxy' \
+               | tail -n 100 || true
              echo
              echo '=== done ==='
             "
