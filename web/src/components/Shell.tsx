@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { apiFetchSafe, clearAuth, isAuthed } from "@/lib/api";
 import { useEffect, useState } from "react";
+import { VenueProvider } from "@/context/VenueContext";
+import VenueSelector from "@/components/VenueSelector";
 
 const nav = [
   { href: "/", label: "总览" },
@@ -142,13 +144,16 @@ function AppHeader({
             ))}
           </nav>
         </div>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="shrink-0 px-2 py-2 text-sm text-bn-muted hover:text-bn-red"
-        >
-          退出
-        </button>
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <VenueSelector />
+          <button
+            type="button"
+            onClick={onLogout}
+            className="px-2 py-2 text-sm text-bn-muted hover:text-bn-red"
+          >
+            退出
+          </button>
+        </div>
       </div>
 
       {/* iPhone / 窄屏：横向可滑导航 */}
@@ -263,11 +268,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   if (isLogin) return <>{children}</>;
 
   return (
-    <div className="min-h-screen min-h-[100dvh]">
-      <AppHeader pathname={pathname} onLogout={logout} />
-      <main className="mx-auto max-w-7xl px-3 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-6">
-        {authReady ? children : <MainSkeleton />}
-      </main>
-    </div>
+    <VenueProvider>
+      <div className="min-h-screen min-h-[100dvh]">
+        <AppHeader pathname={pathname} onLogout={logout} />
+        <main className="mx-auto max-w-7xl px-3 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-6">
+          {authReady ? children : <MainSkeleton />}
+        </main>
+      </div>
+    </VenueProvider>
   );
 }

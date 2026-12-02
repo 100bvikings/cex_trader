@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import Link from "next/link";
 import { StrategyConfigEditor } from "@/components/StrategyConfigEditor";
+import { useVenueTitle } from "@/context/VenueContext";
 
 type DocItem = { label: string; value: string };
 type DocSection = {
@@ -22,6 +23,7 @@ type StrategyDocs = {
 const STATIC_TABS = [{ id: "config", title: "策略配置" }];
 
 export default function StrategyPage() {
+  const venueTitle = useVenueTitle();
   const [docs, setDocs] = useState<StrategyDocs | null>(null);
   const [tab, setTab] = useState("config");
 
@@ -38,7 +40,7 @@ export default function StrategyPage() {
       <div>
         <h1 className="text-xl font-semibold sm:text-2xl">策略说明</h1>
         <p className="mt-1 text-sm text-bn-muted">
-          查看策略逻辑，或在「策略配置」中改参数并热加载。
+          {venueTitle} · 查看策略逻辑，或在「策略配置」中改参数并热加载。
           {docs?.aggressive_mode && (
             <span className="ml-2 text-bn-yellow">· 妖币激进模式已生效</span>
           )}

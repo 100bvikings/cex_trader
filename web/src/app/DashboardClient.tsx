@@ -11,6 +11,8 @@ import {
   TradePreview,
   TradePreviewCard,
 } from "@/components/DashboardPreviewCards";
+import VenuesOverview from "@/components/VenuesOverview";
+import { useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 
 export type DashboardSummary = {
@@ -55,6 +57,7 @@ export default function DashboardClient({
   initialBootstrap: DashboardBootstrap | null;
 }) {
   const { connected } = useAlertWs();
+  const venueTitle = useVenueTitle();
   const [summary, setSummary] = useState<DashboardSummary | null>(initialBootstrap?.summary ?? null);
   const [alerts, setAlerts] = useState<AlertItem[]>(initialBootstrap?.alerts.items ?? []);
   const [trades, setTrades] = useState<TradePreview[]>(initialBootstrap?.trades.items ?? []);
@@ -93,10 +96,13 @@ export default function DashboardClient({
           <p className="text-sm text-bn-muted">
             Spot + USDT-M
             {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : loading ? " · 加载中…" : ""}
+            {venueTitle ? ` · ${venueTitle}` : ""}
           </p>
         </div>
         <MonitorRadar connected={connected} />
       </div>
+
+      <VenuesOverview />
 
       <div className="grid auto-rows-fr gap-3 sm:gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-stretch">
         {summary ? (

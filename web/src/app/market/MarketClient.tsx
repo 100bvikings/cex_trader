@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import HotRadarTicker from "@/components/HotRadarTicker";
 import ListPagination, { PageSize } from "@/components/ListPagination";
+import { useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import { prefetchChart } from "@/lib/chartCache";
 import { displaySymbol, fmtCap, fmtPct, fmtPrice, fmtTime } from "@/lib/format";
@@ -97,6 +98,7 @@ export default function MarketClient({
   initialPage?: QuotesPage | null;
 }) {
   const router = useRouter();
+  const venueTitle = useVenueTitle();
   const [tickerQuotes, setTickerQuotes] = useState<MarketQuote[]>(initialHot ?? []);
   const [pageData, setPageData] = useState<QuotesPage | null>(initialPage ?? null);
   const [loading, setLoading] = useState(!initialPage);
@@ -190,7 +192,7 @@ export default function MarketClient({
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">行情</h1>
           <p className="mt-1 text-xs text-bn-muted sm:text-sm">
-            {activeTab.desc} · TRADING 现货按 24h 涨幅
+            {venueTitle} · {activeTab.desc} · 列表主源币安（路由已支持多所）
           </p>
         </div>
         <input

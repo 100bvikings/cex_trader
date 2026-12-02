@@ -94,6 +94,9 @@ def build_dashboard_summary(
     trading_pnl_usdt = total - initial - net_cash_adj
     total_pnl_pct = (trading_pnl_usdt / initial * 100) if initial > 0 else 0.0
     mode = resolve_trading_mode(config)
+    from api.venues import build_venues_list
+
+    venues = build_venues_list(config)
     return {
         "balance": total,
         "cash_usdt": portfolio["cash_usdt"],
@@ -117,6 +120,7 @@ def build_dashboard_summary(
         "month": month,
         "trading_mode": mode,
         "trading_mode_label": trading_mode_label(mode),
+        "venues": venues.get("items") or [],
         "monitor": health,
     }
 
