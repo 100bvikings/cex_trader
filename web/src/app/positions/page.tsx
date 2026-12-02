@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import BalanceChart from "@/components/BalanceChart";
+import VenuesOverview from "@/components/VenuesOverview";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import { fmtPct, fmtTime, fmtUsd, displaySymbol } from "@/lib/format";
 
@@ -10,6 +12,7 @@ type Position = {
   id: number;
   symbol: string;
   market?: string;
+  exchange?: string;
   entry_price: number;
   entry_cost_usdt: number;
   quantity: number;
@@ -445,6 +448,8 @@ function PositionsCarousel({
 }
 
 export default function PositionsPage() {
+  const { venueQuery, isAll } = useVenue();
+  const venueTitle = useVenueTitle();
   const [positions, setPositions] = useState<Position[]>([]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [curve, setCurve] = useState<{ timestamp: string; balance: number; event: string }[]>([]);
@@ -456,12 +461,13 @@ export default function PositionsPage() {
   const [batchError, setBatchError] = useState("");
 
   const refresh = useCallback(() => {
-    apiFetch<Position[]>("/api/positions/open").then(setPositions);
-    apiFetch<Portfolio>("/api/portfolio").then(setPortfolio).catch(() => {});
+    const vq = `venue=${encodeURIComponent(venueQuery)}`;
+    apiFetch<Position[]>(`/api/positions/open?${vq}`).then(setPositions);
+    apiFetch<Portfolio>(`/api/portfolio?${vq}`).then(setPortfolio).catch(() => {});
     apiFetch<{ timestamp: string; balance: number; event: string }[]>("/api/balance-curve")
       .then(setCurve)
       .catch(() => {});
-  }, []);
+  }, [venueQuery]);
 
   useEffect(() => {
     refresh();
@@ -508,7 +514,14 @@ export default function PositionsPage() {
   return (
     <div className="space-y-4 sm:space-y-6">
       <div className="space-y-3">
-        <h1 className="text-xl font-semibold sm:text-2xl">持仓</h1>
+        <div>
+          <h1 className="text-xl font-semibold sm:text-2xl">持仓</h1>
+          <p className="mt-1 text-sm text-bn-muted">
+            {venueTitle}
+            {!isAll ? " · 非币安所持仓同步后续接入，账户见下方" : ""}
+          </p>
+        </div>
+        <VenuesOverview />
         {portfolio && (
           <div className="grid grid-cols-3 gap-2 rounded border border-bn-border bg-bn-bg/50 p-3 text-center text-xs sm:flex sm:flex-wrap sm:items-center sm:gap-0 sm:px-3 sm:py-1.5 sm:text-left sm:text-sm">
             <div className="sm:inline">

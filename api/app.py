@@ -39,6 +39,7 @@ from trading.mode_util import is_exchange_execution
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
+from api.venues import build_venues_balances, build_venues_list
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
 from core.config_manager import ConfigManager
@@ -158,10 +159,12 @@ def create_app(
 
         tmode = resolve_trading_mode(_config)
         label = trading_mode_label(tmode)
+        venues = build_venues_list(_config)
         if _monitor_ref:
             payload = dict(_monitor_ref.health())
             payload.setdefault("trading_mode", tmode)
             payload["trading_mode_label"] = label
+            payload["venues"] = venues["items"]
             return payload
         mode = "api-readonly" if _read_only else "api-only"
         return {
@@ -169,7 +172,20 @@ def create_app(
             "mode": mode,
             "trading_mode": tmode,
             "trading_mode_label": label,
+            "venues": venues["items"],
         }
+
+    @app.get("/api/venues")
+    async def api_venues():
+        """启用中的交易所列表（不含余额，轻量）。新增交易所只需后端 registry。"""
+        return build_venues_list(_config)
+
+    @app.get("/api/venues/balances")
+    async def api_venues_balances(venue: str | None = Query(None)):
+        """各所账户摘要；venue=binance|okx|bitget|all。"""
+        return await asyncio.to_thread(
+            build_venues_balances, _config, venue=venue
+        )
 
     @app.post("/api/auth/verify")
     async def verify_login(request: Request):
@@ -208,16 +224,53 @@ def create_app(
         )
 
     @app.get("/api/portfolio")
-    async def portfolio():
+    async def portfolio(venue: str | None = Query(None)):
+        """venue=all|binance|okx|…；非币安所返回该所账户摘要，币安/默认走原 portfolio。"""
         assert _db
-        initial = float(
-            _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-        )
+        venue_id = (venue or "binance").strip().lower()
 
         def _load() -> dict[str, Any]:
+            if venue_id and venue_id not in ("binance", "all", ""):
+                bal = build_venues_balances(_config, venue=venue_id)
+                items = bal.get("items") or []
+                row = items[0] if items else {}
+                equity = float(row.get("equity_usdt") or 0)
+                spot = float(row.get("spot_usdt") or 0)
+                fut = float(row.get("futures_usdt") or 0)
+                holdings = [
+                    {
+                        "symbol": f"{b['asset']}USDT" if b["asset"] not in ("USDT", "USDT-M") else b["asset"],
+                        "quantity": float(b.get("total") or 0),
+                        "price": 1.0 if b["asset"] in ("USDT", "USDC", "USDT-M") else 0.0,
+                        "value_usdt": float(b.get("total") or 0)
+                        if b["asset"] in ("USDT", "USDC", "FDUSD", "USDT-M")
+                        else 0.0,
+                        "weight_pct": 0.0,
+                        "exchange": venue_id,
+                    }
+                    for b in (row.get("balances") or [])
+                    if float(b.get("total") or 0) > 0
+                ]
+                return {
+                    "venue": venue_id,
+                    "cash_usdt": spot,
+                    "total_usdt": equity,
+                    "positions_value_usdt": max(0.0, equity - spot),
+                    "wallets": {"spot": spot, "usdt_m": fut},
+                    "spot_equity_usdt": spot,
+                    "futures_equity_usdt": fut,
+                    "holdings": holdings,
+                    "connected": bool(row.get("connected")),
+                    "demo": bool(row.get("demo")),
+                    "error": row.get("error"),
+                }
+
+            initial = float(
+                _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
+            )
             spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref, _config)
             with _db.session() as conn:
-                return build_portfolio(
+                data = build_portfolio(
                     conn,
                     rest=_rest,
                     run_id="live",
@@ -226,6 +279,12 @@ def create_app(
                     spot_cash_override=spot_ov,
                     futures_cash_override=fut_ov,
                 )
+            data["venue"] = "binance" if venue_id != "all" else "all"
+            if venue_id == "all":
+                multi = build_venues_balances(_config, venue=None)
+                data["venues"] = multi.get("items") or []
+                data["venues_aggregate"] = multi.get("aggregate") or {}
+            return data
 
         return await asyncio.to_thread(_load)
 
@@ -245,22 +304,34 @@ def create_app(
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 
     @app.get("/api/positions/open")
-    async def open_positions(market: str | None = Query(None)):
+    async def open_positions(
+        market: str | None = Query(None),
+        venue: str | None = Query(None),
+    ):
         assert _db
         market_filter = market if market in ("spot", "usdt_m") else None
+        venue_id = (venue or "all").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
+            # 非币安：当前阶段尚无统一持仓同步，返回空列表（账户资产见 /api/venues/balances）
+            if venue_id and venue_id not in ("all", "binance", ""):
+                return []
             with _db.session() as conn:
                 if is_exchange_execution(_config):
-                    return list_exchange_open_positions(
+                    positions = list_exchange_open_positions(
                         conn,
                         rest=_rest,
                         config=_config,
                         market=market_filter,
                         run_id="live",
                     )
+                    for p in positions:
+                        p.setdefault("exchange", "binance")
+                    return positions
                 rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
                 positions = [dict(r) for r in rows]
+                for p in positions:
+                    p.setdefault("exchange", p.get("exchange") or "binance")
                 fee_rate = spot_fee_rate(_config)
                 by_market: dict[str, list[dict[str, Any]]] = {"spot": [], "usdt_m": []}
                 for p in positions:
@@ -514,17 +585,34 @@ def create_app(
     async def list_trades(
         symbol: str | None = None,
         market: str | None = Query(None),
+        venue: str | None = Query(None),
         limit: int = Query(10, le=100),
         offset: int = Query(0, ge=0),
     ):
         assert _db
         market_filter = market if market in ("spot", "usdt_m") else None
+        exchange_filter = (venue or "").strip().lower() or None
+        if exchange_filter in ("all", ""):
+            exchange_filter = None
         with _db.session() as conn:
-            total = _db.count_trades(conn, symbol=symbol, market=market_filter)
-            rows = _db.get_trades(
-                conn, symbol=symbol, market=market_filter, limit=limit, offset=offset
+            total = _db.count_trades(
+                conn, symbol=symbol, market=market_filter, exchange=exchange_filter
             )
-        return {"items": [row_to_trade(r) for r in rows], "total": total}
+            rows = _db.get_trades(
+                conn,
+                symbol=symbol,
+                market=market_filter,
+                exchange=exchange_filter,
+                limit=limit,
+                offset=offset,
+            )
+        items = []
+        for r in rows:
+            d = row_to_trade(r)
+            if "exchange" not in d or not d.get("exchange"):
+                d["exchange"] = "binance"
+            items.append(d)
+        return {"items": items, "total": total}
 
     @app.get("/api/reports/dates")
     async def report_dates(

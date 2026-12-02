@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import ListPagination, { PageSize } from "@/components/ListPagination";
 import PnlPieChart from "@/components/PnlPieChart";
+import { useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import {
   alertAnchor,
@@ -135,6 +136,7 @@ function ReportMobileCard({ row }: { row: ReportItem }) {
 }
 
 export default function ReportsPage() {
+  const venueTitle = useVenueTitle();
   const [dates, setDates] = useState<DateOption[]>([]);
   const [selectedDate, setSelectedDate] = useState(todayKey());
   const [report, setReport] = useState<DailyReport | null>(null);
@@ -176,7 +178,7 @@ export default function ReportsPage() {
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">盈亏报表</h1>
           <p className="mt-1 text-sm text-bn-muted">
-            按北京时间自然日汇总已平仓 round-trip
+            {venueTitle} · 按北京时间自然日汇总已平仓 round-trip
             {summary?.live
               ? " · 当日实时计算"
               : summary?.generated_at

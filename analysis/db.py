@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS trade_records (
     order_no TEXT,
     fee_usdt REAL DEFAULT 0,
     exchange_order_id TEXT,
-    client_order_id TEXT
+    client_order_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'binance'
 );
 
 CREATE TABLE IF NOT EXISTS alert_log (
@@ -219,6 +220,14 @@ class Database:
             )
         if "client_order_id" not in trade_cols:
             conn.execute("ALTER TABLE trade_records ADD COLUMN client_order_id TEXT")
+        if "exchange" not in trade_cols:
+            conn.execute(
+                "ALTER TABLE trade_records ADD COLUMN exchange TEXT NOT NULL DEFAULT 'binance'"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trade_records_exchange "
+                "ON trade_records(exchange)"
+            )
         alert_cols = {row[1] for row in conn.execute("PRAGMA table_info(alert_log)")}
         if "trade_order_no" not in alert_cols:
             conn.execute("ALTER TABLE alert_log ADD COLUMN trade_order_no TEXT")
@@ -274,12 +283,17 @@ class Database:
             ("trough_price", "REAL"),
             ("open_fee_usdt", "REAL DEFAULT 0"),
             ("exchange_order_id", "TEXT"),
+            ("exchange", "TEXT NOT NULL DEFAULT 'binance'"),
         ):
             if col not in pos_cols:
                 conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {decl}")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_positions_open_market "
             "ON positions(status, market, run_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_positions_exchange "
+            "ON positions(exchange)"
         )
 
         conn.execute(
@@ -432,8 +446,8 @@ class Database:
                (mode, symbol, market, side, price, quantity, cost_usdt,
                 alert_type, alert_level, score, score_breakdown, signal_time,
                 position_id, pnl_usdt, pnl_pct, run_id, created_at, order_no, fee_usdt,
-                exchange_order_id, client_order_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                exchange_order_id, client_order_id, exchange)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record["mode"],
                 record["symbol"],
@@ -458,6 +472,7 @@ class Database:
                 if record.get("exchange_order_id") is not None
                 else None,
                 record.get("client_order_id"),
+                str(record.get("exchange") or "binance").lower(),
             ),
         )
         return int(cur.lastrowid)
@@ -468,8 +483,8 @@ class Database:
                (symbol, market, entry_price, entry_cost_usdt, quantity, peak_price,
                 status, entry_time, run_id, position_side, leverage, margin_type,
                 margin_usdt, liquidation_price, funding_paid_usdt, trough_price,
-                open_fee_usdt, exchange_order_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                open_fee_usdt, exchange_order_id, exchange)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 pos["symbol"],
                 pos.get("market", "spot"),
@@ -491,6 +506,7 @@ class Database:
                 str(pos["exchange_order_id"])
                 if pos.get("exchange_order_id") is not None
                 else None,
+                str(pos.get("exchange") or "binance").lower(),
             ),
         )
         return int(cur.lastrowid)
@@ -1106,6 +1122,7 @@ class Database:
         mode: str | None = None,
         modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
+        exchange: str | None = None,
     ) -> int:
         mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
         q = f"SELECT COUNT(*) AS n FROM trade_records WHERE {mode_sql}"
@@ -1116,6 +1133,9 @@ class Database:
         if market:
             q += " AND market=?"
             params.append(market)
+        if exchange and exchange not in ("all", ""):
+            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1127,6 +1147,7 @@ class Database:
         mode: str | None = None,
         modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
+        exchange: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
@@ -1139,6 +1160,9 @@ class Database:
         if market:
             q += " AND market=?"
             params.append(market)
+        if exchange and exchange not in ("all", ""):
+            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
         q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()

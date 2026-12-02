@@ -4,7 +4,7 @@ import Shell from "@/components/Shell";
 
 export const metadata: Metadata = {
   title: "妖币监控 Dashboard",
-  description: "Binance pump monitor dashboard",
+  description: "Multi-exchange pump monitor dashboard",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

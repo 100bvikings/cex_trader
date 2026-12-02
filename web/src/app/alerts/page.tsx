@@ -5,6 +5,7 @@ import AlertList from "@/components/AlertList";
 import { AlertItem } from "@/components/AlertCard";
 import ListPagination, { Paginated, PageSize } from "@/components/ListPagination";
 import { useAlertWs } from "@/hooks/useAlertWs";
+import { useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 
 function mergeAlerts(api: AlertItem[], live: AlertItem[]): AlertItem[] {
@@ -20,6 +21,7 @@ function mergeAlerts(api: AlertItem[], live: AlertItem[]): AlertItem[] {
 
 export default function AlertsPage() {
   const { alerts: liveAlerts } = useAlertWs();
+  const venueTitle = useVenueTitle();
   const [history, setHistory] = useState<AlertItem[]>([]);
   const [total, setTotal] = useState(0);
   const [level, setLevel] = useState("");
@@ -64,7 +66,9 @@ export default function AlertsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
         <div>
           <h1 className="text-xl font-semibold sm:text-2xl">告警</h1>
-          <p className="mt-1 text-sm text-bn-muted">共 {total} 条 · 实时推送</p>
+          <p className="mt-1 text-sm text-bn-muted">
+            {venueTitle} · 共 {total} 条 · 实时推送（开仓路由多所）
+          </p>
         </div>
         <div className="flex gap-2">
           {["", "S", "A", "B"].map((l) => (

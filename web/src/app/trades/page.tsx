@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import ListPagination, { Paginated, PageSize } from "@/components/ListPagination";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import { alertAnchor, fmtPct, fmtUsd, fmtTime, levelClass, displaySymbol, orderAnchor } from "@/lib/format";
 
@@ -12,6 +13,7 @@ type Trade = {
   alert_no?: string | null;
   symbol: string;
   market?: string;
+  exchange?: string;
   side: string;
   price: number;
   cost_usdt: number;
@@ -49,6 +51,11 @@ function TradeMobileCard({ t }: { t: Trade }) {
             <Link href={`/symbol/${t.symbol}`} className="font-mono font-semibold hover:text-bn-yellow">
               {displaySymbol(t.symbol)}
             </Link>
+            {t.exchange && (
+              <span className="rounded bg-bn-yellow/10 px-1.5 py-0.5 text-[10px] text-bn-yellow">
+                {t.exchange}
+              </span>
+            )}
             <span className="rounded bg-bn-bg px-1.5 py-0.5 text-[10px] text-bn-muted">
               {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
             </span>
@@ -97,6 +104,8 @@ function TradeMobileCard({ t }: { t: Trade }) {
 }
 
 export default function TradesPage() {
+  const { venueQuery } = useVenue();
+  const venueTitle = useVenueTitle();
   const [trades, setTrades] = useState<Trade[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -105,19 +114,21 @@ export default function TradesPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [pageSize, market]);
+  }, [pageSize, market, venueQuery]);
 
   useEffect(() => {
     const offset = (page - 1) * pageSize;
-    const q =
-      market === "all"
-        ? `/api/trades?limit=${pageSize}&offset=${offset}`
-        : `/api/trades?limit=${pageSize}&offset=${offset}&market=${market}`;
-    apiFetch<Paginated<Trade>>(q).then((res) => {
+    const params = new URLSearchParams({
+      limit: String(pageSize),
+      offset: String(offset),
+      venue: venueQuery,
+    });
+    if (market !== "all") params.set("market", market);
+    apiFetch<Paginated<Trade>>(`/api/trades?${params}`).then((res) => {
       setTrades(res.items);
       setTotal(res.total);
     });
-  }, [page, pageSize, market]);
+  }, [page, pageSize, market, venueQuery]);
 
   useEffect(() => {
     if (!trades.length || typeof window === "undefined") return;
@@ -133,7 +144,9 @@ export default function TradesPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold sm:text-2xl">交易记录</h1>
-          <p className="mt-1 text-sm text-bn-muted">共 {total} 条</p>
+          <p className="mt-1 text-sm text-bn-muted">
+            {venueTitle} · 共 {total} 条
+          </p>
         </div>
         <div className="flex gap-2">
           {(
@@ -174,6 +187,7 @@ export default function TradesPage() {
                 <th className="px-4 py-3 font-medium">告警单号</th>
                 <th className="px-4 py-3 font-medium">流水单号</th>
                 <th className="px-4 py-3 font-medium">币种</th>
+                <th className="px-4 py-3 font-medium">交易所</th>
                 <th className="px-4 py-3 font-medium">市场</th>
                 <th className="px-4 py-3 font-medium">方向</th>
                 <th className="px-4 py-3 font-medium">等级</th>
@@ -211,6 +225,9 @@ export default function TradesPage() {
                     <Link href={`/symbol/${t.symbol}`} className="font-mono hover:text-bn-yellow">
                       {displaySymbol(t.symbol)}
                     </Link>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-bn-yellow">
+                    {t.exchange || "binance"}
                   </td>
                   <td className="px-4 py-3 text-xs text-bn-muted">
                     {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
