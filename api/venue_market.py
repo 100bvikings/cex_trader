@@ -1,7 +1,7 @@
 """按交易所隔离的行情：tickers / klines。
 
-币安：优先用本地 market_snapshots（含滚动涨幅）；其它所用各所公开 REST。
-统一输出 dashboard 行情行字段，symbol 仍用 BASEUSDT 形便于前端路由。
+各所行情优先读本地 market_snapshots（按 exchange 隔离落库）；
+落库为空时回退公开 REST。symbol 仍用 BASEUSDT 形便于前端路由。
 """
 
 from __future__ import annotations

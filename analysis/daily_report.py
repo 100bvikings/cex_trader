@@ -187,18 +187,47 @@ def item_to_api(row: dict[str, Any] | sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+REPORT_EXCHANGES = ("binance", "okx", "bitget")
+
+
 def generate_and_save_daily_report(
     db: Any,
     report_date: str,
     *,
     run_id: str = "live",
+    exchange: str = "binance",
 ) -> dict[str, Any]:
-    """构建并持久化指定日期的报表（幂等：先删后写）。"""
+    """构建并持久化指定日期、指定交易所的报表（幂等：先删后写）。"""
     with db.session() as conn:
-        items = build_items_for_day(conn, report_date, run_id=run_id)
+        items = build_items_for_day(
+            conn, report_date, run_id=run_id, exchange=exchange
+        )
         summary = summarize_items(items)
-        db.save_daily_report(conn, report_date, summary, items, run_id=run_id)
+        db.save_daily_report(
+            conn,
+            report_date,
+            summary,
+            items,
+            run_id=run_id,
+            exchange=exchange,
+        )
     return summary
+
+
+def generate_and_save_daily_reports_all_venues(
+    db: Any,
+    report_date: str,
+    *,
+    run_id: str = "live",
+    exchanges: tuple[str, ...] = REPORT_EXCHANGES,
+) -> dict[str, dict[str, Any]]:
+    """为每个交易所各落一份日报。"""
+    out: dict[str, dict[str, Any]] = {}
+    for ex in exchanges:
+        out[ex] = generate_and_save_daily_report(
+            db, report_date, run_id=run_id, exchange=ex
+        )
+    return out
 
 
 def is_today(report_date: str) -> bool:

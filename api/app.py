@@ -432,7 +432,10 @@ def create_app(
                     pid -= 1
                 return out
             with _db.session() as conn:
-                if is_exchange_execution(_config):
+                exchange_filter = None if venue_id in ("all", "") else venue_id
+                if is_exchange_execution(_config) and (
+                    exchange_filter is None or exchange_filter == "binance"
+                ):
                     positions = list_exchange_open_positions(
                         conn,
                         rest=_rest,
@@ -442,8 +445,19 @@ def create_app(
                     )
                     for p in positions:
                         p.setdefault("exchange", "binance")
+                    if exchange_filter == "binance":
+                        positions = [
+                            p
+                            for p in positions
+                            if str(p.get("exchange") or "binance").lower() == "binance"
+                        ]
                     return positions
-                rows = _db.get_open_positions(conn, run_id="live", market=market_filter)
+                rows = _db.get_open_positions(
+                    conn,
+                    run_id="live",
+                    market=market_filter,
+                    exchange=exchange_filter,
+                )
                 positions = [dict(r) for r in rows]
                 for p in positions:
                     p.setdefault("exchange", p.get("exchange") or "binance")
@@ -840,34 +854,50 @@ def create_app(
         venue_id = (venue or "binance").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
-            if venue_id not in ("binance", "all", ""):
-                # 非币安：尚无本地快照序列，用当前权益打一个点
-                bal = build_venues_balances(_config, venue=venue_id)
-                items = bal.get("items") or []
-                row = items[0] if items else {}
-                eq = float(row.get("equity_usdt") or row.get("spot_usdt") or 0)
-                from datetime import datetime, timezone
-
+            ex = None if venue_id in ("all", "") else venue_id
+            with _db.session() as conn:
+                rows = _db.get_balance_curve(
+                    conn, run_id="live", limit=limit, exchange=ex or "binance"
+                )
+            if rows:
                 return [
                     {
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "balance": round(eq, 2),
-                        "event": "venue_equity",
-                        "exchange": venue_id,
+                        "timestamp": r["timestamp"],
+                        "balance": float(r["balance_usdt"]),
+                        "event": r["event"],
+                        "exchange": (r["exchange"] if "exchange" in r.keys() else ex)
+                        or "binance",
                     }
+                    for r in rows
                 ]
-            with _db.session() as conn:
-                curve = build_balance_curve(
-                    conn,
-                    rest=_rest,
-                    run_id="live",
-                    limit=limit,
-                    initial_balance=initial,
-                    config=_config,
-                )
-            for p in curve:
-                p.setdefault("exchange", "binance")
-            return curve
+            # 无历史点：币安走原曲线构建；其它所用当前权益单点
+            if venue_id in ("binance", "all", ""):
+                with _db.session() as conn:
+                    curve = build_balance_curve(
+                        conn,
+                        rest=_rest,
+                        run_id="live",
+                        limit=limit,
+                        initial_balance=initial,
+                        config=_config,
+                    )
+                for p in curve:
+                    p.setdefault("exchange", "binance")
+                return curve
+            bal = build_venues_balances(_config, venue=venue_id)
+            items = bal.get("items") or []
+            row = items[0] if items else {}
+            eq = float(row.get("equity_usdt") or row.get("spot_usdt") or 0)
+            from datetime import datetime, timezone
+
+            return [
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "balance": round(eq, 2),
+                    "event": "venue_equity",
+                    "exchange": venue_id,
+                }
+            ]
 
         return await asyncio.to_thread(_load)
 
@@ -882,30 +912,35 @@ def create_app(
         min_vol = min_vol if min_vol > 0 else None
 
         def _load() -> list[dict[str, Any]]:
-            if venue_id in ("binance", "all", ""):
-                with _db.session() as conn:
-                    rows = _db.get_market_snapshots(
-                        conn,
-                        limit=limit,
-                        order_by="change_24h_pct",
-                        market="spot",
-                        min_quote_volume_24h=min_vol,
-                    )
+            ex = "binance" if venue_id in ("all", "") else venue_id
+            with _db.session() as conn:
+                rows = _db.get_market_snapshots(
+                    conn,
+                    limit=limit,
+                    order_by="change_24h_pct",
+                    market="spot",
+                    min_quote_volume_24h=min_vol,
+                    exchange=ex,
+                )
+            if rows:
                 out = [dict(r) for r in rows]
                 for r in out:
-                    r["exchange"] = "binance"
+                    r.setdefault("exchange", ex)
                 return out
-            page = list_venue_quotes(
-                _config,
-                venue=venue_id,
-                market="spot",
-                order_by="change_24h_pct",
-                order_dir="desc",
-                limit=limit,
-                offset=0,
-                min_quote_volume_24h=min_vol,
-            )
-            return page["items"]
+            # 落库尚空：非币安回退 live REST
+            if ex != "binance":
+                page = list_venue_quotes(
+                    _config,
+                    venue=ex,
+                    market="spot",
+                    order_by="change_24h_pct",
+                    order_dir="desc",
+                    limit=limit,
+                    offset=0,
+                    min_quote_volume_24h=min_vol,
+                )
+                return page["items"]
+            return []
 
         return await asyncio.to_thread(_load)
 
@@ -927,38 +962,54 @@ def create_app(
             min_vol = None
 
         def _load() -> Any:
-            if venue_id not in ("binance", "all", ""):
-                # 非币安：无本地板块 tab 数据，忽略 tab 过滤，直接所内 tickers
-                page_limit = limit or 100
-                return list_venue_quotes(
-                    _config,
-                    venue=venue_id,
-                    market=market if market in ("spot", "usdt_m") else "spot",
-                    search=q,
-                    order_by=order_by if order_by != "change_5m_pct" else "change_24h_pct",
-                    order_dir=order_dir,
-                    limit=page_limit,
-                    offset=offset,
-                    min_quote_volume_24h=min_vol,
-                )
+            ex = "binance" if venue_id in ("all", "") else venue_id
+            mkt = market if market in ("spot", "usdt_m") else "spot"
             if limit is not None:
-                return fetch_market_quotes_paged(
+                page = fetch_market_quotes_paged(
                     _db,
-                    market=market,
-                    tab=tab,
-                    order_by=order_by,
+                    market=mkt,
+                    tab=tab if ex == "binance" else "all",
+                    order_by=order_by if ex == "binance" or order_by != "change_5m_pct" else "change_24h_pct",
                     order_dir=order_dir,
                     limit=limit,
                     offset=offset,
                     search=q,
                     min_quote_volume_24h=min_vol,
+                    exchange=ex,
                 )
-            return fetch_market_quotes_all(
+                if page.get("total", 0) > 0 or ex == "binance":
+                    return page
+                # 落库空：live 兜底
+                return list_venue_quotes(
+                    _config,
+                    venue=ex,
+                    market=mkt,
+                    search=q,
+                    order_by=order_by if order_by != "change_5m_pct" else "change_24h_pct",
+                    order_dir=order_dir,
+                    limit=limit,
+                    offset=offset,
+                    min_quote_volume_24h=min_vol,
+                )
+            items = fetch_market_quotes_all(
                 _db,
-                market=market,
+                market=mkt,
                 order_by=order_by,
                 min_quote_volume_24h=min_vol,
+                exchange=ex,
             )
+            if items or ex == "binance":
+                return items
+            return list_venue_quotes(
+                _config,
+                venue=ex,
+                market=mkt,
+                order_by=order_by if order_by != "change_5m_pct" else "change_24h_pct",
+                order_dir="desc",
+                limit=200,
+                offset=0,
+                min_quote_volume_24h=min_vol,
+            )["items"]
 
         return await asyncio.to_thread(_load)
 
@@ -1133,13 +1184,13 @@ def create_app(
             trades = _db.get_trades(
                 conn, symbol=sym, limit=20, exchange=exchange_filter
             )
-            snap = None
-            if venue_id in ("binance", "all", ""):
-                snap = conn.execute(
-                    "SELECT * FROM market_snapshots WHERE symbol=? LIMIT 1", (sym,)
-                ).fetchone()
+            snap_ex = "binance" if venue_id in ("all", "") else venue_id
+            snap = conn.execute(
+                "SELECT * FROM market_snapshots WHERE symbol=? AND exchange=? LIMIT 1",
+                (sym, snap_ex),
+            ).fetchone()
         ticker = None
-        if venue_id not in ("binance", "all", ""):
+        if not snap and venue_id not in ("binance", "all", ""):
             ticker = get_venue_ticker(
                 _config, venue=venue_id, symbol=sym, market="spot"
             )
