@@ -47,39 +47,84 @@ def build_market_clients(config: dict[str, Any]) -> dict[ExchangeId, ExchangeMar
     return clients
 
 
+def _creds_for_venue(
+    venue_cfg: dict[str, Any],
+    *,
+    demo: bool,
+    demo_env: tuple[str, str, str],
+    live_env: tuple[str, str, str],
+) -> tuple[str, str, str]:
+    """模拟盘 / 实盘密钥分离（对齐币安 BINANCE_DEMO_* vs BINANCE_*）。"""
+    if demo:
+        key = str(
+            venue_cfg.get("demo_api_key")
+            or os.environ.get(demo_env[0])
+            or ""
+        ).strip()
+        secret = str(
+            venue_cfg.get("demo_api_secret")
+            or os.environ.get(demo_env[1])
+            or ""
+        ).strip()
+        phrase = str(
+            venue_cfg.get("demo_passphrase")
+            or os.environ.get(demo_env[2])
+            or ""
+        ).strip()
+    else:
+        key = str(
+            venue_cfg.get("api_key") or os.environ.get(live_env[0]) or ""
+        ).strip()
+        secret = str(
+            venue_cfg.get("api_secret") or os.environ.get(live_env[1]) or ""
+        ).strip()
+        phrase = str(
+            venue_cfg.get("passphrase") or os.environ.get(live_env[2]) or ""
+        ).strip()
+    return key, secret, phrase
+
+
 def build_trading_clients(config: dict[str, Any]) -> dict[ExchangeId, ExchangeTradingClient]:
-    """仅当配置了对应 API Key 时构建交易客户端（支持 demo）。"""
+    """仅当配置了对应 API Key 时构建交易客户端（Demo/Live 密钥分开）。"""
     ex_cfg = (config.get("exchanges") or {}) if config else {}
     out: dict[ExchangeId, ExchangeTradingClient] = {}
 
     ocfg = ex_cfg.get("okx") or {}
     if ocfg.get("enabled", False):
-        key = str(ocfg.get("api_key") or os.environ.get("OKX_API_KEY") or "").strip()
-        secret = str(ocfg.get("api_secret") or os.environ.get("OKX_API_SECRET") or "").strip()
-        phrase = str(ocfg.get("passphrase") or os.environ.get("OKX_PASSPHRASE") or "").strip()
+        demo = bool(ocfg.get("demo", True))
+        key, secret, phrase = _creds_for_venue(
+            ocfg,
+            demo=demo,
+            demo_env=("OKX_DEMO_API_KEY", "OKX_DEMO_API_SECRET", "OKX_DEMO_PASSPHRASE"),
+            live_env=("OKX_API_KEY", "OKX_API_SECRET", "OKX_PASSPHRASE"),
+        )
         if key and secret and phrase:
             out[ExchangeId.OKX] = OkxTradingClient(
                 api_key=key,
                 api_secret=secret,
                 passphrase=phrase,
-                demo=bool(ocfg.get("demo", True)),
+                demo=demo,
                 base_url=str(ocfg.get("base_url") or "https://www.okx.com"),
             )
-            logger.info("OKX trading client ready (demo=%s)", ocfg.get("demo", True))
+            logger.info("OKX trading client ready (demo=%s)", demo)
 
     gcfg = ex_cfg.get("bitget") or {}
     if gcfg.get("enabled", False):
-        key = str(gcfg.get("api_key") or os.environ.get("BITGET_API_KEY") or "").strip()
-        secret = str(gcfg.get("api_secret") or os.environ.get("BITGET_API_SECRET") or "").strip()
-        phrase = str(gcfg.get("passphrase") or os.environ.get("BITGET_PASSPHRASE") or "").strip()
+        demo = bool(gcfg.get("demo", True))
+        key, secret, phrase = _creds_for_venue(
+            gcfg,
+            demo=demo,
+            demo_env=("BITGET_DEMO_API_KEY", "BITGET_DEMO_API_SECRET", "BITGET_DEMO_PASSPHRASE"),
+            live_env=("BITGET_API_KEY", "BITGET_API_SECRET", "BITGET_PASSPHRASE"),
+        )
         if key and secret and phrase:
             out[ExchangeId.BITGET] = BitgetTradingClient(
                 api_key=key,
                 api_secret=secret,
                 passphrase=phrase,
-                demo=bool(gcfg.get("demo", True)),
+                demo=demo,
                 base_url=str(gcfg.get("base_url") or "https://api.bitget.com"),
             )
-            logger.info("Bitget trading client ready (demo=%s)", gcfg.get("demo", True))
+            logger.info("Bitget trading client ready (demo=%s)", demo)
 
     return out

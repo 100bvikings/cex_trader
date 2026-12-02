@@ -22,18 +22,12 @@ exchanges:
     enabled: true
     demo: true
     base_url: "https://www.okx.com"
-    # api_key / api_secret / passphrase 或环境变量 OKX_API_KEY / OKX_API_SECRET / OKX_PASSPHRASE
-    api_key: ""
-    api_secret: ""
-    passphrase: ""
+    # 密钥勿写进 yaml：模拟盘用 OKX_DEMO_*，实盘用 OKX_*（见 .env.example）
   bitget:
     enabled: true
     demo: true
     base_url: "https://api.bitget.com"
-    # 或 BITGET_API_KEY / BITGET_API_SECRET / BITGET_PASSPHRASE
-    api_key: ""
-    api_secret: ""
-    passphrase: ""
+    # 密钥勿写进 yaml：模拟盘用 BITGET_DEMO_*，实盘用 BITGET_*
 
 markets:
   spot:

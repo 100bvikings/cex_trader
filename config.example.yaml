@@ -19,16 +19,14 @@ exchanges:
     enabled: true
     demo: true
     base_url: "https://www.okx.com"
-    api_key: ""
-    api_secret: ""
-    passphrase: ""
+    # Demo: OKX_DEMO_API_KEY / OKX_DEMO_API_SECRET / OKX_DEMO_PASSPHRASE
+    # Live: OKX_API_KEY / OKX_API_SECRET / OKX_PASSPHRASE（demo: false）
   bitget:
     enabled: true
     demo: true
     base_url: "https://api.bitget.com"
-    api_key: ""
-    api_secret: ""
-    passphrase: ""
+    # Demo: BITGET_DEMO_API_KEY / BITGET_DEMO_API_SECRET / BITGET_DEMO_PASSPHRASE
+    # Live: BITGET_API_KEY / BITGET_API_SECRET / BITGET_PASSPHRASE（demo: false）
 
 markets:
   spot:
