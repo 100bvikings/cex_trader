@@ -192,7 +192,9 @@ export default function MarketClient({
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">行情</h1>
           <p className="mt-1 text-xs text-bn-muted sm:text-sm">
-            {venueTitle} · {activeTab.desc} · 列表主源币安（路由已支持多所）
+            {venueTitle} · {activeTab.desc}
+            {" · "}
+            监控快照暂仍为币安源；开仓告警已按所择优隔离
           </p>
         </div>
         <input

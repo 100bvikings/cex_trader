@@ -22,6 +22,8 @@ def alert_signal_to_dict(signal: AlertSignal) -> dict[str, Any]:
         "signal_time": signal.signal_time.isoformat(),
         "message": signal.message,
         "alert_no": make_alert_no(signal.symbol, signal.signal_time),
+        "exchange": getattr(signal, "exchange", None) or "binance",
+        "venues_seen": list(getattr(signal, "venues_seen", None) or []),
         "metrics": {
             "change_1m_pct": signal.metrics.change_1m_pct,
             "change_5m_pct": signal.metrics.change_5m_pct,
@@ -41,6 +43,18 @@ def row_to_alert(row: Any) -> dict[str, Any]:
             breakdown = json.loads(row["score_breakdown"])
         except json.JSONDecodeError:
             breakdown = {}
+    keys = row.keys() if hasattr(row, "keys") else []
+    venues_seen: list[str] = []
+    if "venues_seen" in keys and row["venues_seen"]:
+        try:
+            raw = json.loads(row["venues_seen"])
+            if isinstance(raw, list):
+                venues_seen = [str(x) for x in raw]
+        except (json.JSONDecodeError, TypeError):
+            venues_seen = []
+    exchange = "binance"
+    if "exchange" in keys and row["exchange"]:
+        exchange = str(row["exchange"]).lower()
     return {
         "id": row["id"],
         "symbol": row["symbol"],
@@ -52,8 +66,10 @@ def row_to_alert(row: Any) -> dict[str, Any]:
         "price": row["price"],
         "signal_time": row["signal_time"],
         "message": row["message"],
-        "trade_order_no": row["trade_order_no"] if "trade_order_no" in row.keys() else None,
-        "alert_no": row["alert_no"] if "alert_no" in row.keys() else None,
+        "trade_order_no": row["trade_order_no"] if "trade_order_no" in keys else None,
+        "alert_no": row["alert_no"] if "alert_no" in keys else None,
+        "exchange": exchange,
+        "venues_seen": venues_seen,
     }
 
 

@@ -11,6 +11,8 @@ binance:
   request_delay: 0.05
 
 # 多交易所（行情已接入；下单可配 Demo API Key）
+# 告警：跨所冷却聚合为一条，发出时按 best_price/preference 择优定执行所，开平仓绑定该所
+# 账户/持仓/成交：按所隔离；策略参数跨所共享
 # OKX Demo: Trade→Demo Trading→Demo API，请求头 x-simulated-trading:1
 # Bitget Demo: 切 Demo 模式建 Demo API Key，请求头 paptrading:1
 exchanges:

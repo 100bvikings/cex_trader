@@ -5,7 +5,7 @@ import AlertList from "@/components/AlertList";
 import { AlertItem } from "@/components/AlertCard";
 import ListPagination, { Paginated, PageSize } from "@/components/ListPagination";
 import { useAlertWs } from "@/hooks/useAlertWs";
-import { useVenueTitle } from "@/context/VenueContext";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 
 function mergeAlerts(api: AlertItem[], live: AlertItem[]): AlertItem[] {
@@ -21,6 +21,7 @@ function mergeAlerts(api: AlertItem[], live: AlertItem[]): AlertItem[] {
 
 export default function AlertsPage() {
   const { alerts: liveAlerts } = useAlertWs();
+  const { venue, venueQuery, isAll } = useVenue();
   const venueTitle = useVenueTitle();
   const [history, setHistory] = useState<AlertItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -30,27 +31,33 @@ export default function AlertsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [level, pageSize]);
+  }, [level, pageSize, venueQuery]);
 
   useEffect(() => {
     const offset = (page - 1) * pageSize;
-    const q = level ? `&level=${level}` : "";
+    const params = new URLSearchParams({
+      limit: String(pageSize),
+      offset: String(offset),
+      venue: venueQuery,
+    });
+    if (level) params.set("level", level);
     const load = () =>
-      apiFetch<Paginated<AlertItem>>(
-        `/api/alerts?limit=${pageSize}&offset=${offset}${q}`
-      ).then((res) => {
+      apiFetch<Paginated<AlertItem>>(`/api/alerts?${params}`).then((res) => {
         setHistory(res.items);
         setTotal(res.total);
       });
     load();
     const t = setInterval(load, 15000);
     return () => clearInterval(t);
-  }, [level, page, pageSize]);
+  }, [level, page, pageSize, venueQuery]);
 
   const alerts = useMemo(() => {
-    const merged = page === 1 ? mergeAlerts(history, liveAlerts) : history;
+    const liveScoped = isAll
+      ? liveAlerts
+      : liveAlerts.filter((a) => (a.exchange || "binance") === venue);
+    const merged = page === 1 ? mergeAlerts(history, liveScoped) : history;
     return level ? merged.filter((a) => a.alert_level === level) : merged;
-  }, [history, liveAlerts, page, level]);
+  }, [history, liveAlerts, page, level, isAll, venue]);
 
   useEffect(() => {
     if (!alerts.length || typeof window === "undefined") return;
@@ -67,7 +74,7 @@ export default function AlertsPage() {
         <div>
           <h1 className="text-xl font-semibold sm:text-2xl">告警</h1>
           <p className="mt-1 text-sm text-bn-muted">
-            {venueTitle} · 共 {total} 条 · 实时推送（开仓路由多所）
+            {venueTitle} · 共 {total} 条 · 跨所聚合择优，开平仓绑定执行所
           </p>
         </div>
         <div className="flex gap-2">
