@@ -1,0 +1,106 @@
+# 临时诊断：今天为何没有开仓
+name: Diagnose no-opens
+
+on:
+  push:
+    branches: [cursor/diagnose-no-opens-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Pull VPS buy/open/skip logs for Shanghai today
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          # 北京时间 12-02 00:00 = UTC 12-01 16:00
+          SINCE="2026-12-01T16:00:00"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" bash -s <<EOF
+          set -euo pipefail
+          cd $DEPLOY_DIR
+          echo '=== compose ps ==='
+          docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}'
+          echo
+          echo '=== health ==='
+          curl -sf http://127.0.0.1:8080/health || echo 'monitor health FAIL'
+          echo
+          curl -sf http://127.0.0.1:8000/api/health || echo 'api health FAIL'
+          echo
+          echo '=== sqlite today opens/alerts ==='
+          docker exec binance-pump-monitor python -c '
+          import sqlite3
+          from pathlib import Path
+          files=list(Path("/app/data").rglob("*.db"))
+          print("db files", [str(f) for f in files])
+          for f in files[:3]:
+            con=sqlite3.connect(f); con.row_factory=sqlite3.Row
+            try:
+              print(f, "trades_total", con.execute("select count(*) c from trade_records").fetchone()["c"])
+              rows=con.execute("select mode,side,count(*) c from trade_records where signal_time>=\\"2026-12-01T16:00:00\\" group by mode,side").fetchall()
+              print("today mode/side", [dict(r) for r in rows])
+              buys=con.execute("select signal_time,symbol,side,mode,alert_type,score from trade_records where signal_time>=\\"2026-12-01T16:00:00\\" and side in (\\"buy\\",\\"open_long\\",\\"open_short\\") order by id desc limit 30").fetchall()
+              print("today opens", [dict(r) for r in buys])
+              # alerts schema varies; try common columns
+              cols=[r[1] for r in con.execute("pragma table_info(alerts)").fetchall()]
+              print("alerts cols", cols)
+              tscol="created_at" if "created_at" in cols else ("signal_time" if "signal_time" in cols else None)
+              if tscol:
+                alerts=con.execute(f"select level, alert_type, count(*) c from alerts where {tscol}>=\\"2026-12-01T16:00:00\\" group by 1,2").fetchall()
+                print("alerts today", [dict(r) for r in alerts])
+                top=con.execute(f"select {tscol} as ts, symbol, level, alert_type, score from alerts where {tscol}>=\\"2026-12-01T16:00:00\\" order by id desc limit 25").fetchall()
+                print("recent alerts", [dict(r) for r in top])
+              opens=con.execute("select market, count(*) c from positions where status=\\"open\\" group by market").fetchall()
+              print("open positions", [dict(r) for r in opens])
+            except Exception as e:
+              print("err", f, e)
+            finally:
+              con.close()
+          '
+          echo
+          echo '=== config buy gates ==='
+          grep -nE 'min_score|strong_alert|alert_min|entry_quality|require_1h|max_rsi|mode:|max_open_positions|enabled:' config.yaml | head -100
+          echo
+          echo '=== monitor.log skip/buy today ==='
+          if [ -f logs/monitor.log ]; then
+            awk -v s="2026-12-01 16:00:00" "\$0 >= s" logs/monitor.log \
+              | grep -Ein "Skip live|Skip .*buy|skip .*open|on_buy|BUY |Live spot|open_position|min_score|insufficient|max open|ERROR|Traceback|Futures open|technical|mtf|scalp|blocked|reject|PUMP|RESONANCE|alert_level|A级|score=" \
+              | tail -n 300 || true
+          else
+            echo "(no logs/monitor.log)"
+          fi
+          echo
+          echo '=== docker logs filtered ==='
+          docker logs binance-pump-monitor --since "$SINCE" 2>&1 \
+            | grep -Ein "Skip live|Skip .*buy|buy |open_position|min_score|insufficient|max open|ERROR|Traceback|Futures|technical|mtf|blocked|ALERT|PUMP" \
+            | tail -n 250 || true
+          echo
+          echo '=== skip reason counts ==='
+          if [ -f logs/monitor.log ]; then
+            awk -v s="2026-12-01 16:00:00" "\$0 >= s" logs/monitor.log \
+              | grep -Eo "Skip live[^:]*: .*" \
+              | sed "s/ for .*//; s/ [A-Z0-9]\\+USDT//; s/: .*USDT.*/: SYMBOL/" \
+              | sort | uniq -c | sort -rn | head -40 || true
+            echo "--- raw skip samples ---"
+            awk -v s="2026-12-01 16:00:00" "\$0 >= s" logs/monitor.log \
+              | grep -E "Skip live" | tail -n 40 || true
+          fi
+          echo
+          echo '=== done ==='
+          EOF
