@@ -282,8 +282,16 @@ class PaperTradingExecutor:
             equity += pos["entry_cost_usdt"]
         return equity
 
-    def get_open_positions(self) -> list[dict]:
-        return [p for p in self._positions.values() if p["status"] == "open"]
+    def get_open_positions(self, *, exchange: str | None = None) -> list[dict]:
+        opens = [p for p in self._positions.values() if p["status"] == "open"]
+        if not exchange or exchange in ("all", ""):
+            return opens
+        want = exchange.lower()
+        return [
+            p
+            for p in opens
+            if str(p.get("exchange") or "binance").lower() == want
+        ]
 
     def _position_size(self, signal: TradeSignal) -> float:
         bal = self.get_balance()
@@ -335,16 +343,19 @@ class PaperTradingExecutor:
         force_types = self.buy_triggers.get("force_open_alert_types") or ["UPBIT_LISTING"]
         return signal.alert_type in force_types
 
-    def _buy_skip_reason(self, signal: TradeSignal) -> str | None:
+    def _buy_skip_reason(
+        self, signal: TradeSignal, *, exchange: str = "binance"
+    ) -> str | None:
         symbol = signal.symbol
+        venue_opens = self.get_open_positions(exchange=exchange)
         if not self.cfg.get("enabled", True):
             return "trading disabled"
         # 强制开仓：跳过等级/类型/评分/动量/1h/追高；仅挡重复持仓与资金不足
         if self._is_force_open(signal):
-            sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == symbol)
+            sym_open = sum(1 for p in venue_opens if p["symbol"] == symbol)
             if sym_open >= self.max_per_symbol:
                 return f"already holding {symbol}"
-            open_count = len(self.get_open_positions())
+            open_count = len(venue_opens)
             if open_count >= self.max_open and not self._replace_when_full_enabled():
                 return f"max open positions ({open_count}/{self.max_open})"
             cost = self._position_size(signal)
@@ -401,11 +412,11 @@ class PaperTradingExecutor:
             if self.buy_triggers.get("require_4h_confirm"):
                 if not passes_tf_buy_confirm(metrics, self.buy_triggers, "4h"):
                     return f"no 4h confirm (chg_4h={metrics.change_4h_pct:.1f}%)"
-        open_count = len(self.get_open_positions())
+        open_count = len(venue_opens)
         # 满仓替换由 on_buy_signal 处理；此处仍拦截以便无替换策略时跳过
         if open_count >= self.max_open and not self._replace_when_full_enabled():
             return f"max open positions ({open_count}/{self.max_open})"
-        sym_open = sum(1 for p in self.get_open_positions() if p["symbol"] == symbol)
+        sym_open = sum(1 for p in venue_opens if p["symbol"] == symbol)
         if sym_open >= self.max_per_symbol:
             return f"already holding {symbol}"
         cost = self._position_size(signal)
@@ -439,15 +450,17 @@ class PaperTradingExecutor:
     def persist_locks(self, conn: Any) -> None:
         self._persist_locks(conn)
 
-    def _can_buy(self, signal: TradeSignal) -> bool:
-        return self._buy_skip_reason(signal) is None
+    def _can_buy(self, signal: TradeSignal, *, exchange: str = "binance") -> bool:
+        return self._buy_skip_reason(signal, exchange=exchange) is None
 
     def _replace_when_full_enabled(self) -> bool:
         return load_replace_policy({"trading": self.cfg}).enabled
 
-    def _free_spot_slot_if_needed(self, signal: TradeSignal, conn: Any) -> bool:
+    def _free_spot_slot_if_needed(
+        self, signal: TradeSignal, conn: Any, *, exchange: str = "binance"
+    ) -> bool:
         """满仓时若新信号更好，平掉盈利最低仓腾出槽位。成功/未满返回 True。"""
-        opens = self.get_open_positions()
+        opens = self.get_open_positions(exchange=exchange)
         if len(opens) < self.max_open:
             return True
         policy = load_replace_policy({"trading": self.cfg})
@@ -495,12 +508,15 @@ class PaperTradingExecutor:
         )
         return True
 
-    def on_buy_signal(self, signal: TradeSignal, conn: Any) -> TradeRecord | None:
-        reason = self._buy_skip_reason(signal)
+    def on_buy_signal(
+        self, signal: TradeSignal, conn: Any, *, exchange: str = "binance"
+    ) -> TradeRecord | None:
+        venue = (exchange or "binance").lower()
+        reason = self._buy_skip_reason(signal, exchange=venue)
         if reason:
             logger.info("Skip paper buy %s: %s", signal.symbol, reason)
             return None
-        if not self._free_spot_slot_if_needed(signal, conn):
+        if not self._free_spot_slot_if_needed(signal, conn, exchange=venue):
             return None
 
         cost = min(self._position_size(signal), self.get_balance())
@@ -524,6 +540,7 @@ class PaperTradingExecutor:
                 "peak_price": price,
                 "entry_time": signal.signal_time.isoformat(),
                 "run_id": self.run_id,
+                "exchange": venue,
             },
         )
         self._positions[pos_id] = {
@@ -535,6 +552,7 @@ class PaperTradingExecutor:
             "peak_price": price,
             "entry_time": signal.signal_time.isoformat(),
             "status": "open",
+            "exchange": venue,
         }
 
         order_no = make_order_no("buy", signal.symbol, signal.signal_time)
@@ -556,6 +574,7 @@ class PaperTradingExecutor:
                 "score_breakdown": signal.score.to_dict(),
                 "signal_time": signal.signal_time.isoformat(),
                 "position_id": pos_id,
+                "exchange": venue,
                 "run_id": self.run_id,
                 "order_no": order_no,
             },
@@ -620,6 +639,7 @@ class PaperTradingExecutor:
                 "pnl_pct": pnl_pct,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange": str(pos.get("exchange") or "binance").lower(),
             },
         )
         bal = self._apply_spot_delta(
@@ -812,6 +832,7 @@ class PaperTradingExecutor:
                 "pnl_pct": pnl_pct,
                 "run_id": self.run_id,
                 "order_no": order_no,
+                "exchange": str(pos.get("exchange") or "binance").lower(),
             },
         )
         bal = self._apply_spot_delta(

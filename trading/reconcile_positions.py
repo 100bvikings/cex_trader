@@ -45,7 +45,7 @@ def reconcile_local_positions_from_exchange(
 
     with db.session() as conn:
         local_rows = [
-            dict(r) for r in db.get_open_positions(conn, run_id=run_id)
+            dict(r) for r in db.get_open_positions(conn, run_id=run_id, exchange="binance")
         ]
         local_spot = {
             str(p["symbol"]).upper(): p
@@ -134,6 +134,7 @@ def reconcile_local_positions_from_exchange(
                             "status": "open",
                             "entry_time": now.isoformat(),
                             "run_id": run_id,
+                            "exchange": "binance",
                         },
                     )
                     created.append(
@@ -244,6 +245,7 @@ def reconcile_local_positions_from_exchange(
                             "margin_type": ep.get("margin_type") or "ISOLATED",
                             "margin_usdt": margin,
                             "liquidation_price": ep.get("liquidation_price"),
+                            "exchange": "binance",
                         },
                     )
                     created.append(

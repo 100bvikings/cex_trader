@@ -326,6 +326,7 @@ class LiveSpotExecutor:
                 "run_id": self.run_id,
                 "exchange_order_id": exch_oid,
                 "open_fee_usdt": float(fill.fee_cash_usdt or 0.0),
+                "exchange": "binance",
             },
         )
         self._positions[pos_id] = {
@@ -341,6 +342,7 @@ class LiveSpotExecutor:
             "run_id": self.run_id,
             "exchange_order_id": exch_oid,
             "open_fee_usdt": float(fill.fee_cash_usdt or 0.0),
+            "exchange": "binance",
         }
         self._strategy._positions = dict(self._positions)
         order_no = make_order_no("buy", signal.symbol, now)
@@ -372,6 +374,7 @@ class LiveSpotExecutor:
                 "order_no": order_no,
                 "exchange_order_id": exch_oid,
                 "client_order_id": client_oid,
+                "exchange": "binance",
             },
         )
         bal = self.get_balance()
@@ -492,6 +495,7 @@ class LiveSpotExecutor:
                 "order_no": order_no,
                 "exchange_order_id": exch_oid,
                 "client_order_id": client_oid,
+                "exchange": "binance",
             },
         )
         bal = self.get_balance()
@@ -625,6 +629,7 @@ class LiveSpotExecutor:
                 "order_no": order_no,
                 "exchange_order_id": order.get("orderId"),
                 "client_order_id": order.get("clientOrderId"),
+                "exchange": "binance"
             },
         )
         bal = self.get_balance()
@@ -735,7 +740,8 @@ class LiveSpotExecutor:
                         "order_no": order_no,
                         "exchange_order_id": exch_oid,
                         "client_order_id": client_oid,
-                    },
+                "exchange": "binance"
+            },
                 )
                 bal_usdt = self.get_balance()
                 self._mirror_wallet_snapshot(

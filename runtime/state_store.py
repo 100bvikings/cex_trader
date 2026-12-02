@@ -7,6 +7,36 @@ from typing import Any
 
 from core.resonance import PendingPump, ResonanceTracker
 
+# 资金/wipe 等按所隔离的 key；策略级（resonance/locks/stats）仍共享
+_VENUE_SCOPED_KEYS = frozenset(
+    {
+        "exchange_baseline_equity",
+        "trading_data_wiped_for_exchange",
+        "futures_funding",
+        "futures_pump_store",
+    }
+)
+
+
+def venue_runtime_key(key: str, exchange: str = "binance") -> str:
+    """币安保持原 key（兼容旧库）；其它所用 `{exchange}:{key}`。"""
+    ex = (exchange or "binance").strip().lower() or "binance"
+    if ex == "binance" or key not in _VENUE_SCOPED_KEYS:
+        return key
+    return f"{ex}:{key}"
+
+
+def get_venue_runtime_state(
+    db: Any, conn: Any, key: str, *, exchange: str = "binance"
+) -> Any | None:
+    return db.get_runtime_state(conn, venue_runtime_key(key, exchange))
+
+
+def set_venue_runtime_state(
+    db: Any, conn: Any, key: str, value: Any, *, exchange: str = "binance"
+) -> None:
+    db.set_runtime_state(conn, venue_runtime_key(key, exchange), value)
+
 
 def resonance_to_json(tracker: ResonanceTracker) -> dict[str, Any]:
     pending: dict[str, dict[str, Any]] = {}

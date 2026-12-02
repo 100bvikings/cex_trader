@@ -61,10 +61,12 @@ from runtime.event_forwarder import forward_event
 from runtime.health_server import run_health_server
 from runtime.persistence import GracefulShutdown
 from runtime.state_store import (
+    get_venue_runtime_state,
     load_monitor_stats,
     load_resonance,
     save_monitor_stats,
     save_resonance,
+    set_venue_runtime_state,
 )
 from core.futures_patrol import evaluate_futures_positions
 from core.futures_signals import (
@@ -178,10 +180,14 @@ class LiveMonitor:
             if stats:
                 self._stats.update({k: stats[k] for k in ("tickers", "alerts") if k in stats})
             load_resonance(self.db, conn, self.resonance)
-            funding = self.db.get_runtime_state(conn, "futures_funding")
+            funding = get_venue_runtime_state(
+                self.db, conn, "futures_funding", exchange="binance"
+            )
             if isinstance(funding, dict):
                 self._funding_last_slot = funding.get("last_slot")
-            pumps = self.db.get_runtime_state(conn, "futures_pump_store")
+            pumps = get_venue_runtime_state(
+                self.db, conn, "futures_pump_store", exchange="binance"
+            )
             if isinstance(pumps, dict):
                 self._futures_pump_store = pumps
 
@@ -189,8 +195,12 @@ class LiveMonitor:
         with self.db.session() as conn:
             save_resonance(self.db, conn, self.resonance)
             save_monitor_stats(self.db, conn, self._stats)
-            self.db.set_runtime_state(
-                conn, "futures_funding", {"last_slot": self._funding_last_slot}
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "futures_funding",
+                {"last_slot": self._funding_last_slot},
+                exchange="binance",
             )
             # 序列化 datetime
             serializable = {}
@@ -200,7 +210,13 @@ class LiveMonitor:
                 if isinstance(t, datetime):
                     row["time"] = t.isoformat()
                 serializable[sym] = row
-            self.db.set_runtime_state(conn, "futures_pump_store", serializable)
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "futures_pump_store",
+                serializable,
+                exchange="binance",
+            )
 
     def _bind_executors(self, config: dict) -> None:
         """Live 监控只走币安 Demo/实盘下单；不再实例化本地 paper 开仓执行器。"""
@@ -412,21 +428,8 @@ class LiveMonitor:
             prior_alert_chg_4h=prior_chg,
             prior_alert_hours_ago=prior_hours,
         )
-        # 本地/币安执行器记账，并打上执行所（开平仓绑定）
-        rec = self.paper.on_buy_signal(ts, conn)
-        if rec:
-            try:
-                conn.execute(
-                    "UPDATE trade_records SET exchange=? WHERE order_no=?",
-                    (venue, rec.order_no),
-                )
-                if rec.position_id is not None:
-                    conn.execute(
-                        "UPDATE positions SET exchange=? WHERE id=?",
-                        (venue, rec.position_id),
-                    )
-            except Exception as exc:
-                logger.debug("Tag trade exchange failed: %s", exc)
+        # 本地记账直接写入执行所（开平仓绑定）
+        rec = self.paper.on_buy_signal(ts, conn, exchange=venue)
         self._record_pump_alert(symbol, signal_time, metrics)
         if rec:
             if alert_id:
@@ -829,7 +832,7 @@ class LiveMonitor:
                 signal_time=signal_time,
                 reason=reason,
             )
-            rec = self.paper.on_buy_signal(ts, conn)
+            rec = self.paper.on_buy_signal(ts, conn, exchange=ex.value)
             if rec and alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
             if rec:
@@ -916,7 +919,7 @@ class LiveMonitor:
                         alert_type=ev.event_type, alert_level=AlertLevel.S,
                         score=score, signal_time=ev.detected_at,
                     )
-                    rec = self.paper.on_buy_signal(ts, conn)
+                    rec = self.paper.on_buy_signal(ts, conn, exchange="binance")
                     if rec and alert_id:
                         self.db.link_alert_trade(conn, alert_id, rec.order_no)
                     if rec:
@@ -2152,11 +2155,14 @@ class LiveMonitor:
             "on",
         )
         exchange = is_binance_demo(self.config) or trading_mode(self.config) == "live"
-        already = self.db.get_runtime_state(conn, "trading_data_wiped_for_exchange")
+        already = get_venue_runtime_state(
+            self.db, conn, "trading_data_wiped_for_exchange", exchange="binance"
+        )
         if not forced and not (exchange and not already):
             return
         counts = self.db.wipe_trading_data(conn, keep_alerts=True, keep_market_snapshots=True)
-        self.db.set_runtime_state(
+        set_venue_runtime_state(
+            self.db,
             conn,
             "trading_data_wiped_for_exchange",
             {
@@ -2165,6 +2171,7 @@ class LiveMonitor:
                 "forced": forced,
                 "counts": counts,
             },
+            exchange="binance",
         )
         logger.info("Wiped legacy trading data for exchange mode: %s", counts)
 
@@ -2197,7 +2204,9 @@ class LiveMonitor:
         except (TypeError, ValueError):
             cfg_baseline_f = 0.0
 
-        existing = self.db.get_runtime_state(conn, "exchange_baseline_equity")
+        existing = get_venue_runtime_state(
+            self.db, conn, "exchange_baseline_equity", exchange="binance"
+        )
         existing_eq = 0.0
         existing_ver = 0
         existing_spot = 0.0
@@ -2302,7 +2311,13 @@ class LiveMonitor:
                 "forced_reset": force_reset,
                 "config_override": cfg_baseline_f if cfg_baseline_f > 0 else None,
             }
-            self.db.set_runtime_state(conn, "exchange_baseline_equity", payload)
+            set_venue_runtime_state(
+                self.db,
+                conn,
+                "exchange_baseline_equity",
+                payload,
+                exchange="binance",
+            )
             logger.info(
                 "Exchange equity baseline set to %.2f U "
                 "(spot=%.2f usdt=%.2f stables=%.2f alts=%.2f futures=%.2f)",
