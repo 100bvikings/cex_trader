@@ -385,11 +385,13 @@ class LiveMonitor:
             )
             if hedge and self.futures_paper.enabled:
                 try:
+                    # 对冲必须用合约价，不能复用现货价
+                    hpx = self._resolve_binance_price(symbol, market="usdt_m") or float(price)
                     hrec = self.futures_paper.open_position(
                         conn,
                         symbol=symbol,
                         side=hedge["side"],
-                        price=price,
+                        price=hpx,
                         margin_usdt=float(hedge["margin_usdt"]),
                         signal_time=signal_time,
                         alert_type=hedge["alert_type"],
@@ -444,12 +446,29 @@ class LiveMonitor:
         while True:
             interval = self.config.get("listing", {}).get("poll_interval_seconds", 180)
             try:
+                binance = self.config.get("binance") or {}
                 with httpx.Client(timeout=15) as client:
-                    spot = SymbolRegistry.fetch_spot_symbols(client, self.config["binance"]["spot_base_url"])
-                new_syms = self.registry.diff("spot", spot)
-                for sym in new_syms:
+                    spot = SymbolRegistry.fetch_spot_symbols(
+                        client, str(binance.get("spot_base_url") or "https://api.binance.com")
+                    )
+                    try:
+                        fut = SymbolRegistry.fetch_futures_symbols(
+                            client,
+                            str(binance.get("futures_base_url") or "https://fapi.binance.com"),
+                        )
+                    except Exception as exc:
+                        logger.warning("Futures listing exchangeInfo failed: %s", exc)
+                        fut = set()
+                new_spot = self.registry.diff("spot", spot)
+                for sym in new_spot:
                     ev = self.listing.check_new_trading(sym, "spot")
                     await self._emit_listing(ev)
+                if fut:
+                    new_fut = self.registry.diff("usdt_m", fut)
+                    for sym in new_fut:
+                        # 合约新 TRADING：告警并用合约价尝试开多
+                        ev = self.listing.check_new_trading(sym, "usdt_m")
+                        await self._emit_listing(ev)
                 for ev in self.listing.poll_announcements(spot):
                     await self._emit_listing(ev)
             except Exception as exc:
@@ -480,22 +499,49 @@ class LiveMonitor:
             await asyncio.sleep(max(interval, 1.0))
 
     def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
+        """现货/合约价格分流：合约用 mark→last→合约K线；现货用 ticker→现货K线。"""
+        m = (market or "spot").lower()
         try:
-            if market == "usdt_m":
-                return float(self.rest.get_futures_mark_price(symbol) or 0)
+            if m in ("usdt_m", "futures", "perp"):
+                try:
+                    px = float(self.rest.get_futures_mark_price(symbol) or 0)
+                    if px > 0:
+                        return px
+                except Exception:
+                    pass
+                try:
+                    px = float(self.rest.get_futures_price(symbol) or 0)
+                    if px > 0:
+                        return px
+                except Exception:
+                    pass
+                raw = self.rest.get_klines(symbol, "1m", limit=1, market="usdt_m")
+                return float(raw[-1][4]) if raw else 0.0
+            try:
+                px = float(self.rest.get_spot_price(symbol) or 0)
+                if px > 0:
+                    return px
+            except Exception:
+                pass
             raw = self.rest.get_klines(symbol, "1m", limit=1, market="spot")
             return float(raw[-1][4]) if raw else 0.0
         except Exception as exc:
-            logger.info("Upbit open: price resolve failed %s %s: %s", market, symbol, exc)
+            logger.info("Binance price resolve failed %s %s: %s", market, symbol, exc)
             return 0.0
 
-    def _fetch_binance_tradable(self, *, want_futures: bool) -> tuple[set[str], set[str]]:
+    def _fetch_binance_tradable(self, *, want_spot: bool = True, want_futures: bool = True) -> tuple[set[str], set[str]]:
+        """现货 / 合约 exchangeInfo 独立拉取，互不影响。"""
         binance = self.config.get("binance") or {}
+        spot_set: set[str] = set()
+        fut_set: set[str] = set()
         with httpx.Client(timeout=15) as client:
-            spot_set = SymbolRegistry.fetch_spot_symbols(
-                client, str(binance.get("spot_base_url") or "https://api.binance.com")
-            )
-            fut_set: set[str] = set()
+            if want_spot:
+                try:
+                    spot_set = SymbolRegistry.fetch_spot_symbols(
+                        client, str(binance.get("spot_base_url") or "https://api.binance.com")
+                    )
+                except Exception as exc:
+                    logger.warning("Binance spot exchangeInfo failed: %s", exc)
             if want_futures:
                 try:
                     fut_set = SymbolRegistry.fetch_futures_symbols(
@@ -503,7 +549,7 @@ class LiveMonitor:
                         str(binance.get("futures_base_url") or "https://fapi.binance.com"),
                     )
                 except Exception as exc:
-                    logger.warning("Upbit: futures exchangeInfo failed: %s", exc)
+                    logger.warning("Binance futures exchangeInfo failed: %s", exc)
         return spot_set, fut_set
 
     async def _emit_upbit_notice(self, events: list[UpbitListingEvent]) -> None:
@@ -514,7 +560,9 @@ class LiveMonitor:
         open_spot = bool(cfg.get("open_spot", True))
         open_fut = bool(cfg.get("open_futures", True))
         head = events[0]
-        spot_set, fut_set = self._fetch_binance_tradable(want_futures=open_fut)
+        spot_set, fut_set = self._fetch_binance_tradable(
+            want_spot=open_spot, want_futures=open_fut
+        )
 
         rows: list[tuple[str, bool, bool]] = []
         for ev in events:
@@ -623,15 +671,21 @@ class LiveMonitor:
                         logger.info("Upbit futures open: no price for %s", symbol)
 
     async def _emit_listing(self, ev) -> None:
+        is_fut = str(getattr(ev, "market", "spot") or "spot").lower() in (
+            "usdt_m",
+            "futures",
+            "perp",
+        )
+        mkt = Market.USDT_M if is_fut else Market.SPOT
         score = ScoreBreakdown(total=100, catalyst=100)
         signal = AlertSignal(
             symbol=ev.symbol,
-            market=Market.SPOT,
+            market=mkt,
             alert_type=ev.event_type,
             level=AlertLevel.S,
             score=score,
             price=0.0,
-            metrics=compute_pump_metrics([], Market.SPOT, self.config.get("pump", {})),
+            metrics=compute_pump_metrics([], mkt, self.config.get("pump", {})),
             signal_time=ev.detected_at,
             message=f"{ev.title}\n{ev.url}",
         )
@@ -644,32 +698,47 @@ class LiveMonitor:
             )
             with self.db.session() as conn:
                 alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-                if ev.event_type == "LISTING_LIVE":
-                    # 需要价格：拉一根 K 线
-                    try:
-                        raw = self.rest.get_klines(ev.symbol, "5m", limit=1)
-                        price = float(raw[-1][4]) if raw else 0.0
-                    except Exception:
-                        price = 0.0
-                    if price > 0:
-                        ts = TradeSignal(
-                            symbol=ev.symbol, market="spot", side="buy", price=price,
-                            alert_type=ev.event_type, alert_level=AlertLevel.S,
-                            score=score, signal_time=ev.detected_at,
+                if ev.event_type != "LISTING_LIVE":
+                    return
+                if is_fut:
+                    # 合约新上线：用合约价开多
+                    fprice = self._resolve_binance_price(ev.symbol, market="usdt_m")
+                    if fprice > 0:
+                        ok = await self._open_futures_intent(
+                            symbol=ev.symbol,
+                            side="LONG",
+                            price=fprice,
+                            alert_type=ev.event_type,
+                            reason=f"Binance futures LISTING_LIVE {ev.symbol}",
+                            signal_time=ev.detected_at,
+                            alert_level="S",
+                            score=100.0,
+                            alert_id=alert_id,
                         )
-                        rec = self.paper.on_buy_signal(ts, conn)
-                        if rec and alert_id:
-                            self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                        if rec:
-                            self._notify_trade(
-                                action="open",
-                                symbol=ev.symbol,
-                                market="spot",
-                                side="BUY",
-                                price=price,
-                                rec=rec,
-                                alert_type=ev.event_type,
-                            )
+                        if not ok:
+                            logger.info("Futures LISTING_LIVE open skipped/failed %s", ev.symbol)
+                    return
+                # 现货新上线：现货价 + 现货 K 线
+                price = self._resolve_binance_price(ev.symbol, market="spot")
+                if price > 0:
+                    ts = TradeSignal(
+                        symbol=ev.symbol, market="spot", side="buy", price=price,
+                        alert_type=ev.event_type, alert_level=AlertLevel.S,
+                        score=score, signal_time=ev.detected_at,
+                    )
+                    rec = self.paper.on_buy_signal(ts, conn)
+                    if rec and alert_id:
+                        self.db.link_alert_trade(conn, alert_id, rec.order_no)
+                    if rec:
+                        self._notify_trade(
+                            action="open",
+                            symbol=ev.symbol,
+                            market="spot",
+                            side="BUY",
+                            price=price,
+                            rec=rec,
+                            alert_type=ev.event_type,
+                        )
 
     async def on_ticker(self, ticker: dict, market: str) -> None:
         self._stats["tickers"] += 1
@@ -907,7 +976,13 @@ class LiveMonitor:
         size_mult: float = 1.0,
         max_hold_hours: float | None = None,
     ) -> bool:
-        if not self.futures_paper.enabled or price <= 0:
+        if not self.futures_paper.enabled:
+            return False
+        # 合约开仓统一用合约价（避免现货/共振路径传入现货价）
+        fpx = self._resolve_binance_price(symbol, market="usdt_m")
+        if fpx > 0:
+            price = fpx
+        if price <= 0:
             return False
         now = signal_time or datetime.now(timezone.utc)
         base = float(
@@ -1462,25 +1537,34 @@ class LiveMonitor:
                 logger.info("Purged %d non-trading market snapshots", removed)
         return n
 
-    async def _run_gainer_scan_once(self) -> None:
-        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
-        if not cfg.get("enabled", True):
-            return
-        top_n = int(cfg.get("top_n", 20))
-        min_vol = float(cfg.get("min_quote_volume_24h", 5_000_000))
-        min_chg = float(cfg.get("min_change_24h_pct", 5.0))
-        cooldown_min = float(cfg.get("rescan_cooldown_minutes", 30))
-
+    async def _run_gainer_scan_market(
+        self,
+        market: Market,
+        *,
+        top_n: int,
+        min_vol: float,
+        min_chg: float,
+        cooldown_min: float,
+    ) -> int:
+        """按市场拉 24h 涨幅榜并分析；合约与现货 K 线/阈值互相独立。"""
         try:
-            tickers = await asyncio.to_thread(self.rest.get_spot_tickers_24hr, symbol_status="TRADING")
+            if market == Market.SPOT:
+                tickers = await asyncio.to_thread(
+                    self.rest.get_spot_tickers_24hr, symbol_status="TRADING"
+                )
+            else:
+                tickers = await asyncio.to_thread(self.rest.get_futures_tickers_24hr)
         except Exception as exc:
-            logger.warning("Gainer scan ticker fetch failed: %s", exc)
-            return
+            logger.warning("Gainer scan %s ticker fetch failed: %s", market.value, exc)
+            return 0
 
         candidates: list[tuple[float, str, float]] = []
         for t in tickers:
             sym = str(t.get("symbol", ""))
             if not sym.endswith("USDT"):
+                continue
+            # 合约侧偶发交割/非永续：仅跟永续常用命名（无下划线）
+            if market == Market.USDT_M and "_" in sym:
                 continue
             try:
                 chg = float(t.get("priceChangePercent") or 0)
@@ -1496,23 +1580,63 @@ class LiveMonitor:
         candidates.sort(reverse=True)
         now = datetime.now(timezone.utc)
         scanned = 0
+        key_prefix = f"{market.value}:"
         for chg, sym, vol in candidates[:top_n]:
-            last = self._gainer_scan_ts.get(sym)
+            cool_key = key_prefix + sym
+            last = self._gainer_scan_ts.get(cool_key)
             if last and (now - last).total_seconds() < cooldown_min * 60:
                 continue
-            self._gainer_scan_ts[sym] = now
+            self._gainer_scan_ts[cool_key] = now
             scanned += 1
-            logger.debug("Gainer scan: %s +%.1f%% vol=%.1fM", sym, chg, vol / 1e6)
+            logger.debug(
+                "Gainer scan %s: %s +%.1f%% vol=%.1fM",
+                market.value,
+                sym,
+                chg,
+                vol / 1e6,
+            )
             await self._analyze_symbol(
                 sym,
-                Market.SPOT,
+                market,
                 0.0,
                 quote_volume_24h=vol,
                 change_24h_pct=chg,
                 source="gainer",
             )
         if scanned:
-            logger.info("Gainer scan analyzed %d symbols (top %d by 24h change)", scanned, top_n)
+            logger.info(
+                "Gainer scan %s analyzed %d symbols (top %d by 24h change)",
+                market.value,
+                scanned,
+                top_n,
+            )
+        return scanned
+
+    async def _run_gainer_scan_once(self) -> None:
+        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
+        if not cfg.get("enabled", True):
+            return
+        top_n = int(cfg.get("top_n", 20))
+        min_vol = float(cfg.get("min_quote_volume_24h", 5_000_000))
+        min_chg = float(cfg.get("min_change_24h_pct", 5.0))
+        cooldown_min = float(cfg.get("rescan_cooldown_minutes", 30))
+        # 现货 + 合约各自扫描，覆盖 EVAA 这类仅有合约的币
+        await self._run_gainer_scan_market(
+            Market.SPOT,
+            top_n=top_n,
+            min_vol=min_vol,
+            min_chg=min_chg,
+            cooldown_min=cooldown_min,
+        )
+        fut_cfg = cfg.get("futures") or {}
+        if fut_cfg.get("enabled", True):
+            await self._run_gainer_scan_market(
+                Market.USDT_M,
+                top_n=int(fut_cfg.get("top_n", top_n)),
+                min_vol=float(fut_cfg.get("min_quote_volume_24h", min_vol)),
+                min_chg=float(fut_cfg.get("min_change_24h_pct", min_chg)),
+                cooldown_min=float(fut_cfg.get("rescan_cooldown_minutes", cooldown_min)),
+            )
 
     async def gainer_scan_loop(self, stop: asyncio.Event) -> None:
         cfg = self.config.get("runtime", {}).get("gainer_scan", {})
@@ -1520,7 +1644,7 @@ class LiveMonitor:
             return
         interval = float(cfg.get("interval_seconds", 900))
         logger.info(
-            "24h gainer scan started (every %.0fs, top %s, min vol %.1fM)",
+            "24h gainer scan started (spot+futures, every %.0fs, top %s, min vol %.1fM)",
             interval,
             cfg.get("top_n", 20),
             float(cfg.get("min_quote_volume_24h", 5_000_000)) / 1e6,
