@@ -10,6 +10,31 @@ binance:
   futures_base_url: "https://fapi.binance.com"
   request_delay: 0.05
 
+# 多交易所（行情已接入；下单可配 Demo API Key）
+# OKX Demo: Trade→Demo Trading→Demo API，请求头 x-simulated-trading:1
+# Bitget Demo: 切 Demo 模式建 Demo API Key，请求头 paptrading:1
+exchanges:
+  best_price: true
+  preference: [binance, okx, bitget]
+  binance:
+    enabled: true
+  okx:
+    enabled: true
+    demo: true
+    base_url: "https://www.okx.com"
+    # api_key / api_secret / passphrase 或环境变量 OKX_API_KEY / OKX_API_SECRET / OKX_PASSPHRASE
+    api_key: ""
+    api_secret: ""
+    passphrase: ""
+  bitget:
+    enabled: true
+    demo: true
+    base_url: "https://api.bitget.com"
+    # 或 BITGET_API_KEY / BITGET_API_SECRET / BITGET_PASSPHRASE
+    api_key: ""
+    api_secret: ""
+    passphrase: ""
+
 markets:
   spot:
     enabled: true
