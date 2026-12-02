@@ -1,0 +1,185 @@
+# 临时诊断：VPS 上验证 OKX/Bitget 行情、Demo 密钥注入、账户余额（不改仓位）
+name: Diagnose OKX Bitget
+
+on:
+  push:
+    branches: [cursor/diagnose-okx-bitget-6735]
+  workflow_dispatch: {}
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe OKX/Bitget on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # 用 base64 避免 SSH heredoc 转义问题
+          SCRIPT_B64=$(base64 -w0 <<'REMOTE'
+          set -euo pipefail
+          echo "=== cwd ===" "$PWD"
+          echo "=== git HEAD ==="
+          git rev-parse --short HEAD
+          git log -1 --oneline
+          echo
+          echo "=== compose ps ==="
+          docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}'
+          echo
+          echo "=== env key presence (length only) ==="
+          # shellcheck disable=SC1091
+          set -a && source .env && set +a
+          for name in OKX_DEMO_API_KEY OKX_DEMO_API_SECRET OKX_DEMO_PASSPHRASE \
+                      BITGET_DEMO_API_KEY BITGET_DEMO_API_SECRET BITGET_DEMO_PASSPHRASE; do
+            eval "val=\${$name:-}"
+            if [ -n "$val" ]; then
+              echo "$name=set len=${#val}"
+            else
+              echo "$name=MISSING"
+            fi
+          done
+          echo
+          echo "=== config exchanges snippet ==="
+          sed -n '/^exchanges:/,/^markets:/p' config.yaml | head -n 40
+          echo
+          echo "=== monitor logs: trading clients / exchanges ==="
+          docker logs binance-pump-monitor --since 2h 2>&1 \
+            | grep -Ein 'OKX trading|Bitget trading|exchange_traders|multi.exchange|exchanges ready|ExchangeRouter|trading client' \
+            | tail -n 40 || true
+          echo
+          echo "=== probe inside monitor container ==="
+          docker exec binance-pump-monitor python - <<'PY'
+          import os, traceback
+          from core.config import load_config
+          from exchanges import ExchangeId, MarketKind, build_market_clients, build_trading_clients
+          from exchanges.router import ExchangeRouter
+          import httpx
+          import base64, hashlib, hmac, json, time
+          from datetime import datetime, timezone
+
+          cfg = load_config()
+          print("CFG_EXCHANGES", cfg.get("exchanges"))
+
+          markets = build_market_clients(cfg)
+          print("MARKETS", [e.value for e in markets])
+          router = ExchangeRouter(markets, best_price=bool((cfg.get("exchanges") or {}).get("best_price", True)))
+          for base in ("BTC", "EVAA"):
+              try:
+                  avail = router.availability(base)
+                  print("AVAIL", base, {a.exchange.value: (a.spot, a.usdt_m) for a in avail})
+                  route = router.pick_entry(base, MarketKind.SPOT)
+                  if route:
+                      print("ROUTE", base, route.exchange.value, route.quote.buy_price, route.quote.native_symbol)
+                  else:
+                      print("ROUTE", base, None)
+              except Exception as e:
+                  print("ROUTE_FAIL", base, type(e).__name__, e)
+
+          traders = build_trading_clients(cfg)
+          print("TRADERS", {e.value: getattr(traders[e], "demo", None) for e in traders})
+          if ExchangeId.OKX not in traders:
+              print("OKX_TRADER_MISSING — check OKX_DEMO_* in .env and okx.enabled/demo")
+          if ExchangeId.BITGET not in traders:
+              print("BITGET_TRADER_MISSING — check BITGET_DEMO_* in .env and bitget.enabled/demo")
+
+          # --- OKX balance ---
+          if ExchangeId.OKX in traders:
+              t = traders[ExchangeId.OKX]
+              try:
+                  path = "/api/v5/account/balance"
+                  body = ""
+                  ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+                  prehash = f"{ts}GET{path}{body}"
+                  sign = base64.b64encode(
+                      hmac.new(t.api_secret.encode(), prehash.encode(), hashlib.sha256).digest()
+                  ).decode()
+                  headers = {
+                      "OK-ACCESS-KEY": t.api_key,
+                      "OK-ACCESS-SIGN": sign,
+                      "OK-ACCESS-TIMESTAMP": ts,
+                      "OK-ACCESS-PASSPHRASE": t.passphrase,
+                      "Content-Type": "application/json",
+                  }
+                  if t.demo:
+                      headers["x-simulated-trading"] = "1"
+                  with httpx.Client(timeout=20.0) as c:
+                      resp = c.get(f"{t.base_url}{path}", headers=headers)
+                      data = resp.json()
+                  print("OKX_BALANCE_HTTP", resp.status_code, "code", data.get("code"), "msg", data.get("msg"))
+                  if str(data.get("code")) == "0":
+                      rows = (data.get("data") or [{}])[0].get("details") or []
+                      usdt = [r for r in rows if str(r.get("ccy", "")).upper() == "USDT"]
+                      print("OKX_USDT", usdt[0] if usdt else "no USDT row; details_n=", len(rows))
+                      if not usdt and rows:
+                          top = sorted(rows, key=lambda r: float(r.get("eq") or 0), reverse=True)[:5]
+                          print("OKX_TOP", [{k: r.get(k) for k in ("ccy", "eq", "availBal", "cashBal")} for r in top])
+                      total_eq = (data.get("data") or [{}])[0].get("totalEq")
+                      print("OKX_TOTAL_EQ", total_eq)
+                  else:
+                      print("OKX_BALANCE_FAIL", data)
+              except Exception as e:
+                  print("OKX_BALANCE_EXC", type(e).__name__, e)
+                  traceback.print_exc()
+
+          # --- Bitget spot assets ---
+          if ExchangeId.BITGET in traders:
+              t = traders[ExchangeId.BITGET]
+              try:
+                  path = "/api/v2/spot/account/assets"
+                  body = ""
+                  ts = str(int(time.time() * 1000))
+                  msg = f"{ts}GET{path}{body}"
+                  sign = base64.b64encode(
+                      hmac.new(t.api_secret.encode(), msg.encode(), hashlib.sha256).digest()
+                  ).decode()
+                  headers = {
+                      "ACCESS-KEY": t.api_key,
+                      "ACCESS-SIGN": sign,
+                      "ACCESS-TIMESTAMP": ts,
+                      "ACCESS-PASSPHRASE": t.passphrase,
+                      "Content-Type": "application/json",
+                      "locale": "en-US",
+                  }
+                  if t.demo:
+                      headers["paptrading"] = "1"
+                  with httpx.Client(timeout=20.0) as c:
+                      resp = c.get(f"{t.base_url}{path}", headers=headers)
+                      data = resp.json()
+                  print("BITGET_BALANCE_HTTP", resp.status_code, "code", data.get("code"), "msg", data.get("msg"))
+                  if str(data.get("code")) in ("00000", "0"):
+                      rows = data.get("data") or []
+                      usdt = [r for r in rows if str(r.get("coin", "")).upper() == "USDT"]
+                      print("BITGET_USDT", usdt[0] if usdt else "no USDT row; assets_n=", len(rows))
+                      if not usdt and rows:
+                          top = sorted(rows, key=lambda r: float(r.get("available") or r.get("availableBalance") or 0), reverse=True)[:5]
+                          print("BITGET_TOP", top)
+                  else:
+                      print("BITGET_BALANCE_FAIL", data)
+              except Exception as e:
+                  print("BITGET_BALANCE_EXC", type(e).__name__, e)
+                  traceback.print_exc()
+          print("=== probe done ===")
+          PY
+          echo
+          echo "=== done ==="
+          REMOTE
+          )
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail; cd $DEPLOY_DIR; echo '$SCRIPT_B64' | base64 -d | bash"
