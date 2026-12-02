@@ -42,6 +42,31 @@ class UpbitListingEvent:
     raw: dict[str, Any] | None = None
 
 
+def format_upbit_telegram(
+    *,
+    title: str,
+    url: str,
+    rows: list[tuple[str, bool, bool]],
+) -> str:
+    """特殊标记的 Upbit 来源告警文案（每条公告只发一次）。"""
+    lines = [
+        "🇰🇷 [UPBIT] 上币公告",
+        title,
+    ]
+    for symbol, on_spot, on_fut in rows:
+        if on_spot or on_fut:
+            action = "将尝试开仓"
+        else:
+            action = "币安无交易对·仅告警"
+        lines.append(
+            f"• {symbol}  spot={'Y' if on_spot else 'N'}  "
+            f"futures={'Y' if on_fut else 'N'}  ({action})"
+        )
+    if url:
+        lines.append(url)
+    return "\n".join(lines)
+
+
 class UpbitListingDetector:
     """轮询 Upbit 公告；仅对新 notice 提取上币 ticker。"""
 

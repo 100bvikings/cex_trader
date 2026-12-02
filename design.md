@@ -397,6 +397,7 @@ exchangeInfo diff  → symbol 首次 TRADING  → LISTING_LIVE（S 级，可买�
 - 轮询 `api-manager.upbit.com` 交易类公告（默认约 5s；公告页无官方严限频，CDN≈1s 缓存）
 - 匹配「Market Support / 신규 거래지원」且含 KRW（可配）
 - 从标题括号提取 ticker → 币安 `BASEUSDT`
+- **来源告警**：`🇰🇷 [UPBIT]` 特殊标记；**无论是否开仓都推 TG 一次**（按 notice id）；seen 后后续轮询静默
 - **现货/合约有 TRADING 则强制开多**（`alert_type=UPBIT_LISTING`），忽略评分、1h、MTF、追高等门槛
 - 首次启动只记 seen，避免历史公告回放开仓
 - 平仓仍走现有 position patrol / sell_risk
