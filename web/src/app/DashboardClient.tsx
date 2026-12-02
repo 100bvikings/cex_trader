@@ -71,7 +71,7 @@ export default function DashboardClient({
       if (showLoading) setLoading(true);
       // 总览：资产按所选所；告警/成交按 venue 过滤（策略仍共享）
       const boot = apiFetch<DashboardBootstrap>(
-        "/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20",
+        `/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20&venue=${encodeURIComponent(venueQuery)}`,
       );
       const port = apiFetch<{
         total_usdt?: number;

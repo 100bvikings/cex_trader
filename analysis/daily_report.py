@@ -49,6 +49,7 @@ def fetch_sell_trades_for_day(
     run_id: str = "live",
     modes: tuple[str, ...] | list[str] | None = None,
     require_exchange_order: bool = True,
+    exchange: str | None = None,
 ) -> list[sqlite3.Row]:
     """按日拉取平仓成交。默认只统计币安 Demo/实盘且带 exchange_order_id 的单。"""
     date_expr = sqlite_shanghai_date("signal_time")
@@ -64,6 +65,9 @@ def fetch_sell_trades_for_day(
     params: list[Any] = [*use_modes, *CLOSE_SIDES, report_date, run_id]
     if require_exchange_order:
         sql += " AND exchange_order_id IS NOT NULL AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"
+    if exchange and exchange not in ("all", ""):
+        sql += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+        params.append(exchange.lower())
     sql += " ORDER BY signal_time ASC, id ASC"
     return conn.execute(sql, params).fetchall()
 
@@ -123,12 +127,17 @@ def build_items_for_day(
     report_date: str,
     *,
     run_id: str = "live",
+    exchange: str | None = None,
 ) -> list[dict[str, Any]]:
-    sells = fetch_sell_trades_for_day(conn, report_date, run_id=run_id)
+    sells = fetch_sell_trades_for_day(
+        conn, report_date, run_id=run_id, exchange=exchange
+    )
     items: list[dict[str, Any]] = []
     for sell in sells:
         item = build_round_trip_item(conn, sell)
         if item:
+            if "exchange" in sell.keys():
+                item["exchange"] = sell["exchange"] or "binance"
             items.append(item)
     return items
 

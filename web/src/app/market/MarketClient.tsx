@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import HotRadarTicker from "@/components/HotRadarTicker";
 import ListPagination, { PageSize } from "@/components/ListPagination";
-import { useVenueTitle } from "@/context/VenueContext";
+import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import { prefetchChart } from "@/lib/chartCache";
 import { displaySymbol, fmtCap, fmtPct, fmtPrice, fmtTime } from "@/lib/format";
@@ -98,6 +98,7 @@ export default function MarketClient({
   initialPage?: QuotesPage | null;
 }) {
   const router = useRouter();
+  const { venueQuery } = useVenue();
   const venueTitle = useVenueTitle();
   const [tickerQuotes, setTickerQuotes] = useState<MarketQuote[]>(initialHot ?? []);
   const [pageData, setPageData] = useState<QuotesPage | null>(initialPage ?? null);
@@ -116,16 +117,17 @@ export default function MarketClient({
   }, [search]);
 
   useEffect(() => {
-    apiFetch<MarketQuote[]>("/api/market/hot?limit=40")
+    const hotUrl = `/api/market/hot?limit=40&venue=${encodeURIComponent(venueQuery)}`;
+    apiFetch<MarketQuote[]>(hotUrl)
       .then(setTickerQuotes)
       .catch(() => {});
     const t = setInterval(() => {
-      apiFetch<MarketQuote[]>("/api/market/hot?limit=40")
+      apiFetch<MarketQuote[]>(hotUrl)
         .then(setTickerQuotes)
         .catch(() => {});
     }, 10000);
     return () => clearInterval(t);
-  }, []);
+  }, [venueQuery]);
 
   const loadPage = useCallback(() => {
     const offset = (page - 1) * pageSize;
@@ -136,6 +138,7 @@ export default function MarketClient({
       order_dir: sortDir,
       limit: String(pageSize),
       offset: String(offset),
+      venue: venueQuery,
     });
     if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
     setLoading(true);
@@ -143,7 +146,7 @@ export default function MarketClient({
       .then(setPageData)
       .catch(() => setPageData({ items: [], total: 0, limit: pageSize, offset }))
       .finally(() => setLoading(false));
-  }, [tab, sortKey, sortDir, page, pageSize, debouncedSearch]);
+  }, [tab, sortKey, sortDir, page, pageSize, debouncedSearch, venueQuery]);
 
   useEffect(() => {
     loadPage();
@@ -153,7 +156,7 @@ export default function MarketClient({
 
   useEffect(() => {
     setPage(1);
-  }, [sortKey, sortDir, pageSize, debouncedSearch, tab]);
+  }, [sortKey, sortDir, pageSize, debouncedSearch, tab, venueQuery]);
 
   useEffect(() => {
     const next = defaultSortForTab(tab);
@@ -192,9 +195,7 @@ export default function MarketClient({
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">行情</h1>
           <p className="mt-1 text-xs text-bn-muted sm:text-sm">
-            {venueTitle} · {activeTab.desc}
-            {" · "}
-            监控快照暂仍为币安源；开仓告警已按所择优隔离
+            {venueTitle} · {activeTab.desc} · 行情按所选交易所隔离
           </p>
         </div>
         <input
@@ -241,7 +242,7 @@ export default function MarketClient({
                     key={q.symbol}
                     type="button"
                     onClick={() => router.push(`/symbol/${q.symbol}`)}
-                    onMouseEnter={() => prefetchChart(q.symbol, "5m")}
+                    onMouseEnter={() => prefetchChart(q.symbol, "5m", "spot", venueQuery)}
                     className="flex w-full items-start justify-between gap-3 rounded-lg border border-bn-border/80 bg-bn-bg/40 p-3 text-left"
                   >
                     <div className="min-w-0">
@@ -315,7 +316,7 @@ export default function MarketClient({
                         key={q.symbol}
                         role="link"
                         tabIndex={0}
-                        onMouseEnter={() => prefetchChart(q.symbol, "5m")}
+                        onMouseEnter={() => prefetchChart(q.symbol, "5m", "spot", venueQuery)}
                         onClick={() => router.push(`/symbol/${q.symbol}`)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {

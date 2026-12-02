@@ -39,12 +39,19 @@ def fetch_daily_report(
     limit: int = 10,
     offset: int = 0,
     run_id: str = "live",
+    exchange: str | None = None,
 ) -> dict[str, Any]:
     live = is_today(report_date)
+    venue = (exchange or "").strip().lower() or None
+    if venue in ("all", ""):
+        venue = None
 
     with db.session() as conn:
-        if live:
-            items_all = build_items_for_day(conn, report_date, run_id=run_id)
+        # 按所过滤时始终从成交实时算（历史落库表无 exchange 维度）
+        if live or venue:
+            items_all = build_items_for_day(
+                conn, report_date, run_id=run_id, exchange=venue
+            )
             summary = summarize_items(items_all)
             pie = pie_by_symbol(items_all)
             total = len(items_all)
@@ -52,6 +59,7 @@ def fetch_daily_report(
             return {
                 "date": report_date,
                 "live": True,
+                "venue": venue or "all",
                 "summary": _summary_dict(summary, report_date=report_date, live=True),
                 "items": page_items,
                 "total": total,
@@ -74,6 +82,7 @@ def fetch_daily_report(
             return {
                 "date": report_date,
                 "live": False,
+                "venue": "all",
                 "summary": _summary_dict(
                     summary,
                     report_date=report_date,
@@ -86,7 +95,9 @@ def fetch_daily_report(
             }
 
         # 历史日尚未落库：按需实时计算（如补跑前）
-        items_all = build_items_for_day(conn, report_date, run_id=run_id)
+        items_all = build_items_for_day(
+            conn, report_date, run_id=run_id, exchange=venue
+        )
         summary = summarize_items(items_all)
         pie = pie_by_symbol(items_all)
         total = len(items_all)
@@ -94,6 +105,7 @@ def fetch_daily_report(
         return {
             "date": report_date,
             "live": True,
+            "venue": venue or "all",
             "summary": _summary_dict(summary, report_date=report_date, live=True),
             "items": page_items,
             "total": total,
@@ -107,8 +119,61 @@ def fetch_report_dates(
     limit: int = 30,
     offset: int = 0,
     run_id: str = "live",
+    exchange: str | None = None,
 ) -> dict[str, Any]:
     today = shanghai_today()
+    venue = (exchange or "").strip().lower() or None
+    if venue in ("all", ""):
+        venue = None
+
+    # 按所过滤时：历史落库无 exchange 维度，改为从成交实时汇总日期列表
+    if venue:
+        with db.session() as conn:
+            live_items = build_items_for_day(
+                conn, today, run_id=run_id, exchange=venue
+            )
+            live_summary = summarize_items(live_items)
+            # 用已有日报日期作骨架，逐日按所重算摘要（限制条数）
+            rows = db.list_daily_report_dates(conn, limit=limit, offset=offset)
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                d = str(r["report_date"])
+                if d == today:
+                    continue
+                day_items = build_items_for_day(
+                    conn, d, run_id=run_id, exchange=venue
+                )
+                s = summarize_items(day_items)
+                if int(s["closed_count"]) <= 0:
+                    continue
+                items.append(
+                    {
+                        "report_date": d,
+                        "total_pnl_usdt": s["total_pnl_usdt"],
+                        "closed_count": s["closed_count"],
+                        "win_count": s["win_count"],
+                        "loss_count": s["loss_count"],
+                        "generated_at": None,
+                        "live": True,
+                        "venue": venue,
+                    }
+                )
+        if offset == 0:
+            items.insert(
+                0,
+                {
+                    "report_date": today,
+                    "total_pnl_usdt": live_summary["total_pnl_usdt"],
+                    "closed_count": live_summary["closed_count"],
+                    "win_count": live_summary["win_count"],
+                    "loss_count": live_summary["loss_count"],
+                    "generated_at": None,
+                    "live": True,
+                    "venue": venue,
+                },
+            )
+        return {"items": items, "total": len(items), "venue": venue}
+
     with db.session() as conn:
         rows = db.list_daily_report_dates(conn, limit=limit, offset=offset)
         total = db.count_daily_reports(conn)
@@ -127,7 +192,9 @@ def fetch_report_dates(
 
     if offset == 0 and not any(i["report_date"] == today for i in items):
         with db.session() as conn:
-            live_items = build_items_for_day(conn, today, run_id=run_id)
+            live_items = build_items_for_day(
+                conn, today, run_id=run_id, exchange=venue
+            )
             live_summary = summarize_items(live_items)
         items.insert(
             0,
