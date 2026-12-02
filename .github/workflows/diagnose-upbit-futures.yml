@@ -2,6 +2,8 @@
 name: Diagnose upbit futures
 
 on:
+  push:
+    branches: [cursor/diagnose-upbit-vps-run-6735]
   workflow_dispatch: {}
 
 jobs:
@@ -86,8 +88,8 @@ jobs:
              echo
              echo '=== recent Upbit / gainer / futures logs ==='
              docker logs binance-pump-monitor --since 30m 2>&1 \
-               | grep -Ein 'Upbit|gainer|usdt_m|EVAA|403|futures LISTING|FORCE|mark' \
-               | tail -n 80 || true
+               | grep -Ein 'Upbit|gainer|usdt_m|EVAA|403|futures LISTING|FORCE|mark|Gainer scan' \
+               | tail -n 100 || true
              echo
              echo '=== done ==='
             "
