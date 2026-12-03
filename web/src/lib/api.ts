@@ -1,10 +1,22 @@
 // 浏览器走同源 /api/*（Next.js 代理到 api 容器）
 
 const AUTH_COOKIE = "dashboard_auth";
+const AUTH_STORAGE_KEY = "auth_header";
 
 export function getAuthHeader(): string | null {
   if (typeof window === "undefined") return null;
-  return sessionStorage.getItem("auth_header");
+  try {
+    const fromSession = sessionStorage.getItem(AUTH_STORAGE_KEY);
+    if (fromSession) return fromSession;
+    const fromLocal = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (fromLocal) {
+      sessionStorage.setItem(AUTH_STORAGE_KEY, fromLocal);
+      return fromLocal;
+    }
+  } catch {
+    /* private mode / blocked storage */
+  }
+  return null;
 }
 
 function basicAuthHeader(username: string, password: string): string {
@@ -18,21 +30,74 @@ function basicAuthHeader(username: string, password: string): string {
 }
 
 function setAuthCookie(token: string) {
-  document.cookie = `${AUTH_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=86400; SameSite=Lax`;
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  document.cookie = `${AUTH_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=86400; SameSite=Lax${secure}`;
 }
 
 function clearAuthCookie() {
-  document.cookie = `${AUTH_COOKIE}=; path=/; max-age=0`;
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  document.cookie = `${AUTH_COOKIE}=; path=/; max-age=0; SameSite=Lax${secure}`;
+}
+
+function persistAuthHeader(header: string) {
+  try {
+    sessionStorage.setItem(AUTH_STORAGE_KEY, header);
+    localStorage.setItem(AUTH_STORAGE_KEY, header);
+  } catch {
+    /* ignore */
+  }
+}
+
+function readAuthCookieToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.match(/(?:^|;\s*)dashboard_auth=([^;]+)/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+/** Restore Authorization from cookie / localStorage into sessionStorage. */
+export function hydrateAuthFromStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  const existing = getAuthHeader();
+  if (existing) {
+    // Keep middleware cookie in sync with storage (e.g. after localStorage restore).
+    const token = existing.replace(/^Basic /, "");
+    if (token && !readAuthCookieToken()) {
+      setAuthCookie(token);
+    }
+    return true;
+  }
+  const cookieToken = readAuthCookieToken();
+  if (cookieToken) {
+    persistAuthHeader(`Basic ${cookieToken}`);
+    return true;
+  }
+  return false;
 }
 
 export function setAuth(username: string, password: string) {
   const header = basicAuthHeader(username, password);
-  sessionStorage.setItem("auth_header", header);
+  persistAuthHeader(header);
   setAuthCookie(header.replace(/^Basic /, ""));
 }
 
 export function clearAuth() {
-  sessionStorage.removeItem("auth_header");
+  try {
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
   clearAuthCookie();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("auth:logout"));
@@ -67,8 +132,17 @@ export async function verifyLogin(username: string, password: string): Promise<v
     }
     throw new Error(message);
   }
-  sessionStorage.setItem("auth_header", authorization);
+  persistAuthHeader(authorization);
   setAuthCookie(authorization.replace(/^Basic /, ""));
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -81,12 +155,16 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     },
   });
   if (res.status === 401) {
-    clearAuth();
-    throw new Error("Unauthorized");
+    // Only wipe credentials when we actually sent them — unauthenticated
+    // races (e.g. VenueProvider before hydrate) must not log the user out.
+    if (auth) {
+      clearAuth();
+    }
+    throw new ApiError("Unauthorized", 401);
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    throw new ApiError(text || `HTTP ${res.status}`, res.status);
   }
   return res.json();
 }
