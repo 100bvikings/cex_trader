@@ -7,6 +7,7 @@ from analysis.daily_report import CLOSE_SIDES, EXCHANGE_TRADE_MODES, OPEN_SIDES
 
 def test_modes() -> None:
     assert "binance_demo" in EXCHANGE_TRADE_MODES
+    assert "venue" in EXCHANGE_TRADE_MODES
     assert "paper" not in EXCHANGE_TRADE_MODES
     assert "sell" in CLOSE_SIDES
     assert "close_long" in CLOSE_SIDES
