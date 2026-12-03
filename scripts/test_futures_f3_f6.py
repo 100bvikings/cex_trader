@@ -45,6 +45,7 @@ def main() -> None:
                     "long": {"enabled": False},
                     "short": {
                         "enabled": True,
+                        "modes": ["exhaustion"],
                         "mode": "exhaustion",
                         "pump_alert_types": ["PUMP_USDT_M"],
                         "pump_lookback_hours": 6,

@@ -65,8 +65,8 @@ def short_exhaustion_enabled(config: dict[str, Any]) -> bool:
     modes = trig.get("modes")
     if modes is not None:
         return "exhaustion" in set(modes)
-    # 默认保留衰竭开空
-    return str(trig.get("mode", "exhaustion")) == "exhaustion"
+    # 默认开空走 technical（4h+1h）；泵后回撤需显式 mode/modes=exhaustion
+    return str(trig.get("mode", "technical")) == "exhaustion"
 
 
 def technical_opens_enabled(config: dict[str, Any]) -> bool:
@@ -131,16 +131,20 @@ def check_short_exhaustion(
     now: datetime,
     config: dict[str, Any],
 ) -> FuturesOpenIntent | None:
+    """泵后回撤开空（可选）。pump_lookback_hours<=0 表示不限时窗。
+
+    默认配置已改为只用技术开空（4h 趋势 + 1h 形态），本路径需 modes 含 exhaustion。
+    """
     if not short_exhaustion_enabled(config):
         return None
     trig = short_triggers(config)
     mode = str(trig.get("mode", "exhaustion"))
-    if mode != "exhaustion" and "exhaustion" not in set(trig.get("modes") or ["exhaustion"]):
+    if mode != "exhaustion" and "exhaustion" not in set(trig.get("modes") or []):
         return None
     prev = store.get(symbol)
     if not prev:
         return None
-    lookback = float(trig.get("pump_lookback_hours", 6))
+    lookback = float(trig.get("pump_lookback_hours", 0) or 0)
     signal_time = prev.get("time")
     if isinstance(signal_time, str):
         try:
@@ -151,7 +155,8 @@ def check_short_exhaustion(
         signal_time = signal_time.replace(tzinfo=timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    if now - signal_time > timedelta(hours=lookback):
+    # lookback<=0：取消「N 小时内」限制，只看回撤幅度
+    if lookback > 0 and now - signal_time > timedelta(hours=lookback):
         store.pop(symbol, None)
         return None
     peak = float(prev.get("peak_price") or 0)

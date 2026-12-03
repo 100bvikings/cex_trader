@@ -502,8 +502,8 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                     {
                         "title": "方向原则",
                         "body": (
-                            "合约多空同时启用，不设固定偏好；由告警跟多、泵后衰竭开空、"
-                            "以及 K 线/均线/斐波那契/RSI/量能技术共振共同决定方向。"
+                            "合约多空同时启用，不设固定偏好；开多可由告警跟多 + 技术共振，"
+                            "开空默认只走技术：4h 确认下跌趋势、1h 确认形态/均线结构。"
                             "多空共振分数接近时观望，避免强行偏多或偏空。"
                         ),
                         "items": [
@@ -518,7 +518,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "label": "开空",
                                 "value": (
                                     f"{'开启' if fut_short.get('enabled', True) else '关闭'} · "
-                                    f"模式 {', '.join(fut_short.get('modes') or ['exhaustion', 'technical'])}"
+                                    f"模式 {', '.join(fut_short.get('modes') or ['technical'])}"
                                 ),
                             },
                             {
@@ -570,11 +570,10 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         ],
                     },
                     {
-                        "title": "泵后衰竭开空",
+                        "title": "开空规则（默认）",
                         "body": (
-                            f"记录 PUMP_USDT_M/RESONANCE 峰值后，"
-                            f"{fut_short.get('pump_lookback_hours', 6)} 小时内回撤 ≥ "
-                            f"{fut_short.get('pullback_pct', 8)}% 则开空。"
+                            "默认不做「泵后 N 小时回撤」开空。"
+                            "仅当 4h 确认为下跌趋势，且 1h 出现看跌技术形态/均线结构共振时开空。"
                         ),
                     },
                 ],

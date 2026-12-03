@@ -514,10 +514,12 @@ trading:
         min_score: 72
       short:
         enabled: true
-        modes: [exhaustion, technical]
-        mode: exhaustion
+        # 开空只走技术：4h 确认下跌趋势 + 1h 技术形态（不再用泵后 N 小时回撤）
+        modes: [technical]
+        mode: technical
+        # 以下泵后衰竭参数保留但默认不启用（modes 不含 exhaustion）
         pump_alert_types: [PUMP_USDT_M, RESONANCE]
-        pump_lookback_hours: 6
+        pump_lookback_hours: 0
         min_pump_score: 55
         pullback_pct: 8
     # 技术共振开仓：必须均线结构 + K 线形态同时满足
