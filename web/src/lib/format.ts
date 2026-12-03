@@ -85,16 +85,37 @@ export function fmtUsd(n: number) {
   return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-/** 页面展示用：USDT 交易对去掉后缀，现金仍显示 USDT */
+const CASH_SYMBOLS = new Set([
+  "USDT",
+  "USDT-M",
+  "USDC",
+  "USD",
+  "FDUSD",
+  "TUSD",
+  "BUSD",
+  "USDP",
+  "DAI",
+  "USD1",
+  "USDE",
+  "USDD",
+]);
+
+/** 现金/稳定币：总览不链到交易对页 */
+export function isCashSymbol(symbol: string) {
+  return CASH_SYMBOLS.has(symbol.toUpperCase());
+}
+
+/** 页面展示用：USDT 交易对去掉后缀，现金仍显示原名 */
 export function displaySymbol(symbol: string) {
-  if (symbol === "USDT") return "USDT";
-  return symbol.replace(/USDT$/i, "");
+  const s = symbol.toUpperCase();
+  if (isCashSymbol(s)) return s === "USDT-M" ? "USDT-M" : s;
+  return s.replace(/USDT$/i, "");
 }
 
 /** API / 路由用：补全 USDT 后缀 */
 export function tradingPair(symbol: string) {
   const s = symbol.toUpperCase();
-  if (s === "USDT") return s;
+  if (isCashSymbol(s)) return s;
   return s.endsWith("USDT") ? s : `${s}USDT`;
 }
 

@@ -25,6 +25,8 @@ class VenueBalance:
     asset: str
     free: float
     locked: float = 0.0
+    # 交易所已折算的 USDT/USD 估值（OKX eqUsd、Bitget usdValue）
+    value_usdt: float | None = None
 
     @property
     def total(self) -> float:
@@ -51,6 +53,11 @@ class VenueAccountSummary:
                 "free": b.free,
                 "locked": b.locked,
                 "total": b.total,
+                **(
+                    {"value_usdt": round(float(b.value_usdt), 8)}
+                    if b.value_usdt is not None
+                    else {}
+                ),
             }
             for b in self.balances
         ]
@@ -94,7 +101,9 @@ def fetch_okx_account(trading_client: Any) -> VenueAccountSummary:
         row0 = (data.get("data") or [{}])[0]
         details = row0.get("details") or []
         bals: list[VenueBalance] = []
-        spot_usdt = 0.0
+        spot_cash = 0.0
+        from trading.exchange_balances import USD_STABLE_ASSETS
+
         for r in details:
             ccy = str(r.get("ccy") or "").upper()
             if not ccy:
@@ -102,20 +111,33 @@ def fetch_okx_account(trading_client: Any) -> VenueAccountSummary:
             free = float(r.get("availBal") or 0)
             frozen = float(r.get("frozenBal") or 0)
             eq = float(r.get("eq") or 0)
+            eq_usd = float(r.get("eqUsd") or 0)
             if free <= 0 and frozen <= 0 and eq <= 0:
                 continue
-            bals.append(VenueBalance(asset=ccy, free=free, locked=frozen))
-            if ccy == "USDT":
-                spot_usdt = free
+            bals.append(
+                VenueBalance(
+                    asset=ccy,
+                    free=free,
+                    locked=frozen,
+                    value_usdt=eq_usd if eq_usd > 0 else (eq if ccy in USD_STABLE_ASSETS else None),
+                )
+            )
+            if ccy in USD_STABLE_ASSETS:
+                # 现金口径：稳定币可用余额合计（USDT/USDC/USD…）
+                spot_cash += free
         equity = float(row0.get("totalEq") or 0) or None
         return VenueAccountSummary(
             exchange=ExchangeId.OKX,
             demo=demo,
             connected=True,
             equity_usdt=equity,
-            spot_usdt=spot_usdt,
+            spot_usdt=spot_cash,
             futures_usdt=None,
-            balances=sorted(bals, key=lambda b: b.total, reverse=True)[:30],
+            balances=sorted(
+                bals,
+                key=lambda b: float(b.value_usdt or b.total),
+                reverse=True,
+            )[:30],
         )
     except Exception as exc:
         logger.warning("OKX account fetch failed: %s", exc)
@@ -164,7 +186,10 @@ def fetch_bitget_account(trading_client: Any) -> VenueAccountSummary:
             )
         rows = data.get("data") or []
         bals: list[VenueBalance] = []
-        spot_usdt = 0.0
+        spot_cash = 0.0
+        valued = 0.0
+        from trading.exchange_balances import USD_STABLE_ASSETS
+
         for r in rows:
             coin = str(r.get("coin") or "").upper()
             if not coin:
@@ -173,18 +198,44 @@ def fetch_bitget_account(trading_client: Any) -> VenueAccountSummary:
             frozen = float(r.get("frozen") or r.get("locked") or 0)
             if free <= 0 and frozen <= 0:
                 continue
-            bals.append(VenueBalance(asset=coin, free=free, locked=frozen))
-            if coin == "USDT":
-                spot_usdt = free
-        equity = spot_usdt  # spot-only for now
+            # Bitget 字段名因版本可能是 usdValue / usdtValue
+            raw_usd = r.get("usdValue")
+            if raw_usd is None:
+                raw_usd = r.get("usdtValue")
+            try:
+                usd_v = float(raw_usd) if raw_usd is not None else None
+            except (TypeError, ValueError):
+                usd_v = None
+            if coin in USD_STABLE_ASSETS:
+                usd_v = free + frozen if usd_v is None else usd_v
+                spot_cash += free
+            bals.append(
+                VenueBalance(
+                    asset=coin,
+                    free=free,
+                    locked=frozen,
+                    value_usdt=usd_v,
+                )
+            )
+            if usd_v is not None and usd_v > 0:
+                valued += usd_v
+            elif coin in USD_STABLE_ASSETS:
+                valued += free + frozen
+
+        # 无 usdValue 时至少用稳定币合计，避免权益只显示 USDT free
+        equity = valued if valued > 0 else spot_cash
         return VenueAccountSummary(
             exchange=ExchangeId.BITGET,
             demo=demo,
             connected=True,
-            equity_usdt=equity if bals else 0.0,
-            spot_usdt=spot_usdt,
+            equity_usdt=round(equity, 2) if bals else 0.0,
+            spot_usdt=round(spot_cash, 2),
             futures_usdt=None,
-            balances=sorted(bals, key=lambda b: b.total, reverse=True)[:30],
+            balances=sorted(
+                bals,
+                key=lambda b: float(b.value_usdt or b.total),
+                reverse=True,
+            )[:30],
         )
     except Exception as exc:
         logger.warning("Bitget account fetch failed: %s", exc)
