@@ -127,7 +127,8 @@ def get_venue_ticker(
     market: str = "spot",
 ) -> dict[str, Any] | None:
     vid = _venue_id(venue)
-    base = symbol.upper().replace("USDT", "")
+    sym_u = symbol.upper()
+    base = sym_u[:-4] if sym_u.endswith("USDT") else sym_u
     kind = _kind(market)
     quotes = list_venue_quotes(
         config, venue=vid, market=market, search=base, limit=5, offset=0

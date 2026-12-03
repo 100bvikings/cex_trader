@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { fmtPct, fmtUsd, displaySymbol } from "@/lib/format";
+import { fmtPct, fmtUsd, displaySymbol, isCashSymbol } from "@/lib/format";
 
 export type Holding = {
   symbol: string;
@@ -156,10 +156,12 @@ export default function PortfolioCard({
         </div>
       )}
       <div className="mt-4 space-y-2">
-        {holdings.map((h) => (
+        {holdings.map((h) => {
+          const cash = isCashSymbol(h.symbol);
+          return (
           <div key={h.symbol}>
             <div className="mb-1 flex items-center justify-between text-sm">
-              {h.symbol === "USDT" ? (
+              {cash ? (
                 <span className="font-mono font-medium">{displaySymbol(h.symbol)}</span>
               ) : (
                 <Link
@@ -174,16 +176,18 @@ export default function PortfolioCard({
             <div className="flex items-center gap-2">
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-bn-bg">
                 <div
-                  className={`h-full rounded-full ${h.symbol === "USDT" ? "bg-bn-muted" : "bg-bn-yellow"}`}
-                  style={{ width: `${Math.min(100, h.weight_pct)}%` }}
+                  className={`h-full rounded-full ${cash ? "bg-bn-muted" : "bg-bn-yellow"}`}
+                  style={{ width: `${Math.min(100, Math.max(0, h.weight_pct))}%` }}
                 />
               </div>
-              <span className="w-10 text-right text-xs text-bn-muted">{h.weight_pct.toFixed(0)}%</span>
+              <span className="w-12 text-right text-xs text-bn-muted">
+                {Number.isFinite(h.weight_pct) ? `${h.weight_pct.toFixed(1)}%` : "—"}
+              </span>
             </div>
-            {h.symbol !== "USDT" && (
+            {!cash && (
               <div className="mt-0.5 flex justify-between text-xs text-bn-muted">
                 <span>
-                  {h.quantity.toPrecision(4)} @ {h.price.toPrecision(6)}
+                  {h.quantity.toPrecision(4)} @ {h.price > 0 ? h.price.toPrecision(6) : "—"}
                 </span>
                 {h.pnl_pct !== undefined && (
                   <span className={h.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}>
@@ -193,7 +197,8 @@ export default function PortfolioCard({
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
         {!holdings.length && (
           <div className="py-4 text-center text-sm text-bn-muted">暂无资产数据</div>
         )}

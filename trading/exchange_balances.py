@@ -74,9 +74,22 @@ def fetch_spot_account(config: dict[str, Any]) -> dict[str, Any] | None:
             client.close()
 
 
-# 按 1:1 计入权益的美元稳定币（Demo 初始金常见 USDT+USDC）
+# 按 1:1 计入权益的美元稳定币（Demo 初始金常见 USDT+USDC；OKX/Bitget 常见 USD）
+# 这些资产不应进入「开仓/持仓」列表，只作为现金展示。
 USD_STABLE_ASSETS = frozenset(
-    {"USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "USD1"}
+    {
+        "USDT",
+        "USDC",
+        "USD",
+        "FDUSD",
+        "TUSD",
+        "BUSD",
+        "USDP",
+        "DAI",
+        "USD1",
+        "USDE",
+        "USDD",
+    }
 )
 
 

@@ -77,6 +77,7 @@ def list_exchange_open_positions(
         return []
 
     from trading.exchange_balances import (
+        USD_STABLE_ASSETS,
         fetch_futures_position_risk,
         fetch_spot_asset_balances,
     )
@@ -89,13 +90,20 @@ def list_exchange_open_positions(
     if market_filter in (None, "spot"):
         local_spot = _local_spot_by_symbol(conn, run_id=run_id)
         assets = fetch_spot_asset_balances(config or {}, include_usdt=False) or []
-        symbols = [f"{str(a['asset']).upper()}USDT" for a in assets if a.get("asset")]
+        symbols = [
+            f"{str(a['asset']).upper()}USDT"
+            for a in assets
+            if a.get("asset") and str(a["asset"]).upper() not in USD_STABLE_ASSETS
+        ]
         marks = resolve_mark_prices(conn, symbols, rest, {}, market="spot") if symbols else {}
         for row in assets:
             asset = str(row.get("asset") or "").upper()
             qty = float(row.get("total") or 0)
             free = float(row.get("free") or 0)
             if not asset or qty <= 0:
+                continue
+            # 稳定币（含 USD）不当作开仓持仓
+            if asset in USD_STABLE_ASSETS:
                 continue
             symbol = f"{asset}USDT"
             price = float(marks.get(symbol) or 0)

@@ -41,6 +41,7 @@ from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
 from api.venues import build_venues_balances, build_venues_list
 from api.venue_market import get_venue_klines, get_venue_ticker, list_venue_quotes
+from api.venue_portfolio import build_venue_holdings, build_venue_open_positions
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
 from core.config_manager import ConfigManager
@@ -291,36 +292,7 @@ def create_app(
                 bal = build_venues_balances(_config, venue=venue_id)
                 items = bal.get("items") or []
                 row = items[0] if items else {}
-                equity = float(row.get("equity_usdt") or 0)
-                spot = float(row.get("spot_usdt") or 0)
-                fut = float(row.get("futures_usdt") or 0)
-                holdings = [
-                    {
-                        "symbol": f"{b['asset']}USDT" if b["asset"] not in ("USDT", "USDT-M") else b["asset"],
-                        "quantity": float(b.get("total") or 0),
-                        "price": 1.0 if b["asset"] in ("USDT", "USDC", "USDT-M") else 0.0,
-                        "value_usdt": float(b.get("total") or 0)
-                        if b["asset"] in ("USDT", "USDC", "FDUSD", "USDT-M")
-                        else 0.0,
-                        "weight_pct": 0.0,
-                        "exchange": venue_id,
-                    }
-                    for b in (row.get("balances") or [])
-                    if float(b.get("total") or 0) > 0
-                ]
-                return {
-                    "venue": venue_id,
-                    "cash_usdt": spot,
-                    "total_usdt": equity,
-                    "positions_value_usdt": max(0.0, equity - spot),
-                    "wallets": {"spot": spot, "usdt_m": fut},
-                    "spot_equity_usdt": spot,
-                    "futures_equity_usdt": fut,
-                    "holdings": holdings,
-                    "connected": bool(row.get("connected")),
-                    "demo": bool(row.get("demo")),
-                    "error": row.get("error"),
-                }
+                return build_venue_holdings(_config, venue=venue_id, account_row=row)
 
             initial = float(
                 _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
@@ -390,47 +362,14 @@ def create_app(
         venue_id = (venue or "all").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
-            # 非币安：用账户非稳定币余额合成持仓视图（暂无本地仓位表同步）
+            # 非币安：用账户非稳定币余额合成持仓视图（不含 USD/USDT 等现金）
             if venue_id and venue_id not in ("all", "binance", ""):
                 bal = build_venues_balances(_config, venue=venue_id)
                 items = bal.get("items") or []
                 row = items[0] if items else {}
-                out: list[dict[str, Any]] = []
-                pid = -1
-                for b in row.get("balances") or []:
-                    asset = str(b.get("asset") or "").upper()
-                    if asset in ("USDT", "USDC", "FDUSD", "USDT-M") or float(b.get("total") or 0) <= 0:
-                        continue
-                    qty = float(b.get("total") or 0)
-                    ticker = get_venue_ticker(
-                        _config,
-                        venue=venue_id,
-                        symbol=f"{asset}USDT",
-                        market="spot",
-                    )
-                    px = float((ticker or {}).get("price") or 0)
-                    value = qty * px if px > 0 else 0.0
-                    out.append(
-                        {
-                            "id": pid,
-                            "symbol": f"{asset}USDT",
-                            "market": "spot",
-                            "exchange": venue_id,
-                            "entry_price": px,
-                            "entry_cost_usdt": value,
-                            "quantity": qty,
-                            "peak_price": px,
-                            "entry_time": "",
-                            "mark_price": px,
-                            "value_usdt": round(value, 2),
-                            "pnl_usdt": 0.0,
-                            "pnl_pct": 0.0,
-                            "exchange_sourced": True,
-                            "local_mirrored": False,
-                        }
-                    )
-                    pid -= 1
-                return out
+                return build_venue_open_positions(
+                    _config, venue=venue_id, account_row=row
+                )
             with _db.session() as conn:
                 exchange_filter = None if venue_id in ("all", "") else venue_id
                 if is_exchange_execution(_config) and (
