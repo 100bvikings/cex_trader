@@ -36,6 +36,12 @@ from exchanges import (
     build_trading_clients,
 )
 from exchanges.alert_route import attach_venue_to_signal
+from exchanges.venue_exec import (
+    extract_order_id,
+    place_venue_spot_market_buy,
+    record_venue_fill_trade,
+    spot_buy_size_usdt,
+)
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -83,7 +89,7 @@ from core.trend_context import allow_long
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
-from trading.models import TradeSignal
+from trading.models import TradeRecord, TradeSignal
 from trading.mode_util import is_binance_demo, trading_mode
 from trading.wallets import DualWalletLedger
 
@@ -393,26 +399,40 @@ class LiveMonitor:
                 )
                 score.details["spot_scalp_reason"] = scalp.reason
 
-        # 非币安：在择优所下单，并本地记账带 exchange
+        # 非币安：只所内实下，禁止本地/币安 paper 开仓（持仓只认交易所余额）
         if venue != "binance":
-            try:
-                ex_id = ExchangeId(venue)
-            except ValueError:
-                ex_id = None
-            if ex_id and ex_id in self.exchange_traders:
-                try:
-                    base = symbol.upper().replace("USDT", "")
-                    paper_usdt = float(
-                        (self.config.get("trading") or {})
-                        .get("paper", {})
-                        .get("fixed_usdt", 500)
-                    )
-                    self.exchange_traders[ex_id].place_market_buy(
-                        market=XMarketKind.SPOT, base=base, quote_usdt=paper_usdt
-                    )
-                    logger.info("Venue BUY placed on %s for %s", venue, symbol)
-                except Exception as exc:
-                    logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
+            self._record_pump_alert(symbol, signal_time, metrics)
+            rec = self._open_venue_spot_buy(
+                conn,
+                venue=venue,
+                symbol=symbol,
+                price=price,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=level.value if hasattr(level, "value") else str(level),
+                score=float(score.total),
+                score_breakdown=score.to_dict() if hasattr(score, "to_dict") else {},
+                alert_id=alert_id,
+            )
+            if rec:
+                logger.info(
+                    "Venue BUY %s on %s @ %s $%s [%s]",
+                    symbol,
+                    venue,
+                    price,
+                    rec.cost_usdt,
+                    rec.order_no,
+                )
+                self._notify_trade(
+                    action="open",
+                    symbol=symbol,
+                    market="spot",
+                    side="BUY",
+                    price=price,
+                    rec=rec,
+                    alert_type=alert_type,
+                )
+            return
 
         ts = TradeSignal(
             symbol=symbol,
@@ -428,8 +448,8 @@ class LiveMonitor:
             prior_alert_chg_4h=prior_chg,
             prior_alert_hours_ago=prior_hours,
         )
-        # 本地记账直接写入执行所（开平仓绑定）
-        rec = self.paper.on_buy_signal(ts, conn, exchange=venue)
+        # 币安：走交易所执行器（实下后镜像流水；持仓 UI 仍以交易所为准）
+        rec = self.paper.on_buy_signal(ts, conn)
         self._record_pump_alert(symbol, signal_time, metrics)
         if rec:
             if alert_id:
@@ -497,6 +517,76 @@ class LiveMonitor:
                         )
                 except Exception as exc:
                     logger.info("Skip spot hedge %s: %s", symbol, exc)
+
+    def _open_venue_spot_buy(
+        self,
+        conn,
+        *,
+        venue: str,
+        symbol: str,
+        price: float,
+        signal_time: datetime,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+        score_breakdown: dict[str, Any] | None = None,
+        alert_id: int | None = None,
+    ) -> TradeRecord | None:
+        """OKX/Bitget 等：只所内市价买，禁止本地开仓；流水可记，持仓只认交易所。"""
+        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
+        quote = spot_buy_size_usdt(self.config)
+        try:
+            order = place_venue_spot_market_buy(
+                self.exchange_traders,
+                venue=venue,
+                base=base,
+                quote_usdt=quote,
+            )
+        except Exception as exc:
+            logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
+            return None
+        oid = extract_order_id(order if isinstance(order, dict) else None)
+        px = float(price) if price and price > 0 else 0.0
+        qty = (quote / px) if px > 0 else 0.0
+        try:
+            trade_id, order_no = record_venue_fill_trade(
+                self.db,
+                conn,
+                venue=venue,
+                symbol=symbol,
+                price=px or 0.0,
+                cost_usdt=quote,
+                quantity=qty,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=alert_level,
+                score=score,
+                score_breakdown=score_breakdown,
+                exchange_order_id=oid,
+                mode="venue",
+            )
+        except Exception as exc:
+            logger.warning(
+                "Venue BUY %s on %s filled but trade log failed: %s", symbol, venue, exc
+            )
+            return None
+        if alert_id and order_no:
+            try:
+                self.db.link_alert_trade(conn, alert_id, order_no)
+            except Exception:
+                pass
+        return TradeRecord(
+            id=trade_id,
+            symbol=symbol.upper(),
+            side="buy",
+            price=px,
+            quantity=qty,
+            cost_usdt=quote,
+            balance_after=0.0,
+            position_id=None,
+            order_no=order_no,
+            fee_usdt=0.0,
+        )
 
     def exchange_wallets(self) -> dict[str, float]:
         """Demo/实盘：从交易所读余额；本地 paper：读 DualWalletLedger。"""
@@ -807,20 +897,36 @@ class LiveMonitor:
         )
 
         if market == XMarketKind.SPOT:
-            # 非币安：若有交易客户端则尝试 demo/live；同时本地 paper 记账（资金隔离后续按 exchange 拆账本）
-            if ex != ExchangeId.BINANCE and ex in self.exchange_traders:
-                try:
-                    paper_usdt = float(
-                        (self.config.get("trading") or {})
-                        .get("paper", {})
-                        .get("fixed_usdt", 500)
+            # 非币安：只所内实下，禁止本地开仓
+            if ex != ExchangeId.BINANCE:
+                if ex not in self.exchange_traders:
+                    logger.warning("Upbit route %s: no trading client", ex.value)
+                    return False
+                rec = self._open_venue_spot_buy(
+                    conn,
+                    venue=ex.value,
+                    symbol=symbol,
+                    price=price,
+                    signal_time=signal_time,
+                    alert_type="UPBIT_LISTING",
+                    alert_level="S",
+                    score=float(score.total),
+                    score_breakdown=score.to_dict() if hasattr(score, "to_dict") else {},
+                    alert_id=alert_id,
+                )
+                if rec:
+                    self._notify_trade(
+                        action="open",
+                        symbol=symbol,
+                        market="spot",
+                        side="BUY",
+                        price=price,
+                        rec=rec,
+                        alert_type="UPBIT_LISTING",
+                        reason=reason,
                     )
-                    self.exchange_traders[ex].place_market_buy(
-                        market=market, base=base, quote_usdt=paper_usdt
-                    )
-                    logger.info("Upbit venue order placed on %s for %s", ex.value, base)
-                except Exception as exc:
-                    logger.warning("Upbit venue order %s failed: %s", ex.value, exc)
+                    return True
+                return False
             ts = TradeSignal(
                 symbol=symbol,
                 market="spot",
@@ -832,7 +938,7 @@ class LiveMonitor:
                 signal_time=signal_time,
                 reason=reason,
             )
-            rec = self.paper.on_buy_signal(ts, conn, exchange=ex.value)
+            rec = self.paper.on_buy_signal(ts, conn)
             if rec and alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
             if rec:
@@ -919,7 +1025,7 @@ class LiveMonitor:
                         alert_type=ev.event_type, alert_level=AlertLevel.S,
                         score=score, signal_time=ev.detected_at,
                     )
-                    rec = self.paper.on_buy_signal(ts, conn, exchange="binance")
+                    rec = self.paper.on_buy_signal(ts, conn)
                     if rec and alert_id:
                         self.db.link_alert_trade(conn, alert_id, rec.order_no)
                     if rec:

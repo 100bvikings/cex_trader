@@ -524,7 +524,7 @@ export default function PositionsPage() {
         <div>
           <h1 className="text-xl font-semibold sm:text-2xl">持仓</h1>
           <p className="mt-1 text-sm text-bn-muted">
-            {venueTitle} · 持仓与账户按所选交易所隔离
+            {venueTitle} · 持仓以交易所账户为准（禁止本地开仓）
             {!isAll && venueQuery !== "binance"
               ? " · 非币安平仓接口尚未接入"
               : ""}

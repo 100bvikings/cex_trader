@@ -194,25 +194,26 @@ class BitgetTradingClient:
         return headers
 
     def place_market_buy(self, *, market: MarketKind, base: str, quote_usdt: float) -> dict:
+        """现货市价买：size 为报价币(USDT)金额；force=ioc 避免挂单停在 SENT。"""
+        from exchanges.venue_exec import new_client_oid
+
         inst = self.market._ensure_cache(market).get(base.upper())
         if not inst:
             raise ValueError(f"Bitget no instrument {market.value} {base}")
         if market != MarketKind.SPOT:
             raise NotImplementedError("Bitget futures market buy via adapter pending; use spot for now")
+        if quote_usdt <= 0:
+            raise ValueError("quote_usdt must be > 0")
+        # Bitget v2: market buy 的 size = 花费的 quote 数量；市价单用 ioc
         body_obj = {
             "symbol": inst.native_symbol,
             "side": "buy",
             "orderType": "market",
-            "force": "gtc",
-            "size": str(round(quote_usdt, 4)),  # quote size for market buy on v2 spot
-        }
-        # Bitget v2 spot market buy often uses quoteOrderQty-like field
-        body_obj = {
-            "symbol": inst.native_symbol,
-            "side": "buy",
-            "orderType": "market",
-            "force": "gtc",
-            "size": str(round(quote_usdt, 4)),
+            "force": "ioc",
+            "size": f"{float(quote_usdt):.4f}".rstrip("0").rstrip(".")
+            if float(quote_usdt) >= 1
+            else f"{float(quote_usdt):.8f}".rstrip("0").rstrip("."),
+            "clientOid": new_client_oid("bg"),
         }
         body = json.dumps(body_obj)
         path = "/api/v2/spot/trade/place-order"
