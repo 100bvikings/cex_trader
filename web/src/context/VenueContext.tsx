@@ -8,7 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { apiFetchSafe } from "@/lib/api";
+import { apiFetchSafe, hydrateAuthFromStorage, isAuthed } from "@/lib/api";
 import {
   VENUE_ALL,
   VENUE_STORAGE_KEY,
@@ -52,6 +52,11 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const load = () => {
+      hydrateAuthFromStorage();
+      if (!isAuthed()) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
       apiFetchSafe<VenuesListResponse>("/api/venues")
         .then((res) => {
           if (cancelled) return;

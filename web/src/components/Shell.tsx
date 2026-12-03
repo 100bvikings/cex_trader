@@ -2,8 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { apiFetchSafe, clearAuth, isAuthed } from "@/lib/api";
-import { useEffect, useState } from "react";
+import {
+  ApiError,
+  apiFetchSafe,
+  clearAuth,
+  hydrateAuthFromStorage,
+  isAuthed,
+} from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
 import { VenueProvider } from "@/context/VenueContext";
 import VenueSelector from "@/components/VenueSelector";
 
@@ -71,6 +77,9 @@ function AppHeader({
   useEffect(() => {
     let cancelled = false;
     const load = () => {
+      // /api/health is public; still hydrate so sibling authenticated
+      // calls in this tree never race an empty sessionStorage.
+      hydrateAuthFromStorage();
       apiFetchSafe<{ trading_mode?: string; trading_mode_label?: string }>("/api/health")
         .then((res) => {
           if (cancelled || !res.trading_mode_label) return;
@@ -214,9 +223,18 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const isLogin = pathname === "/login";
   const [authReady, setAuthReady] = useState(false);
+  const verifiedRef = useRef(false);
 
   useEffect(() => {
     if (isLogin) {
+      // Leaving the app shell; allow a fresh verify after next login.
+      verifiedRef.current = false;
+      setAuthReady(true);
+      return;
+    }
+
+    // Already verified this session — keep navigating without re-auth.
+    if (verifiedRef.current && isAuthed()) {
       setAuthReady(true);
       return;
     }
@@ -225,32 +243,45 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     setAuthReady(false);
 
     (async () => {
-      if (!isAuthed()) {
-        const match = document.cookie.match(/(?:^|;\s*)dashboard_auth=([^;]+)/);
-        if (match?.[1]) {
-          sessionStorage.setItem("auth_header", `Basic ${decodeURIComponent(match[1])}`);
-        }
-      }
+      hydrateAuthFromStorage();
       if (!isAuthed()) {
         router.replace("/login");
         return;
       }
       try {
         await apiFetchSafe("/api/auth/verify", { method: "POST" });
-        if (!cancelled) setAuthReady(true);
-      } catch {
-        clearAuth();
-        if (!cancelled) router.replace("/login");
+        if (cancelled) return;
+        verifiedRef.current = true;
+        setAuthReady(true);
+      } catch (err) {
+        if (cancelled) return;
+        // Only force logout on real credential rejection. Network / 5xx
+        // during navigation must not wipe a valid session.
+        const unauthorized =
+          err instanceof ApiError
+            ? err.status === 401
+            : err instanceof Error && err.message === "Unauthorized";
+        if (unauthorized || !isAuthed()) {
+          clearAuth();
+          router.replace("/login");
+          return;
+        }
+        // Soft-fail: keep stored credentials and let the page load.
+        verifiedRef.current = true;
+        setAuthReady(true);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [isLogin, pathname, router]);
+    // Intentionally omit pathname: re-verify on every click was logging users out
+    // whenever /api/auth/verify blipped (502/timeout) mid-navigation.
+  }, [isLogin, router]);
 
   useEffect(() => {
     const onLogout = () => {
+      verifiedRef.current = false;
       if (!isLogin) {
         setAuthReady(false);
         router.replace("/login");
@@ -261,6 +292,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, [isLogin, router]);
 
   const logout = () => {
+    verifiedRef.current = false;
     clearAuth();
     router.push("/login");
   };
