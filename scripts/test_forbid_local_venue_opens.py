@@ -61,12 +61,17 @@ def test_record_venue_fill_has_no_position() -> None:
             opens = db.get_open_positions(conn, run_id="live", exchange="bitget")
             assert list(opens) == []
             row = conn.execute(
-                "SELECT side, exchange, position_id FROM trade_records WHERE id=?",
+                "SELECT side, exchange, position_id, mode FROM trade_records WHERE id=?",
                 (tid,),
             ).fetchone()
             assert row["side"] == "buy"
             assert row["exchange"] == "bitget"
+            assert row["mode"] == "venue"
             assert row["position_id"] is None
+            # 看板默认查询必须能看到 venue 成交（否则 Bitget 交易页空白）
+            listed = db.get_trades(conn, exchange="bitget", limit=10)
+            assert len(listed) == 1
+            assert listed[0]["id"] == tid
 
 
 def test_extract_order_id() -> None:

@@ -1387,21 +1387,31 @@ class Database:
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()
 
+    # 看板默认可见的成交 mode（含 OKX/Bitget 所内实下的 mode=venue）
+    DEFAULT_TRADE_MODES: tuple[str, ...] = (
+        "paper",
+        "binance_demo",
+        "live",
+        "live_futures",
+        "venue",
+    )
+
     @staticmethod
     def _trade_mode_clause(
         *,
         mode: str | None = None,
         modes: list[str] | tuple[str, ...] | None = None,
     ) -> tuple[str, list[Any]]:
-        """Dashboard 默认包含 paper + Demo/实盘；勿只查 paper（Demo 成交会整页空白）。"""
+        """Dashboard 默认包含 paper + Demo/实盘 + 多所 venue；勿只查 paper。"""
+        defaults = list(Database.DEFAULT_TRADE_MODES)
         if modes is not None:
             use = [str(m) for m in modes if m]
         elif mode:
             use = [str(mode)]
         else:
-            use = ["paper", "binance_demo", "live", "live_futures"]
+            use = defaults
         if not use:
-            use = ["paper", "binance_demo", "live", "live_futures"]
+            use = defaults
         placeholders = ",".join("?" for _ in use)
         return f"mode IN ({placeholders})", use
 

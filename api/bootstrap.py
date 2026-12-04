@@ -52,7 +52,7 @@ def build_dashboard_summary(
             """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
                       SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
                FROM trade_records
-               WHERE mode IN ('binance_demo', 'live', 'live_futures')
+               WHERE mode IN ('binance_demo', 'live', 'live_futures', 'venue')
                  AND side IN ('sell', 'close_long', 'close_short')
                  AND pnl_usdt IS NOT NULL
                  AND exchange_order_id IS NOT NULL

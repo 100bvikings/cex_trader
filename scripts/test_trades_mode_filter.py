@@ -25,22 +25,27 @@ def main() -> None:
           alert_type TEXT, alert_level TEXT, score REAL,
           score_breakdown TEXT, signal_time TEXT, position_id INTEGER,
           pnl_usdt REAL, pnl_pct REAL, run_id TEXT, order_no TEXT,
-          exchange_order_id TEXT, client_order_id TEXT
+          exchange_order_id TEXT, client_order_id TEXT,
+          exchange TEXT DEFAULT 'binance'
         );
-        INSERT INTO trade_records (id, mode, symbol, market, side, price, quantity, cost_usdt, signal_time)
+        INSERT INTO trade_records (id, mode, symbol, market, side, price, quantity, cost_usdt, signal_time, exchange)
         VALUES
-          (1, 'paper', 'AAAUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-01T00:00:00'),
-          (2, 'binance_demo', 'BBBUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-02T00:00:00'),
-          (3, 'live_futures', 'CCCUSDT', 'usdt_m', 'close_long', 1, 1, 1, '2026-01-03T00:00:00');
+          (1, 'paper', 'AAAUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-01T00:00:00', 'binance'),
+          (2, 'binance_demo', 'BBBUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-02T00:00:00', 'binance'),
+          (3, 'live_futures', 'CCCUSDT', 'usdt_m', 'close_long', 1, 1, 1, '2026-01-03T00:00:00', 'binance'),
+          (4, 'venue', 'DDDUSDT', 'spot', 'buy', 1, 1, 1, '2026-01-04T00:00:00', 'bitget');
         """
     )
     db = Database.__new__(Database)
-    # default: include demo
+    # default: include demo + OKX/Bitget venue fills
     rows = db.get_trades(conn, limit=10)
     modes = {r["mode"] for r in rows}
     assert "binance_demo" in modes, modes
     assert "paper" in modes, modes
-    assert db.count_trades(conn) == 3
+    assert "venue" in modes, modes
+    assert db.count_trades(conn) == 4
+    assert db.count_trades(conn, exchange="bitget") == 1
+    assert [r["symbol"] for r in db.get_trades(conn, exchange="bitget")] == ["DDDUSDT"]
     # explicit paper-only still works
     assert db.count_trades(conn, mode="paper") == 1
     assert [r["symbol"] for r in db.get_trades(conn, mode="paper")] == ["AAAUSDT"]

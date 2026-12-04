@@ -37,7 +37,8 @@ def _alert_no_for_trade(conn: sqlite3.Connection, order_no: str | None, symbol: 
 
 
 # 交易所成交模式；报表默认只认这些（不再把旧 paper 本地单算进来）
-EXCHANGE_TRADE_MODES = ("binance_demo", "live", "live_futures")
+# 交易所真实成交：币安 Demo/实盘 + OKX/Bitget 等所内 mode=venue
+EXCHANGE_TRADE_MODES = ("binance_demo", "live", "live_futures", "venue")
 CLOSE_SIDES = ("sell", "close_long", "close_short")
 OPEN_SIDES = ("buy", "open_long", "open_short")
 
