@@ -148,11 +148,27 @@ class BitgetMarketClient:
                 sym = str(row.get("symbol") or "")
                 if not base or not sym:
                     continue
+                try:
+                    ct_val = float(row.get("sizeMultiplier") or row.get("ctVal") or 1)
+                except (TypeError, ValueError):
+                    ct_val = 1.0
+                try:
+                    min_size = float(row.get("minTradeNum") or 0)
+                except (TypeError, ValueError):
+                    min_size = 0.0
+                try:
+                    vol_place = int(float(row.get("volumePlace") or 0))
+                    step = (10 ** (-vol_place)) if vol_place > 0 else 0.0
+                except (TypeError, ValueError):
+                    step = 0.0
                 out[base] = Instrument(
                     exchange=self.exchange_id,
                     market=MarketKind.USDT_M,
                     base=base,
                     native_symbol=sym,
+                    ct_val=ct_val if ct_val > 0 else 1.0,
+                    min_size=min_size,
+                    size_step=step,
                 )
         return out
 
@@ -346,26 +362,36 @@ class BitgetTradingClient:
             f"(status={last_fill.get('status') or 'unknown'}): {last_fill.get('raw')}"
         )
 
+    @staticmethod
+    def _fmt_size(x: float, *, places: int = 6) -> str:
+        s = f"{float(x):.{places}f}".rstrip("0").rstrip(".")
+        return s or "0"
+
     def place_market_buy(self, *, market: MarketKind, base: str, quote_usdt: float) -> dict:
-        """现货市价买：size=USDT；下单后必须确认成交才返回。"""
+        """现货买入：用限价 IOC（ask*1.005）——Bitget 市价单 force 无效，Demo 易停 SENT。"""
         from exchanges.venue_exec import new_client_oid
 
         inst = self.market._ensure_cache(market).get(base.upper())
         if not inst:
             raise ValueError(f"Bitget no instrument {market.value} {base}")
         if market != MarketKind.SPOT:
-            raise NotImplementedError("Bitget futures market buy via adapter pending; use spot for now")
+            raise NotImplementedError("use place_futures_market_open for Bitget USDT-M")
         if quote_usdt <= 0:
             raise ValueError("quote_usdt must be > 0")
-        # force 对 market 无效（Bitget 文档）；勿依赖 ioc 防 SENT
+        q = self.market.get_quote(MarketKind.SPOT, base.upper())
+        ask = float(q.buy_price) if q else 0.0
+        if ask <= 0:
+            raise RuntimeError(f"Bitget no ask for {base}")
+        limit_px = ask * 1.005
+        base_qty = float(quote_usdt) / limit_px
         client_oid = new_client_oid("bg")
         body_obj = {
             "symbol": inst.native_symbol,
             "side": "buy",
-            "orderType": "market",
-            "size": f"{float(quote_usdt):.4f}".rstrip("0").rstrip(".")
-            if float(quote_usdt) >= 1
-            else f"{float(quote_usdt):.8f}".rstrip("0").rstrip("."),
+            "orderType": "limit",
+            "force": "ioc",
+            "price": self._fmt_size(limit_px, places=8),
+            "size": self._fmt_size(base_qty, places=8),
             "clientOid": client_oid,
         }
         data = self._request("POST", "/api/v2/spot/trade/place-order", body_obj=body_obj)
@@ -386,3 +412,136 @@ class BitgetTradingClient:
                 "quoteVolume": fill.get("cost_usdt"),
             },
         }
+
+    def place_futures_market_open(
+        self,
+        *,
+        base: str,
+        side: str,
+        margin_usdt: float,
+        leverage: int = 5,
+        price: float = 0.0,
+    ) -> dict:
+        """USDT 永续市价开仓（hedge：tradeSide=open）。确认成交后返回 fill。"""
+        from exchanges.venue_exec import new_client_oid
+
+        base_u = base.upper()
+        inst = self.market._ensure_cache(MarketKind.USDT_M).get(base_u)
+        if not inst:
+            raise ValueError(f"Bitget no futures instrument {base_u}")
+        if margin_usdt <= 0:
+            raise ValueError("margin_usdt must be > 0")
+        side_u = str(side).upper()
+        if side_u not in ("LONG", "SHORT"):
+            raise ValueError("side must be LONG or SHORT")
+        px = float(price or 0)
+        if px <= 0:
+            q = self.market.get_quote(MarketKind.USDT_M, base_u)
+            px = float(q.last if q else 0)
+        if px <= 0:
+            raise RuntimeError(f"Bitget no futures price for {base_u}")
+        ct = float(inst.ct_val or 1.0) or 1.0
+        notional = float(margin_usdt) * max(1, int(leverage))
+        # size = 张数；1 张 ≈ ct_val 标的
+        raw_size = notional / px / ct
+        if inst.min_size and raw_size < float(inst.min_size):
+            raw_size = float(inst.min_size)
+        if inst.size_step and inst.size_step > 0:
+            steps = max(1, int(raw_size / inst.size_step))
+            raw_size = steps * float(inst.size_step)
+        if raw_size <= 0:
+            raise RuntimeError(f"Bitget futures size too small for {base_u}")
+        # 设置杠杆（失败不阻断，部分账户已设）
+        try:
+            self._request(
+                "POST",
+                "/api/v2/mix/account/set-leverage",
+                body_obj={
+                    "symbol": inst.native_symbol,
+                    "productType": "USDT-FUTURES",
+                    "marginCoin": "USDT",
+                    "leverage": str(int(leverage)),
+                    "holdSide": "long" if side_u == "LONG" else "short",
+                },
+            )
+        except Exception as exc:
+            logger.info("Bitget set-leverage %s: %s", base_u, exc)
+        client_oid = new_client_oid("bgf")
+        body_obj = {
+            "symbol": inst.native_symbol,
+            "productType": "USDT-FUTURES",
+            "marginMode": "isolated",
+            "marginCoin": "USDT",
+            "size": self._fmt_size(raw_size, places=8),
+            "side": "buy" if side_u == "LONG" else "sell",
+            "tradeSide": "open",
+            "orderType": "market",
+            "clientOid": client_oid,
+        }
+        data = self._request("POST", "/api/v2/mix/order/place-order", body_obj=body_obj)
+        order_id = str(_data_row(data).get("orderId") or "")
+        if not order_id:
+            raise RuntimeError(f"Bitget futures place missing orderId: {data}")
+        # 复用 spot orderInfo 路径不适用；查 mix 订单
+        fill = self.wait_futures_fill(order_id=order_id, symbol=inst.native_symbol)
+        return {**data, "fill": fill, "data": {**_data_row(data), "orderId": order_id}}
+
+    def get_futures_order_info(self, *, order_id: str, symbol: str) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v2/mix/order/detail",
+            params={
+                "symbol": symbol,
+                "productType": "USDT-FUTURES",
+                "orderId": order_id,
+            },
+        )
+
+    def wait_futures_fill(
+        self,
+        *,
+        order_id: str,
+        symbol: str,
+        attempts: int = 10,
+        sleep_s: float = 0.35,
+    ) -> dict[str, Any]:
+        last: dict[str, Any] = {
+            "order_id": order_id,
+            "status": "",
+            "quantity": 0.0,
+            "price": 0.0,
+            "cost_usdt": 0.0,
+            "raw": {},
+        }
+        for _ in range(max(1, attempts)):
+            info = self.get_futures_order_info(order_id=order_id, symbol=symbol)
+            row = _data_row(info)
+            # mix detail 字段：baseVolume / priceAvg / status / size / quoteVolume
+            status = str(row.get("status") or row.get("state") or "").lower()
+            qty = float(row.get("baseVolume") or row.get("filledQty") or row.get("size") or 0)
+            # 若 size 是张数且已成交，用 filled 优先
+            filled = float(row.get("baseVolume") or row.get("filledQty") or 0)
+            if filled > 0:
+                qty = filled
+            px = float(row.get("priceAvg") or row.get("fillPrice") or 0)
+            cost = float(row.get("quoteVolume") or 0)
+            if cost <= 0 and px > 0 and qty > 0:
+                cost = px * qty
+            last = {
+                "order_id": order_id,
+                "status": status,
+                "quantity": qty,
+                "price": px,
+                "cost_usdt": cost,
+                "raw": row,
+            }
+            if status in _FILLED or (qty > 0 and status not in _PENDING):
+                if qty <= 0:
+                    raise RuntimeError(f"Bitget futures {order_id} {status} qty=0: {row}")
+                return last
+            if status in _CANCELLED:
+                raise RuntimeError(f"Bitget futures cancelled: {row}")
+            time.sleep(sleep_s)
+        raise RuntimeError(
+            f"Bitget futures not filled (status={last.get('status')}): {last.get('raw')}"
+        )

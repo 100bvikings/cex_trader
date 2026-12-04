@@ -27,6 +27,10 @@ class Instrument:
     native_symbol: str
     quote: str = "USDT"
     status: str = "trading"
+    # 合约：1 张对应的标的数量（OKX ctVal / Bitget sizeMultiplier）
+    ct_val: float = 1.0
+    min_size: float = 0.0
+    size_step: float = 0.0
 
 
 @dataclass(frozen=True)

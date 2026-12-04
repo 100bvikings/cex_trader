@@ -18,6 +18,8 @@ binance:
 exchanges:
   best_price: true
   preference: [binance, okx, bitget]
+  # true：告警/技术信号在「有密钥的所」都尝试开仓（现货+合约），避免只落在币安
+  open_on_all: true
   binance:
     enabled: true
   okx:
@@ -410,7 +412,8 @@ trading:
     entry_interval: "1h"
     require_htf_align: true
     block_top_long: true
-    block_bottom_short: true
+    # 开空只认 4h 趋势 + 1h 形态，不再因锤子等底部形态一刀切禁空
+    block_bottom_short: false
     scalp_allow_against_htf: true
     allow_htf_alone_entry: false
     trend_ma_period: 25

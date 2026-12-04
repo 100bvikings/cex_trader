@@ -43,6 +43,90 @@ def place_venue_spot_market_buy(
     )
 
 
+def place_venue_futures_market_open(
+    traders: dict[Any, Any],
+    *,
+    venue: str,
+    base: str,
+    side: str,
+    margin_usdt: float,
+    leverage: int = 5,
+    price: float = 0.0,
+) -> dict[str, Any]:
+    """OKX/Bitget 合约市价开仓；不写本地仓位。需 client.place_futures_market_open。"""
+    try:
+        ex_id = ExchangeId(str(venue).lower())
+    except ValueError as exc:
+        raise ValueError(f"unsupported venue {venue}") from exc
+    client = traders.get(ex_id)
+    if client is None:
+        raise RuntimeError(f"no trading client for {venue}")
+    fn = getattr(client, "place_futures_market_open", None)
+    if not callable(fn):
+        raise RuntimeError(f"{venue} futures open not supported")
+    return fn(
+        base=base.upper(),
+        side=str(side).upper(),
+        margin_usdt=float(margin_usdt),
+        leverage=int(leverage),
+        price=float(price or 0),
+    )
+
+
+def record_venue_futures_trade(
+    db: Any,
+    conn: Any,
+    *,
+    venue: str,
+    symbol: str,
+    side: str,
+    price: float,
+    cost_usdt: float,
+    quantity: float,
+    signal_time: datetime,
+    alert_type: str,
+    alert_level: str,
+    score: float,
+    score_breakdown: dict[str, Any] | None,
+    exchange_order_id: str | None,
+    run_id: str = "live",
+    mode: str = "venue",
+) -> tuple[int, str]:
+    """合约所内开仓流水；不 insert_position。"""
+    from trading.order_no import make_order_no
+
+    if float(quantity or 0) <= 0 or float(cost_usdt or 0) <= 0:
+        raise ValueError("refuse to record venue futures trade without fill")
+    side_u = str(side).upper()
+    trade_side = "open_long" if side_u == "LONG" else "open_short"
+    now = signal_time or datetime.now(timezone.utc)
+    order_no = make_order_no(trade_side, symbol, now)
+    trade_id = db.insert_trade(
+        conn,
+        {
+            "mode": mode,
+            "symbol": symbol.upper(),
+            "market": "usdt_m",
+            "side": trade_side,
+            "price": float(price),
+            "quantity": float(quantity),
+            "cost_usdt": float(cost_usdt),
+            "fee_usdt": 0.0,
+            "alert_type": alert_type,
+            "alert_level": alert_level,
+            "score": score,
+            "score_breakdown": score_breakdown or {},
+            "signal_time": now.isoformat(),
+            "position_id": None,
+            "run_id": run_id,
+            "order_no": order_no,
+            "exchange_order_id": exchange_order_id,
+            "exchange": str(venue).lower(),
+        },
+    )
+    return int(trade_id), order_no
+
+
 def extract_venue_buy_fill(
     order_resp: dict[str, Any] | None,
     *,
