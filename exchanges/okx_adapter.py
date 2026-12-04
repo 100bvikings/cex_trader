@@ -108,11 +108,26 @@ class OkxMarketClient:
                     base = str(row.get("baseCcy") or "").upper()
                 if not base or not inst_id:
                     continue
+                try:
+                    ct_val = float(row.get("ctVal") or 1)
+                except (TypeError, ValueError):
+                    ct_val = 1.0
+                try:
+                    min_size = float(row.get("minSz") or 0)
+                except (TypeError, ValueError):
+                    min_size = 0.0
+                try:
+                    size_step = float(row.get("lotSz") or 0)
+                except (TypeError, ValueError):
+                    size_step = 0.0
                 out[base] = Instrument(
                     exchange=self.exchange_id,
                     market=market,
                     base=base,
                     native_symbol=inst_id,
+                    ct_val=ct_val if ct_val > 0 else 1.0,
+                    min_size=min_size,
+                    size_step=size_step,
                 )
         return out
 
@@ -159,37 +174,110 @@ class OkxTradingClient:
             headers["x-simulated-trading"] = "1"
         return headers
 
+    def _request(self, method: str, path: str, *, body_obj: dict[str, Any] | None = None) -> dict:
+        body = json.dumps(body_obj) if body_obj is not None else ""
+        with httpx.Client(timeout=self.timeout) as c:
+            if method.upper() == "GET":
+                resp = c.get(
+                    f"{self.base_url}{path}",
+                    headers=self._headers("GET", path, ""),
+                )
+            else:
+                resp = c.post(
+                    f"{self.base_url}{path}",
+                    content=body,
+                    headers=self._headers(method.upper(), path, body),
+                )
+            data = resp.json()
+        if str(data.get("code")) != "0":
+            raise RuntimeError(f"OKX API {path} failed: {data}")
+        return data
+
     def place_market_buy(self, *, market: MarketKind, base: str, quote_usdt: float) -> dict:
         inst = self.market._ensure_cache(market).get(base.upper())
         if not inst:
             raise ValueError(f"OKX no instrument {market.value} {base}")
         if quote_usdt <= 0:
             raise ValueError("quote_usdt must be > 0")
+        if market != MarketKind.SPOT:
+            raise NotImplementedError("use place_futures_market_open for OKX swap")
         body_obj: dict[str, Any] = {
             "instId": inst.native_symbol,
-            "tdMode": "cash" if market == MarketKind.SPOT else "cross",
+            "tdMode": "cash",
             "side": "buy",
             "ordType": "market",
+            "tgtCcy": "quote_ccy",
+            "sz": str(round(quote_usdt, 4)),
         }
-        if market == MarketKind.SPOT:
-            body_obj["tgtCcy"] = "quote_ccy"
-            body_obj["sz"] = str(round(quote_usdt, 4))
-        else:
-            # SWAP：用张数粗算（需 ctVal）；先用市价买约等值 — 简化为按 USDT 名义需交易所支持
-            body_obj["side"] = "buy"
-            body_obj["posSide"] = "long"
-            # OKX market buy with sz in contracts is complex; use reduce-only free form via notional if available
-            body_obj["sz"] = "1"
-            body_obj["px"] = ""  # market
-        body = json.dumps(body_obj)
-        path = "/api/v5/trade/order"
-        with httpx.Client(timeout=self.timeout) as c:
-            resp = c.post(
-                f"{self.base_url}{path}",
-                content=body,
-                headers=self._headers("POST", path, body),
+        data = self._request("POST", "/api/v5/trade/order", body_obj=body_obj)
+        return data
+
+    def place_futures_market_open(
+        self,
+        *,
+        base: str,
+        side: str,
+        margin_usdt: float,
+        leverage: int = 5,
+        price: float = 0.0,
+    ) -> dict:
+        """USDT 永续市价开仓（双向持仓 posSide）。"""
+        base_u = base.upper()
+        inst = self.market._ensure_cache(MarketKind.USDT_M).get(base_u)
+        if not inst:
+            raise ValueError(f"OKX no swap instrument {base_u}")
+        if margin_usdt <= 0:
+            raise ValueError("margin_usdt must be > 0")
+        side_u = str(side).upper()
+        if side_u not in ("LONG", "SHORT"):
+            raise ValueError("side must be LONG or SHORT")
+        px = float(price or 0)
+        if px <= 0:
+            q = self.market.get_quote(MarketKind.USDT_M, base_u)
+            px = float(q.last if q else 0)
+        if px <= 0:
+            raise RuntimeError(f"OKX no futures price for {base_u}")
+        ct = float(inst.ct_val or 1.0) or 1.0
+        notional = float(margin_usdt) * max(1, int(leverage))
+        raw_sz = notional / (ct * px)
+        if inst.min_size and raw_sz < float(inst.min_size):
+            raw_sz = float(inst.min_size)
+        if inst.size_step and inst.size_step > 0:
+            steps = max(1, int(raw_sz / inst.size_step))
+            raw_sz = steps * float(inst.size_step)
+        if raw_sz <= 0:
+            raise RuntimeError(f"OKX futures size too small for {base_u}")
+        try:
+            self._request(
+                "POST",
+                "/api/v5/account/set-leverage",
+                body_obj={
+                    "instId": inst.native_symbol,
+                    "lever": str(int(leverage)),
+                    "mgnMode": "isolated",
+                    "posSide": "long" if side_u == "LONG" else "short",
+                },
             )
-            data = resp.json()
-            if str(data.get("code")) != "0":
-                raise RuntimeError(f"OKX order failed: {data}")
-            return data
+        except Exception as exc:
+            logger.info("OKX set-leverage %s: %s", base_u, exc)
+        body_obj = {
+            "instId": inst.native_symbol,
+            "tdMode": "isolated",
+            "side": "buy" if side_u == "LONG" else "sell",
+            "posSide": "long" if side_u == "LONG" else "short",
+            "ordType": "market",
+            "sz": f"{raw_sz:.8f}".rstrip("0").rstrip("."),
+        }
+        data = self._request("POST", "/api/v5/trade/order", body_obj=body_obj)
+        # 简化：OKX 市价通常即时成交；用回执 + 估算 fill
+        row = (data.get("data") or [{}])[0] if isinstance(data.get("data"), list) else {}
+        oid = str(row.get("ordId") or "")
+        fill = {
+            "order_id": oid,
+            "status": "filled",
+            "quantity": float(raw_sz) * ct,
+            "price": px,
+            "cost_usdt": float(raw_sz) * ct * px,
+            "raw": row,
+        }
+        return {**data, "fill": fill}

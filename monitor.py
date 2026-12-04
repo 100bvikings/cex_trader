@@ -38,8 +38,10 @@ from exchanges import (
 from exchanges.alert_route import attach_venue_to_signal
 from exchanges.venue_exec import (
     extract_venue_buy_fill,
+    place_venue_futures_market_open,
     place_venue_spot_market_buy,
     record_venue_fill_trade,
+    record_venue_futures_trade,
     spot_buy_size_usdt,
 )
 from core.market_refresh import attach_market_caps, build_spot_snapshot_rows
@@ -399,26 +401,40 @@ class LiveMonitor:
                 )
                 score.details["spot_scalp_reason"] = scalp.reason
 
-        # 非币安：只所内实下，禁止本地/币安 paper 开仓（持仓只认交易所余额）
-        if venue != "binance":
-            self._record_pump_alert(symbol, signal_time, metrics)
+        self._record_pump_alert(symbol, signal_time, metrics)
+        alert_level_s = level.value if hasattr(level, "value") else str(level)
+        breakdown = score.to_dict() if hasattr(score, "to_dict") else {}
+        open_all = bool((self.config.get("exchanges") or {}).get("open_on_all", True))
+        venue_targets: list[str] = []
+        if open_all:
+            # 币安 + 所有已配置交易密钥的所
+            venue_targets = ["binance"]
+            for ex_id in self.exchange_traders:
+                if ex_id.value not in venue_targets:
+                    venue_targets.append(ex_id.value)
+        else:
+            venue_targets = [venue]
+
+        for v in venue_targets:
+            if v == "binance":
+                continue  # 币安走下方 live 路径
             rec = self._open_venue_spot_buy(
                 conn,
-                venue=venue,
+                venue=v,
                 symbol=symbol,
                 price=price,
                 signal_time=signal_time,
                 alert_type=alert_type,
-                alert_level=level.value if hasattr(level, "value") else str(level),
+                alert_level=alert_level_s,
                 score=float(score.total),
-                score_breakdown=score.to_dict() if hasattr(score, "to_dict") else {},
+                score_breakdown=breakdown,
                 alert_id=alert_id,
             )
             if rec:
                 logger.info(
                     "Venue BUY %s on %s @ %s $%s [%s]",
                     symbol,
-                    venue,
+                    v,
                     price,
                     rec.cost_usdt,
                     rec.order_no,
@@ -432,6 +448,9 @@ class LiveMonitor:
                     rec=rec,
                     alert_type=alert_type,
                 )
+
+        # 非全开且择优不是币安：只在其它所下单，结束
+        if not open_all and venue != "binance":
             return
 
         ts = TradeSignal(
@@ -450,7 +469,6 @@ class LiveMonitor:
         )
         # 币安：走交易所执行器（实下后镜像流水；持仓 UI 仍以交易所为准）
         rec = self.paper.on_buy_signal(ts, conn)
-        self._record_pump_alert(symbol, signal_time, metrics)
         if rec:
             if alert_id:
                 self.db.link_alert_trade(conn, alert_id, rec.order_no)
@@ -1264,8 +1282,7 @@ class LiveMonitor:
         alert_id: int | None,
         exchange: str = "binance",
     ) -> None:
-        """合约开仓：可选跟多；泵告警记入衰竭开空候选。执行所由告警择优绑定。"""
-        _ = exchange  # 合约多所执行后续接入；参数先贯通避免丢绑定
+        """合约开仓：可选跟多；泵告警记入衰竭开空候选。open_on_all 时多所都试。"""
         if not self.futures_paper.enabled:
             return
         # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
@@ -1296,7 +1313,137 @@ class LiveMonitor:
                 alert_level=level.value,
                 score=score.total,
                 alert_id=alert_id,
+                preferred_exchange=exchange,
             )
+
+    def _futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
+        open_all = bool((self.config.get("exchanges") or {}).get("open_on_all", True))
+        if open_all:
+            out = ["binance"]
+            for ex_id in self.exchange_traders:
+                if ex_id.value not in out:
+                    out.append(ex_id.value)
+            return out
+        pref = (preferred_exchange or "binance").lower()
+        return [pref]
+
+    def _open_venue_futures(
+        self,
+        conn,
+        *,
+        venue: str,
+        symbol: str,
+        side: str,
+        price: float,
+        margin_usdt: float,
+        signal_time: datetime,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+        reason: str,
+        alert_id: int | None = None,
+    ) -> bool:
+        """OKX/Bitget 合约所内开仓；只记流水，不建本地仓。"""
+        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
+        lev = int(
+            getattr(self.futures_paper, "default_leverage", 0)
+            or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                "default_leverage", 5
+            )
+        )
+        try:
+            order = place_venue_futures_market_open(
+                self.exchange_traders,
+                venue=venue,
+                base=base,
+                side=side,
+                margin_usdt=margin_usdt,
+                leverage=lev,
+                price=price,
+            )
+        except Exception as exc:
+            logger.warning("Venue FUT %s %s on %s failed: %s", side, symbol, venue, exc)
+            return False
+        fill = extract_venue_buy_fill(
+            order if isinstance(order, dict) else None,
+            fallback_price=float(price or 0),
+            fallback_quote=float(margin_usdt or 0),
+        )
+        qty = float(fill.get("quantity") or 0)
+        px = float(fill.get("price") or price or 0)
+        cost = float(fill.get("cost_usdt") or margin_usdt or 0)
+        oid = str(fill.get("order_id") or "") or None
+        if qty <= 0:
+            logger.warning(
+                "Venue FUT %s %s on %s not filled (status=%s)",
+                side,
+                symbol,
+                venue,
+                fill.get("status"),
+            )
+            return False
+        try:
+            trade_id, order_no = record_venue_futures_trade(
+                self.db,
+                conn,
+                venue=venue,
+                symbol=symbol,
+                side=side,
+                price=px,
+                cost_usdt=cost,
+                quantity=qty,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=alert_level,
+                score=score,
+                score_breakdown={
+                    "venue": venue,
+                    "reason": reason,
+                    "venue_order_status": fill.get("status"),
+                },
+                exchange_order_id=oid,
+            )
+        except Exception as exc:
+            logger.warning("Venue FUT log %s %s failed: %s", venue, symbol, exc)
+            return False
+        if alert_id and order_no:
+            try:
+                self.db.link_alert_trade(conn, alert_id, order_no)
+            except Exception:
+                pass
+        rec = TradeRecord(
+            id=trade_id,
+            symbol=symbol.upper(),
+            side="open_long" if str(side).upper() == "LONG" else "open_short",
+            price=px,
+            quantity=qty,
+            cost_usdt=cost,
+            balance_after=0.0,
+            position_id=None,
+            order_no=order_no,
+            fee_usdt=0.0,
+        )
+        logger.info(
+            "Venue FUT OPEN %s %s on %s @ %s margin≈%s [%s] (%s)",
+            side,
+            symbol,
+            venue,
+            px,
+            cost,
+            order_no,
+            reason,
+        )
+        self._notify_trade(
+            action="open",
+            symbol=symbol,
+            market="usdt_m",
+            side=side,
+            price=px,
+            rec=rec,
+            alert_type=alert_type,
+            reason=f"{reason} @{venue}",
+        )
+        return True
 
     async def _open_futures_intent(
         self,
@@ -1312,6 +1459,7 @@ class LiveMonitor:
         alert_id: int | None = None,
         size_mult: float = 1.0,
         max_hold_hours: float | None = None,
+        preferred_exchange: str | None = None,
     ) -> bool:
         if not self.futures_paper.enabled:
             return False
@@ -1348,80 +1496,105 @@ class LiveMonitor:
         # 快进快出单默认缩小仓位（风险厌恶）
         if size_mult and abs(float(size_mult) - 1.0) > 1e-9:
             margin = float(margin) * float(size_mult)
+
+        opened_any = False
+        targets = self._futures_venue_targets(preferred_exchange)
         with self.db.session() as conn:
-            try:
-                rec = self.futures_paper.open_position(
-                    conn,
+            for venue in targets:
+                if venue != "binance":
+                    if self._open_venue_futures(
+                        conn,
+                        venue=venue,
+                        symbol=symbol,
+                        side=side,
+                        price=price,
+                        margin_usdt=margin,
+                        signal_time=now,
+                        alert_type=alert_type,
+                        alert_level=alert_level,
+                        score=score,
+                        reason=reason,
+                        alert_id=alert_id,
+                    ):
+                        opened_any = True
+                    continue
+                try:
+                    rec = self.futures_paper.open_position(
+                        conn,
+                        symbol=symbol,
+                        side=side,
+                        price=price,
+                        margin_usdt=margin,
+                        signal_time=now,
+                        alert_type=alert_type,
+                        alert_level=alert_level,
+                        score=score,
+                    )
+                except ValueError as exc:
+                    logger.info("Skip futures %s %s: %s", side, symbol, exc)
+                    continue
+                if not rec:
+                    continue
+                opened_any = True
+                if rec.position_id is not None and (
+                    max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
+                ):
+                    self.db.set_runtime_state(
+                        conn,
+                        f"pos_meta:{rec.position_id}",
+                        {
+                            "style": "scalp" if str(alert_type).startswith("FUT_SCALP") else "structure",
+                            "alert_type": alert_type,
+                            "max_hold_hours": float(
+                                max_hold_hours
+                                if max_hold_hours is not None
+                                else (
+                                    (self.config.get("trading") or {})
+                                    .get("scalp_reversal", {})
+                                    .get(
+                                        "rebound_long" if side == "LONG" else "exhaustion_short",
+                                        {},
+                                    )
+                                    .get("max_hold_hours", 4)
+                                )
+                            ),
+                        },
+                    )
+                if alert_id:
+                    self.db.link_alert_trade(conn, alert_id, rec.order_no)
+                trade_side = "open_long" if side == "LONG" else "open_short"
+                logger.info(
+                    "FUT OPEN %s %s @ %s margin=%s [%s] (%s)",
+                    side,
+                    symbol,
+                    price,
+                    rec.cost_usdt,
+                    rec.order_no,
+                    reason,
+                )
+                self._notify_trade(
+                    action="open",
                     symbol=symbol,
+                    market="usdt_m",
                     side=side,
                     price=price,
-                    margin_usdt=margin,
-                    signal_time=now,
+                    rec=rec,
                     alert_type=alert_type,
-                    alert_level=alert_level,
-                    score=score,
+                    reason=reason,
                 )
-            except ValueError as exc:
-                logger.info("Skip futures %s %s: %s", side, symbol, exc)
-                return False
-            if not rec:
-                return False
-            if rec.position_id is not None and (
-                max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
-            ):
-                self.db.set_runtime_state(
-                    conn,
-                    f"pos_meta:{rec.position_id}",
+                self._push_dashboard_event(
                     {
-                        "style": "scalp" if str(alert_type).startswith("FUT_SCALP") else "structure",
-                        "alert_type": alert_type,
-                        "max_hold_hours": float(
-                            max_hold_hours
-                            if max_hold_hours is not None
-                            else (
-                                (self.config.get("trading") or {})
-                                .get("scalp_reversal", {})
-                                .get("rebound_long" if side == "LONG" else "exhaustion_short", {})
-                                .get("max_hold_hours", 4)
-                            )
-                        ),
-                    },
+                        "type": "trade",
+                        "data": {
+                            "side": trade_side,
+                            "symbol": symbol,
+                            "price": price,
+                            "balance": rec.balance_after,
+                            "order_no": rec.order_no,
+                        },
+                    }
                 )
-            if alert_id:
-                self.db.link_alert_trade(conn, alert_id, rec.order_no)
-            trade_side = "open_long" if side == "LONG" else "open_short"
-            logger.info(
-                "FUT OPEN %s %s @ %s margin=%s [%s] (%s)",
-                side,
-                symbol,
-                price,
-                rec.cost_usdt,
-                rec.order_no,
-                reason,
-            )
-            self._notify_trade(
-                action="open",
-                symbol=symbol,
-                market="usdt_m",
-                side=side,
-                price=price,
-                rec=rec,
-                alert_type=alert_type,
-                reason=reason,
-            )
-            self._push_dashboard_event(
-                {
-                    "type": "trade",
-                    "data": {
-                        "side": trade_side,
-                        "symbol": symbol,
-                        "price": price,
-                        "balance": rec.balance_after,
-                        "order_no": rec.order_no,
-                    },
-                }
-            )
-            return True
+        return opened_any
 
     async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
         if not self.futures_paper.enabled or price <= 0:
