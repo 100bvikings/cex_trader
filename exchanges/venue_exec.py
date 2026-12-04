@@ -25,7 +25,10 @@ def place_venue_spot_market_buy(
     base: str,
     quote_usdt: float,
 ) -> dict[str, Any]:
-    """在指定所下现货市价买单；失败抛错。不写本地仓位。"""
+    """在指定所下现货市价买单；失败抛错。不写本地仓位。
+
+    返回体可含 fill={status,price,quantity,cost_usdt}（Bitget 等会确认成交后才返回）。
+    """
     try:
         ex_id = ExchangeId(str(venue).lower())
     except ValueError as exc:
@@ -38,6 +41,47 @@ def place_venue_spot_market_buy(
     return client.place_market_buy(
         market=MarketKind.SPOT, base=base.upper(), quote_usdt=float(quote_usdt)
     )
+
+
+def extract_venue_buy_fill(
+    order_resp: dict[str, Any] | None,
+    *,
+    fallback_price: float,
+    fallback_quote: float,
+) -> dict[str, Any]:
+    """统一解析所内买单成交；无真实成交量则 quantity=0。"""
+    oid = extract_order_id(order_resp)
+    fill = (order_resp or {}).get("fill") if isinstance(order_resp, dict) else None
+    if isinstance(fill, dict) and fill:
+        qty = float(fill.get("quantity") or 0)
+        px = float(fill.get("price") or 0)
+        cost = float(fill.get("cost_usdt") or 0)
+        status = str(fill.get("status") or "")
+        if px <= 0:
+            px = float(fallback_price or 0)
+        if cost <= 0 and fallback_quote > 0 and qty > 0:
+            cost = float(fallback_quote)
+        if qty <= 0 and px > 0 and cost > 0:
+            qty = cost / px
+        return {
+            "order_id": str(fill.get("order_id") or oid or ""),
+            "status": status,
+            "price": px,
+            "quantity": qty,
+            "cost_usdt": cost if cost > 0 else float(fallback_quote or 0),
+        }
+
+    # 兼容仅返回下单回执、无 fill 的所（如旧 OKX）：用信号价估算，调用方应再确认
+    px = float(fallback_price or 0)
+    cost = float(fallback_quote or 0)
+    qty = (cost / px) if px > 0 and cost > 0 else 0.0
+    return {
+        "order_id": oid or "",
+        "status": "assumed",
+        "price": px,
+        "quantity": qty,
+        "cost_usdt": cost,
+    }
 
 
 def record_venue_fill_trade(
@@ -60,6 +104,9 @@ def record_venue_fill_trade(
 ) -> tuple[int, str]:
     """只记成交流水，不 insert_position（持仓只认交易所）。"""
     from trading.order_no import make_order_no
+
+    if float(quantity or 0) <= 0 or float(cost_usdt or 0) <= 0:
+        raise ValueError("refuse to record venue trade without fill quantity/cost")
 
     now = signal_time or datetime.now(timezone.utc)
     order_no = make_order_no("buy", symbol, now)
@@ -105,6 +152,9 @@ def extract_order_id(order_resp: dict[str, Any] | None) -> str | None:
     for k in ("ordId", "orderId", "order_id", "id"):
         if order_resp.get(k) is not None:
             return str(order_resp.get(k))
+    fill = order_resp.get("fill")
+    if isinstance(fill, dict) and fill.get("order_id"):
+        return str(fill.get("order_id"))
     return None
 
 
