@@ -22,7 +22,17 @@ class _FakeTrader:
 
     def place_market_buy(self, *, market: MarketKind, base: str, quote_usdt: float) -> dict:
         self.calls.append({"market": market, "base": base, "quote_usdt": quote_usdt})
-        return {"code": "00000", "data": {"orderId": "bg-1"}}
+        return {
+            "code": "00000",
+            "data": {"orderId": "bg-1"},
+            "fill": {
+                "order_id": "bg-1",
+                "status": "filled",
+                "quantity": 0.001,
+                "price": 100_000,
+                "cost_usdt": quote_usdt,
+            },
+        }
 
 
 def test_place_venue_spot_market_buy() -> None:
@@ -32,6 +42,7 @@ def test_place_venue_spot_market_buy() -> None:
         traders, venue="bitget", base="BTC", quote_usdt=100
     )
     assert out["data"]["orderId"] == "bg-1"
+    assert out["fill"]["status"] == "filled"
     assert fake.calls[0]["base"] == "BTC"
     assert fake.calls[0]["quote_usdt"] == 100
 

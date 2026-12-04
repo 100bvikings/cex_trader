@@ -37,7 +37,7 @@ from exchanges import (
 )
 from exchanges.alert_route import attach_venue_to_signal
 from exchanges.venue_exec import (
-    extract_order_id,
+    extract_venue_buy_fill,
     place_venue_spot_market_buy,
     record_venue_fill_trade,
     spot_buy_size_usdt,
@@ -532,7 +532,7 @@ class LiveMonitor:
         score_breakdown: dict[str, Any] | None = None,
         alert_id: int | None = None,
     ) -> TradeRecord | None:
-        """OKX/Bitget 等：只所内市价买，禁止本地开仓；流水可记，持仓只认交易所。"""
+        """OKX/Bitget 等：只所内市价买，禁止本地开仓；仅真实成交记流水，持仓只认交易所。"""
         base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
         quote = spot_buy_size_usdt(self.config)
         try:
@@ -545,23 +545,44 @@ class LiveMonitor:
         except Exception as exc:
             logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
             return None
-        oid = extract_order_id(order if isinstance(order, dict) else None)
-        px = float(price) if price and price > 0 else 0.0
-        qty = (quote / px) if px > 0 else 0.0
+        fill = extract_venue_buy_fill(
+            order if isinstance(order, dict) else None,
+            fallback_price=float(price or 0),
+            fallback_quote=quote,
+        )
+        oid = str(fill.get("order_id") or "") or None
+        px = float(fill.get("price") or 0)
+        qty = float(fill.get("quantity") or 0)
+        cost = float(fill.get("cost_usdt") or 0)
+        status = str(fill.get("status") or "")
+        if qty <= 0 or cost <= 0:
+            logger.warning(
+                "Venue BUY %s on %s not filled (status=%s oid=%s); skip trade log",
+                symbol,
+                venue,
+                status or "?",
+                oid,
+            )
+            return None
+        breakdown = dict(score_breakdown or {})
+        breakdown["venue"] = venue
+        breakdown["venue_order_status"] = status or "filled"
+        if oid:
+            breakdown["venue_order_id"] = oid
         try:
             trade_id, order_no = record_venue_fill_trade(
                 self.db,
                 conn,
                 venue=venue,
                 symbol=symbol,
-                price=px or 0.0,
-                cost_usdt=quote,
+                price=px or float(price or 0),
+                cost_usdt=cost,
                 quantity=qty,
                 signal_time=signal_time,
                 alert_type=alert_type,
                 alert_level=alert_level,
                 score=score,
-                score_breakdown=score_breakdown,
+                score_breakdown=breakdown,
                 exchange_order_id=oid,
                 mode="venue",
             )
@@ -579,9 +600,9 @@ class LiveMonitor:
             id=trade_id,
             symbol=symbol.upper(),
             side="buy",
-            price=px,
+            price=px or float(price or 0),
             quantity=qty,
-            cost_usdt=quote,
+            cost_usdt=cost,
             balance_after=0.0,
             position_id=None,
             order_no=order_no,
