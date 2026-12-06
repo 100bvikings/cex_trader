@@ -116,8 +116,11 @@ jobs:
              docker cp /tmp/diag_binance_fut.py binance-pump-monitor:/tmp/diag_binance_fut.py
              docker exec binance-pump-monitor python /tmp/diag_binance_fut.py
              echo
-             echo '=== monitor logs: futures open skips/fails (72h) ==='
-             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Skip futures|Live futures OPEN|Demo futures MARKET|insufficient futures|live futures disabled|FUT OPEN|FUT_TECH|already open|max open|replace closed|ValueError|LOT_SIZE|PRECISION|MARGIN| -4[0-9]{3}' | tail -n 150 || true
+             echo '=== monitor logs: futures open skips/fails (24h) ==='
+             docker logs binance-pump-monitor --since 24h 2>&1 | grep -E 'Skip futures|Live futures OPEN|Demo futures MARKET|insufficient futures|live futures disabled|FUT OPEN|FUT_TECH|already open|max open|replace closed|ValueError|LOT_SIZE|PRECISION|MARGIN|-1111|qty=|soft-fail|set_margin|set_leverage' | tail -n 200 || true
+             echo
+             echo '=== since qty-precision deploy (65efea7) approx last 2h ==='
+             docker logs binance-pump-monitor --since 2h 2>&1 | grep -E 'Demo futures MARKET|Live futures OPEN|FUT OPEN|Skip futures|-1111|Precision|qty=' | tail -n 80 || true
              echo
              echo '=== done ==='
             "
