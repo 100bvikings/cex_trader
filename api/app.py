@@ -373,6 +373,20 @@ def create_app(
                 row = items[0] if items else {}
                 with _db.session() as conn:
                     trade_basis = load_venue_spot_trade_basis(conn, venue=venue_id)
+                # OKX 余额 openAvgPx 经常为空：用 fills-history 重建成本
+                if venue_id == "okx":
+                    try:
+                        from exchanges.factory import build_trading_clients
+                        from exchanges.okx_costs import fetch_okx_spot_fill_basis
+                        from exchanges.types import ExchangeId
+
+                        okx = build_trading_clients(_config).get(ExchangeId.OKX)
+                        if okx is not None:
+                            fill_basis = fetch_okx_spot_fill_basis(okx)
+                            # 交易所成交优先覆盖本地流水（含卖出减仓后的真实均价）
+                            trade_basis = {**trade_basis, **fill_basis}
+                    except Exception as exc:
+                        logger.info("OKX fill basis skipped: %s", exc)
                 return build_venue_open_positions(
                     _config,
                     venue=venue_id,
