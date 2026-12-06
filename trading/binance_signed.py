@@ -64,14 +64,20 @@ class BinanceSignedClient:
         url = f"{self.base_url}{path}"
         resp = self._client.request(method, url, params=params, headers=headers)
         if resp.status_code >= 400:
+            body = (resp.text or "")[:400]
             logger.warning(
                 "Binance API %s %s -> %s %s",
                 method,
                 path,
                 resp.status_code,
-                resp.text[:300],
+                body,
             )
-        resp.raise_for_status()
+            # 把交易所正文带进异常，便于上层判断 -4046 等可忽略错误
+            raise httpx.HTTPStatusError(
+                f"{resp.status_code} {resp.reason_phrase}: {body}",
+                request=resp.request,
+                response=resp,
+            )
         if not resp.content:
             return {}
         return resp.json()

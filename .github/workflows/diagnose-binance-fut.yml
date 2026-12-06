@@ -1,0 +1,123 @@
+# 诊断：币安合约开仓失败原因（只读，不改仓）
+name: Diagnose Binance futures opens
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-binance-fut-fail-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe Binance futures open path on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          cat > /tmp/diag_binance_fut.py <<'PY'
+          import os
+          import traceback
+          from pathlib import Path
+
+          print("=== env trading keys present ===")
+          for k in (
+              "TRADING_MODE",
+              "BINANCE_DEMO_API_KEY",
+              "BINANCE_DEMO_API_SECRET",
+              "BINANCE_API_KEY",
+              "BINANCE_API_SECRET",
+          ):
+              v = os.environ.get(k, "")
+              print(k, "SET" if v.strip() else "MISSING", "len", len(v.strip()))
+
+          print("=== load config / LiveFuturesExecutor ===")
+          try:
+              import yaml
+              from trading.live_futures import LiveFuturesExecutor
+              from trading.mode_util import trading_mode, is_binance_demo
+
+              cfg_path = Path("/app/config.yaml")
+              if not cfg_path.exists():
+                  cfg_path = Path("config.yaml")
+              cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+              print("trading.mode", trading_mode(cfg), "is_demo", is_binance_demo(cfg))
+              print("futures_paper.enabled", (cfg.get("trading") or {}).get("futures_paper", {}).get("enabled"))
+              print("live.usdt_m_enabled", (cfg.get("trading") or {}).get("live", {}).get("usdt_m_enabled"))
+              fut = LiveFuturesExecutor(cfg)
+              print("executor.enabled", fut.enabled)
+              print("executor.mode", fut.mode)
+              print("fixed_margin", fut.fixed_margin_usdt, "lev", fut.default_leverage, "max_open", fut.max_open)
+              print("client.key_set", bool(fut.client.api_key), "secret_set", bool(fut.client.api_secret))
+              print("client.base_url", fut.client.base_url)
+              bal = fut.get_wallet_balance()
+              eq = fut.get_wallet_equity()
+              print("wallet_available", bal, "equity", eq)
+              opens = fut.get_open_positions()
+              print("local_open_positions_cached", len(opens))
+              # exchange positions
+              try:
+                  risk = fut.client.request("GET", "/fapi/v2/positionRisk", signed=True)
+                  live = [r for r in (risk or []) if abs(float(r.get("positionAmt") or 0)) > 0]
+                  print("exchange_open_positions", len(live))
+                  for r in live[:10]:
+                      print(" POS", r.get("symbol"), r.get("positionSide"), r.get("positionAmt"), r.get("entryPrice"))
+              except Exception as e:
+                  print("positionRisk_FAIL", type(e).__name__, e)
+              # dry check qty formatting for a recent pump symbol
+              px = 0.04
+              margin = float(fut.fixed_margin_usdt)
+              qty = (margin * fut.default_leverage) / px
+              print("sample_qty_for_px", px, "=>", fut._fmt_qty(qty), "notional", margin * fut.default_leverage)
+          except Exception as e:
+              print("BOOT_FAIL", type(e).__name__, e)
+              traceback.print_exc()
+          PY
+
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_binance_fut.py")
+          lines = p.read_text().splitlines()
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              m = min(indents) if indents else 0
+              lines = [l[m:] if len(l) >= m else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_binance_fut.py "$SSH_USER@$HOST:/tmp/diag_binance_fut.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo
+             echo '=== Binance futures runtime probe ==='
+             docker cp /tmp/diag_binance_fut.py binance-pump-monitor:/tmp/diag_binance_fut.py
+             docker exec binance-pump-monitor python /tmp/diag_binance_fut.py
+             echo
+             echo '=== monitor logs: futures open skips/fails (72h) ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Skip futures|Live futures OPEN|Demo futures MARKET|insufficient futures|live futures disabled|FUT OPEN|FUT_TECH|already open|max open|replace closed|ValueError|LOT_SIZE|PRECISION|MARGIN| -4[0-9]{3}' | tail -n 150 || true
+             echo
+             echo '=== done ==='
+            "
