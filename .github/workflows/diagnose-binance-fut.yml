@@ -33,8 +33,13 @@ jobs:
 
           cat > /tmp/diag_binance_fut.py <<'PY'
           import os
+          import sys
           import traceback
           from pathlib import Path
+
+          for p in ("/app", str(Path.cwd())):
+              if p and p not in sys.path:
+                  sys.path.insert(0, p)
 
           print("=== env trading keys present ===")
           for k in (
@@ -53,13 +58,29 @@ jobs:
               from trading.live_futures import LiveFuturesExecutor
               from trading.mode_util import trading_mode, is_binance_demo
 
+              src = Path("/app/trading/live_futures.py")
+              if src.exists():
+                  text = src.read_text(encoding="utf-8")
+                  print(
+                      "code_has_quantity_precision",
+                      "quantity_precision" in text,
+                      "code_has_Decimal_fmt",
+                      "from decimal import Decimal" in text,
+                  )
+
               cfg_path = Path("/app/config.yaml")
               if not cfg_path.exists():
                   cfg_path = Path("config.yaml")
               cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
               print("trading.mode", trading_mode(cfg), "is_demo", is_binance_demo(cfg))
-              print("futures_paper.enabled", (cfg.get("trading") or {}).get("futures_paper", {}).get("enabled"))
-              print("live.usdt_m_enabled", (cfg.get("trading") or {}).get("live", {}).get("usdt_m_enabled"))
+              tp = (cfg.get("trading") or {})
+              fp = tp.get("futures_paper", {}) or {}
+              live = tp.get("live", {}) or {}
+              print("futures_paper.enabled", fp.get("enabled"))
+              print("futures_paper.open_triggers", fp.get("open_triggers"))
+              print("live.usdt_m_enabled", live.get("usdt_m_enabled"))
+              print("exchanges.open_on_all", (cfg.get("exchanges") or {}).get("open_on_all"))
+              print("markets.usdt_m.enabled", (cfg.get("markets") or {}).get("usdt_m", {}).get("enabled"))
               fut = LiveFuturesExecutor(cfg)
               print("executor.enabled", fut.enabled)
               print("executor.mode", fut.mode)
@@ -74,17 +95,33 @@ jobs:
               # exchange positions
               try:
                   risk = fut.client.request("GET", "/fapi/v2/positionRisk", signed=True)
-                  live = [r for r in (risk or []) if abs(float(r.get("positionAmt") or 0)) > 0]
-                  print("exchange_open_positions", len(live))
-                  for r in live[:10]:
+                  live_pos = [r for r in (risk or []) if abs(float(r.get("positionAmt") or 0)) > 0]
+                  print("exchange_open_positions", len(live_pos))
+                  for r in live_pos[:10]:
                       print(" POS", r.get("symbol"), r.get("positionSide"), r.get("positionAmt"), r.get("entryPrice"))
               except Exception as e:
                   print("positionRisk_FAIL", type(e).__name__, e)
-              # dry check qty formatting for a recent pump symbol
-              px = 0.04
-              margin = float(fut.fixed_margin_usdt)
-              qty = (margin * fut.default_leverage) / px
-              print("sample_qty_for_px", px, "=>", fut._fmt_qty(qty), "notional", margin * fut.default_leverage)
+              # dry check qty formatting against real filters (no order)
+              for sym, px in (("WOOUSDT", 0.09), ("POWERUSDT", 0.05), ("BTCUSDT", 90000.0)):
+                  try:
+                      margin = float(fut.fixed_margin_usdt)
+                      raw = (margin * fut.default_leverage) / px
+                      q = fut._market_qty(sym, raw, price=px)
+                      filt = fut._futures_lot_filters(sym)
+                      print(
+                          "dry_qty",
+                          sym,
+                          "raw",
+                          round(raw, 6),
+                          "=>",
+                          q,
+                          "step",
+                          filt.get("step"),
+                          "qp",
+                          filt.get("quantity_precision"),
+                      )
+                  except Exception as e:
+                      print("dry_qty_FAIL", sym, type(e).__name__, e)
           except Exception as e:
               print("BOOT_FAIL", type(e).__name__, e)
               traceback.print_exc()
@@ -114,13 +151,10 @@ jobs:
              echo
              echo '=== Binance futures runtime probe ==='
              docker cp /tmp/diag_binance_fut.py binance-pump-monitor:/tmp/diag_binance_fut.py
-             docker exec binance-pump-monitor python /tmp/diag_binance_fut.py
+             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_binance_fut.py
              echo
-             echo '=== monitor logs: futures open skips/fails (24h) ==='
-             docker logs binance-pump-monitor --since 24h 2>&1 | grep -E 'Skip futures|Live futures OPEN|Demo futures MARKET|insufficient futures|live futures disabled|FUT OPEN|FUT_TECH|already open|max open|replace closed|ValueError|LOT_SIZE|PRECISION|MARGIN|-1111|qty=|soft-fail|set_margin|set_leverage' | tail -n 200 || true
-             echo
-             echo '=== since qty-precision deploy (65efea7) approx last 2h ==='
-             docker logs binance-pump-monitor --since 2h 2>&1 | grep -E 'Demo futures MARKET|Live futures OPEN|FUT OPEN|Skip futures|-1111|Precision|qty=' | tail -n 80 || true
+             echo '=== monitor logs: futures-related (tail 5000) ==='
+             docker logs binance-pump-monitor --tail 5000 2>&1 | grep -E 'Skip futures|Live futures OPEN|Demo futures MARKET|insufficient futures|live futures disabled|FUT OPEN|FUT_TECH|already open|max open|replace closed|ValueError|LOT_SIZE|PRECISION|MARGIN|-1111|Precision|qty=|soft-fail|set_margin|set_leverage' | tail -n 200 || true
              echo
              echo '=== done ==='
             "
