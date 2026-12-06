@@ -1,0 +1,91 @@
+# 诊断：VPS 上查合约开仓流水 / monitor 日志（不改仓位）
+name: Diagnose futures opens
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-futures-opens-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe futures opens on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo
+             echo '=== compose ps ==='
+             docker compose ps || true
+             echo
+             echo '=== futures / venue trades in DB ==='
+             docker exec -i binance-pump-monitor python - <<'PY'
+             import sqlite3, os
+             from pathlib import Path
+             candidates = [
+               Path('/app/data/trades.db'),
+               Path('/data/trades.db'),
+               Path('data/trades.db'),
+             ]
+             db = next((p for p in candidates if p.exists()), None)
+             print('DB', db)
+             if not db:
+               print('NO_DB')
+               raise SystemExit(0)
+             conn = sqlite3.connect(str(db))
+             conn.row_factory = sqlite3.Row
+             print('--- usdt_m open sides last 30 ---')
+             rows = conn.execute(
+               \"\"\"SELECT id, mode, exchange, side, symbol, alert_type, score, signal_time, exchange_order_id
+                  FROM trade_records
+                  WHERE market='usdt_m' AND side IN ('open_long','open_short')
+                  ORDER BY id DESC LIMIT 30\"\"\"
+             ).fetchall()
+             print('COUNT_OPEN', len(rows))
+             for r in rows:
+               print(dict(r))
+             print('--- venue futures/spot last 20 ---')
+             rows2 = conn.execute(
+               \"\"\"SELECT id, mode, exchange, market, side, symbol, alert_type, signal_time
+                  FROM trade_records WHERE mode='venue'
+                  ORDER BY id DESC LIMIT 20\"\"\"
+             ).fetchall()
+             print('COUNT_VENUE', len(rows2))
+             for r in rows2:
+               print(dict(r))
+             print('--- counts by exchange/market/side since 2026-12-04 ---')
+             for r in conn.execute(
+               \"\"\"SELECT exchange, market, side, COUNT(*) n
+                  FROM trade_records
+                  WHERE signal_time >= '2026-12-04'
+                  GROUP BY 1,2,3 ORDER BY n DESC\"\"\"
+             ):
+               print(dict(r))
+             PY
+             echo
+             echo '=== recent FUT / Venue FUT logs ==='
+             docker logs binance-pump-monitor --since 48h 2>&1 | grep -E 'FUT OPEN|Venue FUT|Skip futures|Venue BUY|not filled|futures open|Alert venue' | tail -n 80 || true
+            "
