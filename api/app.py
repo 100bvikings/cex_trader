@@ -44,7 +44,9 @@ from api.venue_market import get_venue_klines, get_venue_ticker, list_venue_quot
 from api.venue_portfolio import (
     build_venue_holdings,
     build_venue_open_positions,
+    load_persisted_venue_spot_basis,
     load_venue_spot_trade_basis,
+    save_persisted_venue_spot_basis,
 )
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
@@ -373,6 +375,7 @@ def create_app(
                 row = items[0] if items else {}
                 with _db.session() as conn:
                     trade_basis = load_venue_spot_trade_basis(conn, venue=venue_id)
+                    persisted = load_persisted_venue_spot_basis(conn, venue_id)
                 # OKX 余额 openAvgPx 经常为空：用 fills-history 重建成本
                 if venue_id == "okx":
                     try:
@@ -387,12 +390,19 @@ def create_app(
                             trade_basis = {**trade_basis, **fill_basis}
                     except Exception as exc:
                         logger.info("OKX fill basis skipped: %s", exc)
-                return build_venue_open_positions(
+                positions = build_venue_open_positions(
                     _config,
                     venue=venue_id,
                     account_row=row,
                     trade_basis=trade_basis,
+                    persisted_basis=persisted,
                 )
+                try:
+                    with _db.session() as conn:
+                        save_persisted_venue_spot_basis(conn, venue_id, persisted)
+                except Exception as exc:
+                    logger.info("persist venue spot basis skipped: %s", exc)
+                return positions
             with _db.session() as conn:
                 exchange_filter = None if venue_id in ("all", "") else venue_id
                 if is_exchange_execution(_config) and (

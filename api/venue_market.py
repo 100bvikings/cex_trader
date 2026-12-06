@@ -141,6 +141,7 @@ def get_venue_ticker(
                 "symbol": row["symbol"],
                 "price": float(row.get("price") or 0),
                 "change_24h_pct": float(row.get("change_24h_pct") or 0),
+                "open_24h": float(row.get("open_24h") or 0),
                 "high_24h": float(row.get("high_24h") or 0),
                 "low_24h": float(row.get("low_24h") or 0),
                 "quote_volume_24h": float(row.get("quote_volume_24h") or 0),
@@ -199,6 +200,7 @@ def _binance_live_quotes(config: dict[str, Any], kind: MarketKind) -> list[dict[
                     "change_1h_pct": 0.0,
                     "change_24h_pct": float(row.get("priceChangePercent") or 0),
                     "quote_volume_24h": float(row.get("quoteVolume") or 0),
+                    "open_24h": float(row.get("openPrice") or 0),
                     "high_24h": float(row.get("highPrice") or 0),
                     "low_24h": float(row.get("lowPrice") or 0),
                     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -247,6 +249,7 @@ def _okx_quotes(config: dict[str, Any], kind: MarketKind) -> list[dict[str, Any]
                     "change_1h_pct": 0.0,
                     "change_24h_pct": round(chg, 4),
                     "quote_volume_24h": float(row.get("volCcy24h") or row.get("vol24h") or 0),
+                    "open_24h": open24,
                     "high_24h": float(row.get("high24h") or 0),
                     "low_24h": float(row.get("low24h") or 0),
                     "native_symbol": inst,
@@ -303,6 +306,7 @@ def _bitget_quotes(config: dict[str, Any], kind: MarketKind) -> list[dict[str, A
                     "quote_volume_24h": float(
                         row.get("quoteVolume") or row.get("usdtVolume") or row.get("baseVolume") or 0
                     ),
+                    "open_24h": open24,
                     "high_24h": float(row.get("high24h") or row.get("high") or 0),
                     "low_24h": float(row.get("low24h") or row.get("low") or 0),
                     "native_symbol": sym,

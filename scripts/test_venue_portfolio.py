@@ -91,84 +91,163 @@ def test_open_positions_exclude_usd() -> None:
         assert len(positions) == 1
         assert positions[0]["symbol"] == "BTCUSDT"
         assert positions[0]["value_usdt"] == 5000.0
-        # 无成本时回退现价 → 盈亏为 0
+        # 无 open24h 时种子现价 → 盈亏为 0，但应有合法 entry_time
         assert positions[0]["entry_price"] == 50_000.0
         assert positions[0]["pnl_usdt"] == 0.0
         assert positions[0]["pnl_pct"] == 0.0
+        assert positions[0]["entry_time"]
+        assert "Invalid" not in str(positions[0]["entry_time"])
     finally:
         vm.get_venue_ticker = original  # type: ignore[assignment]
 
 
 def test_open_positions_okx_avg_cost_and_upl() -> None:
     """OKX openAvgPx / spotUpl 应驱动浮动盈亏，而不是硬编码 0。"""
+    import api.venue_market as vm
     import api.venue_portfolio as vp
 
     vp._VENUE_PEAK_MARK.clear()
-    account = {
-        "connected": True,
-        "balances": [
-            {
-                "asset": "ETH",
-                "free": 2.0,
-                "locked": 0.0,
-                "total": 2.0,
-                "value_usdt": 7000.0,  # mark 3500
-                "avg_entry_price": 3000.0,
-                "spot_upl_usdt": 1000.0,
-                "spot_upl_ratio": 1000.0 / 6000.0,
+    original = vm.get_venue_ticker
+
+    def fake_ticker(config, *, venue, symbol, market="spot"):
+        return {
+            "symbol": symbol,
+            "price": 3500.0,
+            "open_24h": 3200.0,
+            "high_24h": 3600.0,
+        }
+
+    vm.get_venue_ticker = fake_ticker  # type: ignore[assignment]
+    try:
+        account = {
+            "connected": True,
+            "balances": [
+                {
+                    "asset": "ETH",
+                    "free": 2.0,
+                    "locked": 0.0,
+                    "total": 2.0,
+                    "value_usdt": 7000.0,  # mark 3500
+                    "avg_entry_price": 3000.0,
+                    "spot_upl_usdt": 1000.0,
+                    "spot_upl_ratio": 1000.0 / 6000.0,
+                }
+            ],
+        }
+        positions = build_venue_open_positions({}, venue="okx", account_row=account)
+        assert len(positions) == 1
+        p = positions[0]
+        assert p["symbol"] == "ETHUSDT"
+        assert p["entry_price"] == 3000.0
+        assert abs(p["pnl_usdt"] - 1000.0) < 1e-6
+        assert abs(p["pnl_pct"] - (1000 / 6000 * 100)) < 0.01
+        assert p["mark_price"] == 3500.0
+        assert p["peak_price"] >= 3500.0
+        assert p["entry_time"]
+    finally:
+        vm.get_venue_ticker = original  # type: ignore[assignment]
+
+
+def test_open_positions_open24h_fallback() -> None:
+    """无交易所成本时，用 24h 开盘价估算浮动/峰值盈亏。"""
+    import api.venue_market as vm
+    import api.venue_portfolio as vp
+
+    vp._VENUE_PEAK_MARK.clear()
+    original = vm.get_venue_ticker
+
+    def fake_ticker(config, *, venue, symbol, market="spot"):
+        if symbol.upper() == "OKBUSDT":
+            return {
+                "symbol": symbol,
+                "price": 55.0,
+                "open_24h": 50.0,
+                "high_24h": 56.0,
+                "low_24h": 48.0,
+                "change_24h_pct": 10.0,
             }
-        ],
-    }
-    positions = build_venue_open_positions({}, venue="okx", account_row=account)
-    assert len(positions) == 1
-    p = positions[0]
-    assert p["symbol"] == "ETHUSDT"
-    assert p["entry_price"] == 3000.0
-    assert abs(p["pnl_usdt"] - 1000.0) < 1e-6
-    assert abs(p["pnl_pct"] - (1000 / 6000 * 100)) < 0.01
-    assert p["mark_price"] == 3500.0
-    assert p["peak_price"] >= 3500.0
+        return None
+
+    vm.get_venue_ticker = fake_ticker  # type: ignore[assignment]
+    try:
+        account = {
+            "connected": True,
+            "balances": [
+                {"asset": "OKB", "free": 2.0, "locked": 0.0, "total": 2.0},
+            ],
+        }
+        persisted: dict = {}
+        positions = build_venue_open_positions(
+            {}, venue="okx", account_row=account, persisted_basis=persisted
+        )
+        assert len(positions) == 1
+        p = positions[0]
+        assert p["entry_price"] == 50.0
+        assert abs(p["pnl_pct"] - 10.0) < 1e-6
+        assert p["peak_price"] >= 56.0
+        assert p["entry_time"]
+        assert p["cost_source"] == "open24h"
+        assert "OKBUSDT" in persisted
+        assert persisted["OKBUSDT"]["entry_price"] == 50.0
+    finally:
+        vm.get_venue_ticker = original  # type: ignore[assignment]
 
 
 def test_open_positions_trade_basis_fallback() -> None:
     """无 OKX 成本时，用 venue 成交加权成本估算盈亏。"""
+    import api.venue_market as vm
     import api.venue_portfolio as vp
 
     vp._VENUE_PEAK_MARK.clear()
-    account = {
-        "connected": True,
-        "balances": [
-            {
-                "asset": "BTC",
-                "free": 0.1,
-                "locked": 0.0,
-                "total": 0.1,
-                "value_usdt": 6000.0,  # mark 60000
-            }
-        ],
-    }
-    basis = {
-        "BTCUSDT": {
-            "entry_price": 50_000.0,
-            "entry_cost_usdt": 5_000.0,
-            "peak_price": 55_000.0,
-            "entry_time": "2026-01-01T00:00:00Z",
+    original = vm.get_venue_ticker
+
+    def fake_ticker(config, *, venue, symbol, market="spot"):
+        return {
+            "symbol": symbol,
+            "price": 60_000.0,
+            "open_24h": 58_000.0,
+            "high_24h": 61_000.0,
         }
-    }
-    positions = build_venue_open_positions(
-        {"trading": {"paper": {"fee_rate": 0.0}}},
-        venue="bitget",
-        account_row=account,
-        trade_basis=basis,
-    )
-    assert len(positions) == 1
-    p = positions[0]
-    assert p["entry_price"] == 50_000.0
-    assert p["entry_cost_usdt"] == 5_000.0  # 50000 * 0.1
-    assert abs(p["pnl_usdt"] - 1000.0) < 1e-6
-    assert abs(p["pnl_pct"] - 20.0) < 1e-6
-    assert p["peak_price"] >= 60_000.0  # mark 抬高峰值
-    assert p["entry_time"] == "2026-01-01T00:00:00Z"
+
+    vm.get_venue_ticker = fake_ticker  # type: ignore[assignment]
+    try:
+        account = {
+            "connected": True,
+            "balances": [
+                {
+                    "asset": "BTC",
+                    "free": 0.1,
+                    "locked": 0.0,
+                    "total": 0.1,
+                    "value_usdt": 6000.0,  # mark 60000
+                }
+            ],
+        }
+        basis = {
+            "BTCUSDT": {
+                "entry_price": 50_000.0,
+                "entry_cost_usdt": 5_000.0,
+                "peak_price": 55_000.0,
+                "entry_time": "2026-01-01T00:00:00Z",
+                "source": "trades",
+            }
+        }
+        positions = build_venue_open_positions(
+            {"trading": {"paper": {"fee_rate": 0.0}}},
+            venue="bitget",
+            account_row=account,
+            trade_basis=basis,
+        )
+        assert len(positions) == 1
+        p = positions[0]
+        assert p["entry_price"] == 50_000.0
+        assert p["entry_cost_usdt"] == 5_000.0  # 50000 * 0.1
+        assert abs(p["pnl_usdt"] - 1000.0) < 1e-6
+        assert abs(p["pnl_pct"] - 20.0) < 1e-6
+        assert p["peak_price"] >= 60_000.0  # mark 抬高峰值
+        assert p["entry_time"] == "2026-01-01T00:00:00Z"
+    finally:
+        vm.get_venue_ticker = original  # type: ignore[assignment]
 
 
 def test_load_venue_spot_trade_basis() -> None:
@@ -216,6 +295,7 @@ if __name__ == "__main__":
     test_holdings_prices_and_weights()
     test_open_positions_exclude_usd()
     test_open_positions_okx_avg_cost_and_upl()
+    test_open_positions_open24h_fallback()
     test_open_positions_trade_basis_fallback()
     test_load_venue_spot_trade_basis()
     print("ok")
