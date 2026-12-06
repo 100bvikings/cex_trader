@@ -258,9 +258,71 @@ class LiveFuturesExecutor:
                 signed=True,
             )
         except Exception as exc:
-            if "No need to change" in str(exc) or "-4046" in str(exc):
-                return {"msg": "unchanged", "marginType": mt}
+            msg = str(exc)
+            # Demo/已设置/仅支持全仓等：不阻断开仓
+            if any(
+                x in msg
+                for x in (
+                    "No need to change",
+                    "-4046",
+                    "-4048",
+                    "-4168",
+                    "-4169",
+                    "400 Bad Request",
+                    "400 ",
+                )
+            ):
+                logger.info("set_margin_type %s ignored: %s", symbol, msg[:180])
+                return {"msg": "ignored", "marginType": mt, "error": msg[:180]}
             raise
+
+    def _futures_lot_filters(self, symbol: str) -> tuple[float, float, float]:
+        """返回 (step_size, min_qty, min_notional)。"""
+        data = self.client.request(
+            "GET",
+            "/fapi/v1/exchangeInfo",
+            {"symbol": str(symbol).upper()},
+            signed=False,
+        )
+        symbols = data.get("symbols") if isinstance(data, dict) else None
+        info = (symbols or [{}])[0] if symbols else {}
+        step = 0.001
+        min_qty = 0.0
+        min_notional = 5.0
+        for f in info.get("filters") or []:
+            ftype = str(f.get("filterType") or "")
+            if ftype == "LOT_SIZE":
+                step = float(f.get("stepSize") or step)
+                min_qty = float(f.get("minQty") or 0)
+            elif ftype in ("MIN_NOTIONAL", "NOTIONAL"):
+                min_notional = float(
+                    f.get("notional") or f.get("minNotional") or min_notional
+                )
+        return step, min_qty, min_notional
+
+    @staticmethod
+    def _floor_to_step(qty: float, step: float) -> float:
+        if step <= 0:
+            return qty
+        import math
+
+        precision = max(0, min(12, int(round(-math.log10(step)))) if step < 1 else 0)
+        floored = math.floor(qty / step + 1e-12) * step
+        return float(f"{floored:.{precision}f}")
+
+    def _market_qty(self, symbol: str, qty: float, *, price: float) -> float:
+        """按合约 LOT_SIZE 向下取整，并满足 minQty / minNotional。"""
+        step, min_qty, min_notional = self._futures_lot_filters(symbol)
+        q = self._floor_to_step(float(qty), step)
+        if q < min_qty or q <= 0:
+            raise ValueError(
+                f"{symbol} futures qty below LOT_SIZE after floor ({qty} → {q}, step={step})"
+            )
+        if price > 0 and q * price < min_notional:
+            raise ValueError(
+                f"{symbol} futures notional {q * price:.4f} < minNotional {min_notional}"
+            )
+        return q
 
     @staticmethod
     def _fmt_qty(q: float) -> str:
@@ -367,9 +429,21 @@ class LiveFuturesExecutor:
             raise ValueError(f"insufficient futures wallet ({avail:.2f} < ~{margin:.2f})")
 
         self._ensure_hedge_mode()
+        # marginType 失败（尤其 Demo 400）不得阻断下单
         try:
             self.set_margin_type(symbol)
+        except Exception as exc:
+            logger.info("set_margin_type %s soft-fail: %s", symbol, exc)
+        try:
             self.set_leverage(symbol, lev)
+        except Exception as exc:
+            logger.warning("set_leverage %s failed (continue): %s", symbol, exc)
+        try:
+            qty = self._market_qty(symbol, qty, price=float(price))
+        except Exception as exc:
+            logger.warning("Live futures OPEN qty reject %s %s: %s", symbol, side, exc)
+            return None
+        try:
             if side == "LONG":
                 order = self.place_market_order(
                     symbol=symbol, side="BUY", position_side="LONG", quantity=qty
@@ -384,6 +458,12 @@ class LiveFuturesExecutor:
 
         avg, filled, fee = self._parse_order(order)
         if filled <= 0 or avg <= 0:
+            logger.warning(
+                "Live futures OPEN empty fill %s %s order=%s",
+                symbol,
+                side,
+                {k: order.get(k) for k in ("orderId", "status", "avgPrice", "executedQty")},
+            )
             return None
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
