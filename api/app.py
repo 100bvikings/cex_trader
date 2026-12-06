@@ -41,7 +41,11 @@ from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
 from api.venues import build_venues_balances, build_venues_list
 from api.venue_market import get_venue_klines, get_venue_ticker, list_venue_quotes
-from api.venue_portfolio import build_venue_holdings, build_venue_open_positions
+from api.venue_portfolio import (
+    build_venue_holdings,
+    build_venue_open_positions,
+    load_venue_spot_trade_basis,
+)
 from binance.rest_client import BinanceRestClient
 from core.config import load_config
 from core.config_manager import ConfigManager
@@ -367,8 +371,13 @@ def create_app(
                 bal = build_venues_balances(_config, venue=venue_id)
                 items = bal.get("items") or []
                 row = items[0] if items else {}
+                with _db.session() as conn:
+                    trade_basis = load_venue_spot_trade_basis(conn, venue=venue_id)
                 return build_venue_open_positions(
-                    _config, venue=venue_id, account_row=row
+                    _config,
+                    venue=venue_id,
+                    account_row=row,
+                    trade_basis=trade_basis,
                 )
             with _db.session() as conn:
                 exchange_filter = None if venue_id in ("all", "") else venue_id

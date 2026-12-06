@@ -27,6 +27,10 @@ class VenueBalance:
     locked: float = 0.0
     # 交易所已折算的 USDT/USD 估值（OKX eqUsd、Bitget usdValue）
     value_usdt: float | None = None
+    # OKX 现货成本：openAvgPx / spotUpl / spotUplRatio
+    avg_entry_price: float | None = None
+    spot_upl_usdt: float | None = None
+    spot_upl_ratio: float | None = None
 
     @property
     def total(self) -> float:
@@ -47,20 +51,24 @@ class VenueAccountSummary:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["exchange"] = self.exchange.value
-        d["balances"] = [
-            {
+        bals: list[dict[str, Any]] = []
+        for b in self.balances:
+            row: dict[str, Any] = {
                 "asset": b.asset,
                 "free": b.free,
                 "locked": b.locked,
                 "total": b.total,
-                **(
-                    {"value_usdt": round(float(b.value_usdt), 8)}
-                    if b.value_usdt is not None
-                    else {}
-                ),
             }
-            for b in self.balances
-        ]
+            if b.value_usdt is not None:
+                row["value_usdt"] = round(float(b.value_usdt), 8)
+            if b.avg_entry_price is not None and b.avg_entry_price > 0:
+                row["avg_entry_price"] = float(b.avg_entry_price)
+            if b.spot_upl_usdt is not None:
+                row["spot_upl_usdt"] = float(b.spot_upl_usdt)
+            if b.spot_upl_ratio is not None:
+                row["spot_upl_ratio"] = float(b.spot_upl_ratio)
+            bals.append(row)
+        d["balances"] = bals
         return d
 
 
@@ -114,12 +122,30 @@ def fetch_okx_account(trading_client: Any) -> VenueAccountSummary:
             eq_usd = float(r.get("eqUsd") or 0)
             if free <= 0 and frozen <= 0 and eq <= 0:
                 continue
+
+            def _f(key: str) -> float | None:
+                raw = r.get(key)
+                if raw is None or raw == "":
+                    return None
+                try:
+                    v = float(raw)
+                except (TypeError, ValueError):
+                    return None
+                return v
+
+            # openAvgPx：现货平均成本（USD）；spotUpl / spotUplRatio：未实现盈亏
+            avg_px = _f("openAvgPx")
+            spot_upl = _f("spotUpl")
+            spot_upl_ratio = _f("spotUplRatio")
             bals.append(
                 VenueBalance(
                     asset=ccy,
                     free=free,
                     locked=frozen,
                     value_usdt=eq_usd if eq_usd > 0 else (eq if ccy in USD_STABLE_ASSETS else None),
+                    avg_entry_price=avg_px if avg_px and avg_px > 0 else None,
+                    spot_upl_usdt=spot_upl,
+                    spot_upl_ratio=spot_upl_ratio,
                 )
             )
             if ccy in USD_STABLE_ASSETS:
