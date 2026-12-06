@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import Any
 
 from trading.exchange_balances import USD_STABLE_ASSETS
+from trading.fees import spot_fee_rate, unrealized_pnl
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +16,9 @@ _MIN_SPOT_NOTIONAL = 1.0
 
 # 合成持仓时排除的「非交易」资产标签
 _CASH_LABELS = frozenset({"USDT-M"}) | USD_STABLE_ASSETS
+
+# 进程内峰值标记价（venue:symbol → peak mark），弥补无本地仓位镜像时的峰值追踪
+_VENUE_PEAK_MARK: dict[str, float] = {}
 
 
 def is_cash_asset(asset: str) -> bool:
@@ -25,6 +30,91 @@ def _base_symbol(asset: str) -> str:
     if a in _CASH_LABELS:
         return a
     return f"{a}USDT"
+
+
+def _opt_float(raw: Any) -> float | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _track_peak_mark(venue: str, symbol: str, mark: float, *floors: float) -> float:
+    key = f"{str(venue).lower()}:{str(symbol).upper()}"
+    peak = max([_VENUE_PEAK_MARK.get(key, 0.0), mark, *[f for f in floors if f > 0]])
+    if peak > 0:
+        _VENUE_PEAK_MARK[key] = peak
+    return peak
+
+
+def load_venue_spot_trade_basis(
+    conn: sqlite3.Connection,
+    *,
+    venue: str,
+) -> dict[str, dict[str, Any]]:
+    """从 mode=venue 的买入成交重建加权成本 / 峰值成交价 / 最早入场时间。"""
+    rows = conn.execute(
+        """
+        SELECT symbol, side, price, quantity, cost_usdt, signal_time
+        FROM trade_records
+        WHERE LOWER(COALESCE(exchange, '')) = ?
+          AND LOWER(COALESCE(market, 'spot')) = 'spot'
+          AND LOWER(COALESCE(mode, '')) = 'venue'
+        ORDER BY id ASC
+        """,
+        (str(venue).lower(),),
+    ).fetchall()
+    agg: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        symbol = str(r["symbol"] or "").upper()
+        if not symbol:
+            continue
+        side = str(r["side"] or "").lower()
+        if side not in ("buy", "long"):
+            continue
+        price = float(r["price"] or 0)
+        qty = float(r["quantity"] or 0)
+        cost = float(r["cost_usdt"] or 0)
+        if qty <= 0 and (price <= 0 or cost <= 0):
+            continue
+        if cost <= 0 and price > 0 and qty > 0:
+            cost = price * qty
+        if qty <= 0 and price > 0 and cost > 0:
+            qty = cost / price
+        if qty <= 0 or cost <= 0:
+            continue
+        bucket = agg.setdefault(
+            symbol,
+            {
+                "qty": 0.0,
+                "cost": 0.0,
+                "peak_price": 0.0,
+                "entry_time": str(r["signal_time"] or "") or "",
+            },
+        )
+        bucket["qty"] += qty
+        bucket["cost"] += cost
+        if price > float(bucket["peak_price"] or 0):
+            bucket["peak_price"] = price
+        st = str(r["signal_time"] or "")
+        if st and (not bucket["entry_time"] or st < bucket["entry_time"]):
+            bucket["entry_time"] = st
+
+    out: dict[str, dict[str, Any]] = {}
+    for symbol, b in agg.items():
+        qty = float(b["qty"] or 0)
+        cost = float(b["cost"] or 0)
+        if qty <= 0 or cost <= 0:
+            continue
+        out[symbol] = {
+            "entry_price": cost / qty,
+            "entry_cost_usdt": cost,
+            "peak_price": float(b["peak_price"] or 0) or (cost / qty),
+            "entry_time": b.get("entry_time") or "",
+        }
+    return out
 
 
 def enrich_balance_rows(
@@ -74,18 +164,26 @@ def enrich_balance_rows(
                 price = float((ticker or {}).get("price") or 0)
                 value = qty * price if price > 0 else 0.0
 
-        out.append(
-            {
-                "asset": asset,
-                "symbol": symbol,
-                "quantity": qty,
-                "free": free,
-                "locked": locked,
-                "price": price,
-                "value_usdt": round(value, 2),
-                "exchange": venue,
-            }
-        )
+        row: dict[str, Any] = {
+            "asset": asset,
+            "symbol": symbol,
+            "quantity": qty,
+            "free": free,
+            "locked": locked,
+            "price": price,
+            "value_usdt": round(value, 2),
+            "exchange": venue,
+        }
+        avg_entry = _opt_float(raw.get("avg_entry_price"))
+        if avg_entry is not None and avg_entry > 0:
+            row["avg_entry_price"] = avg_entry
+        spot_upl = _opt_float(raw.get("spot_upl_usdt"))
+        if spot_upl is not None:
+            row["spot_upl_usdt"] = spot_upl
+        spot_upl_ratio = _opt_float(raw.get("spot_upl_ratio"))
+        if spot_upl_ratio is not None:
+            row["spot_upl_ratio"] = spot_upl_ratio
+        out.append(row)
     return out
 
 
@@ -170,10 +268,19 @@ def build_venue_open_positions(
     venue: str,
     account_row: dict[str, Any],
     min_notional: float = _MIN_SPOT_NOTIONAL,
+    trade_basis: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """持仓页：非稳定币余额合成开仓视图（不含 USD/USDT 等现金）。"""
+    """持仓页：非稳定币余额合成开仓视图（不含 USD/USDT 等现金）。
+
+    成本优先序：
+    1) OKX 账户 openAvgPx / spotUpl*
+    2) 本地 venue 买入成交加权成本
+    3) 回退为现价（此时盈亏为 0）
+    """
     balances = account_row.get("balances") or []
     rows = enrich_balance_rows(config, venue=venue, balances=balances)
+    basis_map = trade_basis or {}
+    fee_rate = spot_fee_rate(config)
     out: list[dict[str, Any]] = []
     pid = -1
     for row in rows:
@@ -184,22 +291,71 @@ def build_venue_open_positions(
         value = float(row["value_usdt"] or 0)
         if qty <= 0 or price <= 0 or value < min_notional:
             continue
+
+        symbol = str(row["symbol"])
+        basis = basis_map.get(symbol) or {}
+        avg_entry = _opt_float(row.get("avg_entry_price"))
+        entry_price = 0.0
+        entry_cost = 0.0
+        entry_time = ""
+        trade_peak = 0.0
+        has_cost_basis = False
+
+        if avg_entry is not None and avg_entry > 0:
+            entry_price = avg_entry
+            entry_cost = avg_entry * qty
+            entry_time = str(basis.get("entry_time") or "")
+            trade_peak = float(basis.get("peak_price") or 0)
+            has_cost_basis = True
+        elif basis and float(basis.get("entry_price") or 0) > 0:
+            entry_price = float(basis.get("entry_price") or 0)
+            # 成交累计成本按当前持仓量缩放（部分卖出后）
+            entry_cost = entry_price * qty
+            entry_time = str(basis.get("entry_time") or "")
+            trade_peak = float(basis.get("peak_price") or 0)
+            has_cost_basis = True
+
+        if not has_cost_basis:
+            # 无成本来源时无法算盈亏，入场=现价，盈亏保持 0
+            entry_price = price
+            entry_cost = value
+            pnl_usdt = 0.0
+            pnl_pct = 0.0
+        else:
+            if entry_cost <= 0:
+                entry_cost = entry_price * qty
+            # OKX 直接给的未实现盈亏优先；否则按手续费模型估算
+            spot_upl = _opt_float(row.get("spot_upl_usdt"))
+            spot_upl_ratio = _opt_float(row.get("spot_upl_ratio"))
+            if spot_upl is not None and avg_entry is not None and avg_entry > 0:
+                pnl_usdt = float(spot_upl)
+                if spot_upl_ratio is not None:
+                    # OKX spotUplRatio 多为小数比例（如 0.12 = 12%）
+                    ratio = float(spot_upl_ratio)
+                    pnl_pct = ratio * 100.0 if abs(ratio) <= 5 else ratio
+                else:
+                    pnl_pct = (pnl_usdt / entry_cost * 100.0) if entry_cost else 0.0
+            else:
+                pnl_usdt, pnl_pct = unrealized_pnl(entry_cost, qty, price, fee_rate)
+
+        peak_price = _track_peak_mark(venue, symbol, price, entry_price, trade_peak)
+
         out.append(
             {
                 "id": pid,
-                "symbol": row["symbol"],
+                "symbol": symbol,
                 "market": "spot",
                 "exchange": venue,
-                "entry_price": price,
-                "entry_cost_usdt": value,
+                "entry_price": round(entry_price, 8),
+                "entry_cost_usdt": round(entry_cost, 4),
                 "quantity": qty,
                 "free_quantity": float(row.get("free") or qty),
-                "peak_price": price,
-                "entry_time": "",
+                "peak_price": round(peak_price, 8),
+                "entry_time": entry_time,
                 "mark_price": price,
                 "value_usdt": round(value, 2),
-                "pnl_usdt": 0.0,
-                "pnl_pct": 0.0,
+                "pnl_usdt": round(pnl_usdt, 4),
+                "pnl_pct": round(pnl_pct, 4),
                 "exchange_sourced": True,
                 "local_mirrored": False,
             }
