@@ -276,58 +276,127 @@ class LiveFuturesExecutor:
                 return {"msg": "ignored", "marginType": mt, "error": msg[:180]}
             raise
 
-    def _futures_lot_filters(self, symbol: str) -> tuple[float, float, float]:
-        """返回 (step_size, min_qty, min_notional)。"""
+    def _futures_lot_filters(self, symbol: str) -> dict[str, Any]:
+        """LOT_SIZE / MARKET_LOT_SIZE / quantityPrecision。"""
+        from decimal import Decimal
+
+        sym = str(symbol).upper()
+        cache = getattr(self, "_lot_filter_cache", None)
+        if cache is None:
+            self._lot_filter_cache = {}
+            cache = self._lot_filter_cache
+        if sym in cache:
+            return cache[sym]
+
         data = self.client.request(
             "GET",
             "/fapi/v1/exchangeInfo",
-            {"symbol": str(symbol).upper()},
+            {"symbol": sym},
             signed=False,
         )
         symbols = data.get("symbols") if isinstance(data, dict) else None
-        info = (symbols or [{}])[0] if symbols else {}
-        step = 0.001
-        min_qty = 0.0
-        min_notional = 5.0
+        info: dict[str, Any] = {}
+        for row in symbols or []:
+            if str(row.get("symbol") or "").upper() == sym:
+                info = row
+                break
+        if not info and symbols and len(symbols) == 1:
+            info = symbols[0] if isinstance(symbols[0], dict) else {}
+
+        step = Decimal("0.001")
+        market_step: Decimal | None = None
+        min_qty = Decimal("0")
+        min_notional = Decimal("5")
         for f in info.get("filters") or []:
             ftype = str(f.get("filterType") or "")
             if ftype == "LOT_SIZE":
-                step = float(f.get("stepSize") or step)
-                min_qty = float(f.get("minQty") or 0)
+                step = Decimal(str(f.get("stepSize") or step))
+                min_qty = Decimal(str(f.get("minQty") or 0))
+            elif ftype == "MARKET_LOT_SIZE":
+                raw = f.get("stepSize")
+                if raw not in (None, "", "0", "0.0"):
+                    market_step = Decimal(str(raw))
+                mq = f.get("minQty")
+                if mq not in (None, ""):
+                    min_qty = max(min_qty, Decimal(str(mq)))
             elif ftype in ("MIN_NOTIONAL", "NOTIONAL"):
-                min_notional = float(
-                    f.get("notional") or f.get("minNotional") or min_notional
+                min_notional = Decimal(
+                    str(f.get("notional") or f.get("minNotional") or min_notional)
                 )
-        return step, min_qty, min_notional
+
+        try:
+            qty_precision = int(info.get("quantityPrecision"))
+        except (TypeError, ValueError):
+            qty_precision = -1
+
+        # 市价单优先用 MARKET_LOT_SIZE；再与 quantityPrecision 对齐（取更粗）
+        eff = market_step if market_step is not None and market_step > 0 else step
+        if qty_precision >= 0:
+            prec_step = Decimal(1).scaleb(-qty_precision)
+            if prec_step > eff:
+                eff = prec_step
+
+        out = {
+            "step": eff,
+            "lot_step": step,
+            "market_step": market_step,
+            "min_qty": min_qty,
+            "min_notional": min_notional,
+            "quantity_precision": qty_precision,
+        }
+        cache[sym] = out
+        return out
 
     @staticmethod
     def _floor_to_step(qty: float, step: float) -> float:
+        from decimal import Decimal, ROUND_DOWN
+
         if step <= 0:
-            return qty
-        import math
-
-        precision = max(0, min(12, int(round(-math.log10(step)))) if step < 1 else 0)
-        floored = math.floor(qty / step + 1e-12) * step
-        return float(f"{floored:.{precision}f}")
-
-    def _market_qty(self, symbol: str, qty: float, *, price: float) -> float:
-        """按合约 LOT_SIZE 向下取整，并满足 minQty / minNotional。"""
-        step, min_qty, min_notional = self._futures_lot_filters(symbol)
-        q = self._floor_to_step(float(qty), step)
-        if q < min_qty or q <= 0:
-            raise ValueError(
-                f"{symbol} futures qty below LOT_SIZE after floor ({qty} → {q}, step={step})"
-            )
-        if price > 0 and q * price < min_notional:
-            raise ValueError(
-                f"{symbol} futures notional {q * price:.4f} < minNotional {min_notional}"
-            )
-        return q
+            return float(qty)
+        q = Decimal(str(qty))
+        s = Decimal(str(step))
+        floored = (q / s).to_integral_value(rounding=ROUND_DOWN) * s
+        return float(floored)
 
     @staticmethod
-    def _fmt_qty(q: float) -> str:
-        s = f"{q:.8f}".rstrip("0").rstrip(".")
-        return s or "0"
+    def _fmt_qty(q: float, *, step: float | None = None, precision: int | None = None) -> str:
+        """按 step / quantityPrecision 格式化，避免 float 尾巴触发 -1111。"""
+        from decimal import Decimal, ROUND_DOWN
+
+        d = Decimal(str(q))
+        if step is not None and float(step) > 0:
+            s = Decimal(str(step))
+            d = (d / s).to_integral_value(rounding=ROUND_DOWN) * s
+        if precision is not None and precision >= 0:
+            quant = Decimal(1).scaleb(-int(precision))
+            d = d.quantize(quant, rounding=ROUND_DOWN)
+        text = format(d, "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text or "0"
+
+    def _market_qty(self, symbol: str, qty: float, *, price: float) -> float:
+        """按合约 LOT/MARKET_LOT + quantityPrecision 向下取整。"""
+        from decimal import Decimal
+
+        filt = self._futures_lot_filters(symbol)
+        step = float(filt["step"])
+        min_qty = float(filt["min_qty"])
+        min_notional = float(filt["min_notional"])
+        qp = int(filt["quantity_precision"])
+        q_str = self._fmt_qty(float(qty), step=step, precision=qp if qp >= 0 else None)
+        q = float(q_str)
+        if q < min_qty or q <= 0:
+            raise ValueError(
+                f"{symbol} futures qty below LOT_SIZE after floor "
+                f"({qty} → {q_str}, step={filt['step']}, qp={qp})"
+            )
+        if price > 0 and Decimal(q_str) * Decimal(str(price)) < Decimal(str(min_notional)):
+            raise ValueError(
+                f"{symbol} futures notional {float(q_str) * price:.4f} "
+                f"< minNotional {min_notional}"
+            )
+        return q
 
     def place_market_order(
         self,
@@ -341,20 +410,29 @@ class LiveFuturesExecutor:
             raise RuntimeError("Live USDT-M trading is disabled")
         if not self.client.api_key or not self.client.api_secret:
             raise RuntimeError("Missing Binance futures API credentials")
+        filt = self._futures_lot_filters(symbol)
+        qp = int(filt["quantity_precision"])
+        qty_str = self._fmt_qty(
+            float(quantity),
+            step=float(filt["step"]),
+            precision=qp if qp >= 0 else None,
+        )
         params: dict[str, Any] = {
             "symbol": symbol.upper(),
             "side": side.upper(),
             "type": "MARKET",
-            "quantity": self._fmt_qty(quantity),
+            "quantity": qty_str,
             "positionSide": position_side.upper(),
             "newOrderRespType": "RESULT",
         }
         logger.info(
-            "Demo futures MARKET %s %s %s qty=%s",
+            "Demo futures MARKET %s %s %s qty=%s step=%s qp=%s",
             params["symbol"],
             params["side"],
             params["positionSide"],
             params["quantity"],
+            filt["step"],
+            qp,
         )
         return self.client.request("POST", "/fapi/v1/order", params, signed=True)
 
