@@ -133,8 +133,11 @@ def fetch_okx_account(trading_client: Any) -> VenueAccountSummary:
                     return None
                 return v
 
-            # openAvgPx：现货平均成本（USD）；spotUpl / spotUplRatio：未实现盈亏
+            # openAvgPx：现货平均成本（USD）；空则回退 accAvgPx
+            # spotUpl / spotUplRatio：未实现盈亏（常与成本字段一并为空）
             avg_px = _f("openAvgPx")
+            if avg_px is None or avg_px <= 0:
+                avg_px = _f("accAvgPx")
             spot_upl = _f("spotUpl")
             spot_upl_ratio = _f("spotUplRatio")
             bals.append(

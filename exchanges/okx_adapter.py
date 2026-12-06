@@ -193,6 +193,24 @@ class OkxTradingClient:
             raise RuntimeError(f"OKX API {path} failed: {data}")
         return data
 
+    def get_spot_fills_history(
+        self,
+        *,
+        limit: int = 100,
+        after: str | None = None,
+        inst_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """GET /api/v5/trade/fills-history?instType=SPOT（签名 path 含 query）。"""
+        q = [f"instType=SPOT", f"limit={max(1, min(int(limit), 100))}"]
+        if after:
+            q.append(f"after={after}")
+        if inst_id:
+            q.append(f"instId={inst_id}")
+        path = "/api/v5/trade/fills-history?" + "&".join(q)
+        data = self._request("GET", path)
+        rows = data.get("data") or []
+        return [r for r in rows if isinstance(r, dict)]
+
     def place_market_buy(self, *, market: MarketKind, base: str, quote_usdt: float) -> dict:
         inst = self.market._ensure_cache(market).get(base.upper())
         if not inst:
@@ -210,7 +228,39 @@ class OkxTradingClient:
             "sz": str(round(quote_usdt, 4)),
         }
         data = self._request("POST", "/api/v5/trade/order", body_obj=body_obj)
-        return data
+        # 尽量补 fill，供本地流水 / 成本回退使用
+        row = (data.get("data") or [{}])[0] if isinstance(data.get("data"), list) else {}
+        oid = str(row.get("ordId") or "")
+        fill: dict[str, Any] = {
+            "order_id": oid,
+            "status": "submitted",
+            "quantity": 0.0,
+            "price": 0.0,
+            "cost_usdt": float(quote_usdt),
+            "raw": row,
+        }
+        if oid:
+            try:
+                fills = self.get_spot_fills_history(limit=20, inst_id=inst.native_symbol)
+                matched = [f for f in fills if str(f.get("ordId") or "") == oid]
+                if matched:
+                    qty = sum(float(f.get("fillSz") or 0) for f in matched)
+                    notional = sum(
+                        float(f.get("fillPx") or 0) * float(f.get("fillSz") or 0)
+                        for f in matched
+                    )
+                    px = (notional / qty) if qty > 0 else 0.0
+                    fill.update(
+                        {
+                            "status": "filled",
+                            "quantity": qty,
+                            "price": px,
+                            "cost_usdt": notional if notional > 0 else float(quote_usdt),
+                        }
+                    )
+            except Exception as exc:
+                logger.info("OKX spot fill confirm %s: %s", base.upper(), exc)
+        return {**data, "fill": fill}
 
     def place_futures_market_open(
         self,

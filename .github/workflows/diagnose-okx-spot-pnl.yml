@@ -1,0 +1,148 @@
+# 诊断：OKX 现货余额成本字段 / fills 成本是否可用（只读）
+name: Diagnose OKX spot PnL
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe OKX spot cost fields on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          cat > /tmp/diag_okx_spot_pnl.py <<'PY'
+          import json
+          from pathlib import Path
+
+          import yaml
+
+          from api.venue_portfolio import build_venue_open_positions, load_venue_spot_trade_basis
+          from exchanges.factory import build_trading_clients
+          from exchanges.okx_costs import fetch_okx_spot_fill_basis
+          from exchanges.registry import fetch_venue_accounts
+          from exchanges.types import ExchangeId
+          from analysis.db import Database
+
+          cfg_path = Path("/app/config.yaml")
+          if not cfg_path.exists():
+              cfg_path = Path("config.yaml")
+          cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+          accounts = fetch_venue_accounts(cfg, venue="okx")
+          row = accounts[0] if accounts else {}
+          print("=== account connected", row.get("connected"), "demo", row.get("demo"), "err", row.get("error"))
+          for b in (row.get("balances") or [])[:30]:
+              asset = str(b.get("asset") or "")
+              if asset in ("USDT", "USDC", "USD"):
+                  continue
+              print(
+                  " BAL",
+                  asset,
+                  "total",
+                  b.get("total"),
+                  "avg_entry",
+                  b.get("avg_entry_price"),
+                  "spot_upl",
+                  b.get("spot_upl_usdt"),
+                  "spot_upl_ratio",
+                  b.get("spot_upl_ratio"),
+                  "value",
+                  b.get("value_usdt"),
+              )
+
+          traders = build_trading_clients(cfg)
+          okx = traders.get(ExchangeId.OKX)
+          fill_basis = {}
+          if okx is None:
+              print("=== no OKX trading client")
+          else:
+              fills = okx.get_spot_fills_history(limit=50)
+              print("=== fills-history count", len(fills))
+              for f in fills[:8]:
+                  print(
+                      " FILL",
+                      f.get("instId"),
+                      f.get("side"),
+                      f.get("fillPx"),
+                      f.get("fillSz"),
+                      f.get("ordId"),
+                  )
+              fill_basis = fetch_okx_spot_fill_basis(okx)
+              print("=== fill_basis", json.dumps(fill_basis, ensure_ascii=False)[:2000])
+
+          db_path = Path("/app/data/trading.db")
+          if not db_path.exists():
+              db_path = Path("data/trading.db")
+          trade_basis = {}
+          if db_path.exists():
+              db = Database(str(db_path))
+              with db.session() as conn:
+                  trade_basis = load_venue_spot_trade_basis(conn, venue="okx")
+          print("=== trade_basis symbols", list(trade_basis.keys())[:30])
+          merged = {**trade_basis, **fill_basis}
+          positions = build_venue_open_positions(
+              cfg, venue="okx", account_row=row, trade_basis=merged
+          )
+          for p in positions[:20]:
+              print(
+                  " POS",
+                  p.get("symbol"),
+                  "entry",
+                  p.get("entry_price"),
+                  "mark",
+                  p.get("mark_price"),
+                  "pnl_pct",
+                  p.get("pnl_pct"),
+                  "pnl_usdt",
+                  p.get("pnl_usdt"),
+                  "peak",
+                  p.get("peak_price"),
+              )
+          PY
+
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_okx_spot_pnl.py")
+          lines = p.read_text().splitlines()
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              m = min(indents) if indents else 0
+              lines = [l[m:] if len(l) >= m else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_okx_spot_pnl.py "$SSH_USER@$HOST:/tmp/diag_okx_spot_pnl.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo
+             echo '=== OKX spot PnL probe ==='
+             docker cp /tmp/diag_okx_spot_pnl.py binance-pump-monitor:/tmp/diag_okx_spot_pnl.py
+             docker exec binance-pump-monitor python /tmp/diag_okx_spot_pnl.py
+             echo
+             echo '=== done ==='
+            "
