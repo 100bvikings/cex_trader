@@ -127,6 +127,10 @@ def fetch_okx_account(trading_client: Any) -> VenueAccountSummary:
                 raw = r.get(key)
                 if raw is None or raw == "":
                     return None
+                if isinstance(raw, (list, tuple)):
+                    if not raw:
+                        return None
+                    raw = raw[0]
                 try:
                     v = float(raw)
                 except (TypeError, ValueError):

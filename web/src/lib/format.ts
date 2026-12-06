@@ -40,9 +40,16 @@ function parseInstant(iso: string | number | Date): Date {
   return new Date(iso);
 }
 
-/** ISO / 时间戳 → 本地（北京时间）完整时间 */
-export function fmtTime(iso: string) {
-  return parseInstant(iso).toLocaleString("zh-CN", zhDateTimeBase);
+function isValidDate(d: Date) {
+  return !Number.isNaN(d.getTime());
+}
+
+/** ISO / 时间戳 → 本地（北京时间）完整时间；空/非法返回 — */
+export function fmtTime(iso: string | null | undefined) {
+  if (iso == null || String(iso).trim() === "") return "—";
+  const d = parseInstant(iso);
+  if (!isValidDate(d)) return "—";
+  return d.toLocaleString("zh-CN", zhDateTimeBase);
 }
 
 /** 短格式：月/日 时:分 */

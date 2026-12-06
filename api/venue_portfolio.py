@@ -35,10 +35,58 @@ def _base_symbol(asset: str) -> str:
 def _opt_float(raw: Any) -> float | None:
     if raw is None or raw == "":
         return None
+    # 个别 SDK/类型把 OKX 字段标成数组
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            return None
+        raw = raw[0]
     try:
         return float(raw)
     except (TypeError, ValueError):
         return None
+
+
+def venue_spot_basis_state_key(venue: str) -> str:
+    return f"venue_spot_basis:{(venue or '').lower()}"
+
+
+def load_persisted_venue_spot_basis(conn: sqlite3.Connection, venue: str) -> dict[str, dict[str, Any]]:
+    """从 runtime_state 读取持久化成本（首次观察 / 24h 开盘回退）。"""
+    row = conn.execute(
+        "SELECT value_json FROM runtime_state WHERE key=?",
+        (venue_spot_basis_state_key(venue),),
+    ).fetchone()
+    if not row:
+        return {}
+    try:
+        import json
+
+        data = json.loads(row["value_json"] if isinstance(row, sqlite3.Row) else row[0])
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_persisted_venue_spot_basis(
+    conn: sqlite3.Connection,
+    venue: str,
+    basis: dict[str, dict[str, Any]],
+) -> None:
+    import json
+    from datetime import datetime
+
+    conn.execute(
+        """INSERT INTO runtime_state (key, value_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             value_json=excluded.value_json,
+             updated_at=excluded.updated_at""",
+        (
+            venue_spot_basis_state_key(venue),
+            json.dumps(basis),
+            datetime.utcnow().isoformat(),
+        ),
+    )
 
 
 def _track_peak_mark(venue: str, symbol: str, mark: float, *floors: float) -> float:
@@ -147,21 +195,26 @@ def enrich_balance_rows(
         else:
             preset_v = None
 
+        open_24h = 0.0
+        high_24h = 0.0
         if is_cash_asset(asset):
             price = 1.0
             value = float(preset_v) if preset_v is not None and preset_v > 0 else qty
             symbol = asset
         else:
             symbol = _base_symbol(asset)
-            price = 0.0
+            # 即使有 eqUsd，也拉 ticker，拿 open24h/high24h 做无成本时的盈亏回退
+            ticker = get_venue_ticker(
+                config, venue=venue, symbol=symbol, market="spot"
+            )
+            open_24h = float((ticker or {}).get("open_24h") or 0)
+            high_24h = float((ticker or {}).get("high_24h") or 0)
+            ticker_px = float((ticker or {}).get("price") or 0)
             if preset_v is not None and preset_v > 0 and qty > 0:
                 value = preset_v
                 price = value / qty
             else:
-                ticker = get_venue_ticker(
-                    config, venue=venue, symbol=symbol, market="spot"
-                )
-                price = float((ticker or {}).get("price") or 0)
+                price = ticker_px
                 value = qty * price if price > 0 else 0.0
 
         row: dict[str, Any] = {
@@ -174,6 +227,10 @@ def enrich_balance_rows(
             "value_usdt": round(value, 2),
             "exchange": venue,
         }
+        if open_24h > 0:
+            row["open_24h"] = open_24h
+        if high_24h > 0:
+            row["high_24h"] = high_24h
         avg_entry = _opt_float(raw.get("avg_entry_price"))
         if avg_entry is not None and avg_entry > 0:
             row["avg_entry_price"] = avg_entry
@@ -269,20 +326,27 @@ def build_venue_open_positions(
     account_row: dict[str, Any],
     min_notional: float = _MIN_SPOT_NOTIONAL,
     trade_basis: dict[str, dict[str, Any]] | None = None,
+    persisted_basis: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """持仓页：非稳定币余额合成开仓视图（不含 USD/USDT 等现金）。
 
     成本优先序：
     1) OKX 账户 openAvgPx / spotUpl*
-    2) 本地 venue 买入成交加权成本
-    3) 回退为现价（此时盈亏为 0）
+    2) fills / 本地 venue 买入成交加权成本
+    3) 持久化成本（首次观察）
+    4) 24h 开盘价（Demo 赠币无成交时）
+    5) 现价种子并持久化（后续行情变动可算盈亏）
     """
+    from datetime import datetime, timedelta, timezone
+
     balances = account_row.get("balances") or []
     rows = enrich_balance_rows(config, venue=venue, balances=balances)
     basis_map = trade_basis or {}
+    persisted = persisted_basis if persisted_basis is not None else {}
     fee_rate = spot_fee_rate(config)
     out: list[dict[str, Any]] = []
     pid = -1
+    live_symbols: set[str] = set()
     for row in rows:
         if is_cash_asset(row["asset"]):
             continue
@@ -293,52 +357,100 @@ def build_venue_open_positions(
             continue
 
         symbol = str(row["symbol"])
+        live_symbols.add(symbol)
         basis = basis_map.get(symbol) or {}
+        stored = persisted.get(symbol) or {}
         avg_entry = _opt_float(row.get("avg_entry_price"))
         entry_price = 0.0
         entry_cost = 0.0
         entry_time = ""
         trade_peak = 0.0
         has_cost_basis = False
+        source = ""
 
         if avg_entry is not None and avg_entry > 0:
             entry_price = avg_entry
             entry_cost = avg_entry * qty
-            entry_time = str(basis.get("entry_time") or "")
-            trade_peak = float(basis.get("peak_price") or 0)
+            entry_time = str(
+                basis.get("entry_time") or stored.get("entry_time") or ""
+            )
+            trade_peak = float(basis.get("peak_price") or stored.get("peak_price") or 0)
             has_cost_basis = True
+            source = "exchange_avg"
         elif basis and float(basis.get("entry_price") or 0) > 0:
             entry_price = float(basis.get("entry_price") or 0)
-            # 成交累计成本按当前持仓量缩放（部分卖出后）
             entry_cost = entry_price * qty
             entry_time = str(basis.get("entry_time") or "")
             trade_peak = float(basis.get("peak_price") or 0)
             has_cost_basis = True
-
-        if not has_cost_basis:
-            # 无成本来源时无法算盈亏，入场=现价，盈亏保持 0
-            entry_price = price
-            entry_cost = value
-            pnl_usdt = 0.0
-            pnl_pct = 0.0
+            source = str(basis.get("source") or "trades")
+        elif float(stored.get("entry_price") or 0) > 0:
+            entry_price = float(stored.get("entry_price") or 0)
+            entry_cost = entry_price * qty
+            entry_time = str(stored.get("entry_time") or "")
+            trade_peak = float(stored.get("peak_price") or 0)
+            has_cost_basis = True
+            source = str(stored.get("source") or "persisted")
         else:
-            if entry_cost <= 0:
-                entry_cost = entry_price * qty
-            # OKX 直接给的未实现盈亏优先；否则按手续费模型估算
-            spot_upl = _opt_float(row.get("spot_upl_usdt"))
-            spot_upl_ratio = _opt_float(row.get("spot_upl_ratio"))
-            if spot_upl is not None and avg_entry is not None and avg_entry > 0:
-                pnl_usdt = float(spot_upl)
-                if spot_upl_ratio is not None:
-                    # OKX spotUplRatio 多为小数比例（如 0.12 = 12%）
-                    ratio = float(spot_upl_ratio)
-                    pnl_pct = ratio * 100.0 if abs(ratio) <= 5 else ratio
-                else:
-                    pnl_pct = (pnl_usdt / entry_cost * 100.0) if entry_cost else 0.0
+            open24 = float(row.get("open_24h") or 0)
+            high24 = float(row.get("high_24h") or 0)
+            if open24 > 0:
+                entry_price = open24
+                entry_cost = open24 * qty
+                trade_peak = max(high24, price, open24)
+                entry_time = (
+                    datetime.now(timezone.utc) - timedelta(hours=24)
+                ).isoformat()
+                has_cost_basis = True
+                source = "open24h"
             else:
-                pnl_usdt, pnl_pct = unrealized_pnl(entry_cost, qty, price, fee_rate)
+                # 无任何成本：用现价种子，之后持久化跟踪
+                entry_price = price
+                entry_cost = value
+                trade_peak = price
+                entry_time = datetime.now(timezone.utc).isoformat()
+                has_cost_basis = True
+                source = "seed_mark"
+
+        if entry_cost <= 0:
+            entry_cost = entry_price * qty
+
+        # OKX 直接给的未实现盈亏优先；真实成交用手续费模型；合成成本只看价差
+        spot_upl = _opt_float(row.get("spot_upl_usdt"))
+        spot_upl_ratio = _opt_float(row.get("spot_upl_ratio"))
+        if (
+            source == "exchange_avg"
+            and spot_upl is not None
+            and avg_entry is not None
+            and avg_entry > 0
+        ):
+            pnl_usdt = float(spot_upl)
+            if spot_upl_ratio is not None:
+                ratio = float(spot_upl_ratio)
+                pnl_pct = ratio * 100.0 if abs(ratio) <= 5 else ratio
+            else:
+                pnl_pct = (pnl_usdt / entry_cost * 100.0) if entry_cost else 0.0
+        elif source in ("trades", "okx_fills"):
+            pnl_usdt, pnl_pct = unrealized_pnl(entry_cost, qty, price, fee_rate)
+        else:
+            pnl_usdt = (price - entry_price) * qty
+            pnl_pct = (
+                ((price - entry_price) / entry_price) * 100.0 if entry_price else 0.0
+            )
 
         peak_price = _track_peak_mark(venue, symbol, price, entry_price, trade_peak)
+        if not entry_time:
+            entry_time = datetime.now(timezone.utc).isoformat()
+
+        # 写回持久化（真实成交成本可覆盖种子/24h）
+        if source in ("exchange_avg", "trades", "okx_fills", "open24h", "seed_mark", "persisted"):
+            prev_peak = float(stored.get("peak_price") or 0)
+            persisted[symbol] = {
+                "entry_price": float(entry_price),
+                "peak_price": max(peak_price, prev_peak),
+                "entry_time": entry_time,
+                "source": source if source != "persisted" else stored.get("source") or source,
+            }
 
         out.append(
             {
@@ -358,7 +470,13 @@ def build_venue_open_positions(
                 "pnl_pct": round(pnl_pct, 4),
                 "exchange_sourced": True,
                 "local_mirrored": False,
+                "cost_source": source,
             }
         )
         pid -= 1
+
+    # 清掉已平仓符号，避免脏成本
+    for sym in list(persisted.keys()):
+        if sym not in live_symbols:
+            persisted.pop(sym, None)
     return out
