@@ -31,6 +31,75 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
+          cat > /tmp/diag_fut_opens.py <<'PY'
+          import sqlite3
+          from pathlib import Path
+
+          candidates = [
+              Path("/app/data/trades.db"),
+              Path("/data/trades.db"),
+              Path("data/trades.db"),
+          ]
+          db = next((p for p in candidates if p.exists()), None)
+          print("DB", db)
+          if not db:
+              print("NO_DB")
+              raise SystemExit(0)
+          conn = sqlite3.connect(str(db))
+          conn.row_factory = sqlite3.Row
+          print("--- usdt_m open sides last 30 ---")
+          rows = conn.execute(
+              """
+              SELECT id, mode, exchange, side, symbol, alert_type, score, signal_time, exchange_order_id
+              FROM trade_records
+              WHERE market='usdt_m' AND side IN ('open_long','open_short')
+              ORDER BY id DESC LIMIT 30
+              """
+          ).fetchall()
+          print("COUNT_OPEN", len(rows))
+          for r in rows:
+              print(dict(r))
+          print("--- venue trades last 20 ---")
+          rows2 = conn.execute(
+              """
+              SELECT id, mode, exchange, market, side, symbol, alert_type, signal_time
+              FROM trade_records WHERE mode='venue'
+              ORDER BY id DESC LIMIT 20
+              """
+          ).fetchall()
+          print("COUNT_VENUE", len(rows2))
+          for r in rows2:
+              print(dict(r))
+          print("--- counts since 2026-12-04 ---")
+          for r in conn.execute(
+              """
+              SELECT exchange, market, side, COUNT(*) n
+              FROM trade_records
+              WHERE signal_time >= '2026-12-04'
+              GROUP BY 1,2,3 ORDER BY n DESC
+              """
+          ):
+              print(dict(r))
+          PY
+
+          # strip accidental leading spaces from heredoc content if any
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_fut_opens.py")
+          lines = p.read_text().splitlines()
+          # drop common indent if present
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              # find min indent of non-empty
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              m = min(indents) if indents else 0
+              lines = [l[m:] if len(l) >= m else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_fut_opens.py "$SSH_USER@$HOST:/tmp/diag_fut_opens.py"
+
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
             "set -euo pipefail
              cd $DEPLOY_DIR
@@ -42,50 +111,11 @@ jobs:
              docker compose ps || true
              echo
              echo '=== futures / venue trades in DB ==='
-             docker exec -i binance-pump-monitor python - <<'PY'
-             import sqlite3, os
-             from pathlib import Path
-             candidates = [
-               Path('/app/data/trades.db'),
-               Path('/data/trades.db'),
-               Path('data/trades.db'),
-             ]
-             db = next((p for p in candidates if p.exists()), None)
-             print('DB', db)
-             if not db:
-               print('NO_DB')
-               raise SystemExit(0)
-             conn = sqlite3.connect(str(db))
-             conn.row_factory = sqlite3.Row
-             print('--- usdt_m open sides last 30 ---')
-             rows = conn.execute(
-               \"\"\"SELECT id, mode, exchange, side, symbol, alert_type, score, signal_time, exchange_order_id
-                  FROM trade_records
-                  WHERE market='usdt_m' AND side IN ('open_long','open_short')
-                  ORDER BY id DESC LIMIT 30\"\"\"
-             ).fetchall()
-             print('COUNT_OPEN', len(rows))
-             for r in rows:
-               print(dict(r))
-             print('--- venue futures/spot last 20 ---')
-             rows2 = conn.execute(
-               \"\"\"SELECT id, mode, exchange, market, side, symbol, alert_type, signal_time
-                  FROM trade_records WHERE mode='venue'
-                  ORDER BY id DESC LIMIT 20\"\"\"
-             ).fetchall()
-             print('COUNT_VENUE', len(rows2))
-             for r in rows2:
-               print(dict(r))
-             print('--- counts by exchange/market/side since 2026-12-04 ---')
-             for r in conn.execute(
-               \"\"\"SELECT exchange, market, side, COUNT(*) n
-                  FROM trade_records
-                  WHERE signal_time >= '2026-12-04'
-                  GROUP BY 1,2,3 ORDER BY n DESC\"\"\"
-             ):
-               print(dict(r))
-             PY
+             docker cp /tmp/diag_fut_opens.py binance-pump-monitor:/tmp/diag_fut_opens.py
+             docker exec binance-pump-monitor python /tmp/diag_fut_opens.py
              echo
-             echo '=== recent FUT / Venue FUT logs ==='
-             docker logs binance-pump-monitor --since 48h 2>&1 | grep -E 'FUT OPEN|Venue FUT|Skip futures|Venue BUY|not filled|futures open|Alert venue' | tail -n 80 || true
+             echo '=== recent FUT / Venue FUT logs (48h) ==='
+             docker logs binance-pump-monitor --since 48h 2>&1 | grep -E 'FUT OPEN|Venue FUT|Skip futures|Venue BUY|not filled|futures open|Alert venue|FUT_TECH|open_short|open_long' | tail -n 100 || true
+             echo
+             echo '=== done ==='
             "
