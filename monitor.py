@@ -38,8 +38,11 @@ from exchanges import (
 from exchanges.alert_route import attach_venue_to_signal
 from exchanges.venue_exec import (
     extract_venue_buy_fill,
+    list_venue_futures_positions,
+    place_venue_futures_market_close,
     place_venue_futures_market_open,
     place_venue_spot_market_buy,
+    place_venue_spot_market_sell,
     record_venue_fill_trade,
     record_venue_futures_trade,
     spot_buy_size_usdt,
@@ -59,6 +62,8 @@ from core.resonance import PendingPump, ResonanceTracker
 from core.rolling_window import RollingWindowStore
 from core.scoring.engine import ScoringEngine
 from core.sell_detector import SellDetector
+from core.venue_futures_patrol import evaluate_venue_futures_hard_stops
+from core.venue_spot_patrol import evaluate_venue_spot_hard_stops
 from core.symbol_registry import SymbolRegistry
 from notifier.telegram import notify_signal, notify_trade, send_telegram
 from onchain.provider import create_onchain_provider
@@ -1838,7 +1843,179 @@ class LiveMonitor:
             )
             for hit in hits:
                 await self._emit_sell_alert(hit)
+        await self._run_venue_spot_patrol()
         await self._run_futures_patrol()
+        await self._run_venue_futures_patrol()
+
+    async def _run_venue_spot_patrol(self) -> None:
+        """OKX/Bitget 合成现货仓硬止损（不在本地 positions 表，币安巡检覆盖不到）。"""
+        from api.venue_market import get_venue_klines
+        from api.venue_portfolio import (
+            build_venue_open_positions,
+            load_persisted_venue_spot_basis,
+            load_venue_spot_trade_basis,
+            save_persisted_venue_spot_basis,
+        )
+        from core.models import Candle
+        from exchanges.okx_costs import fetch_okx_spot_fill_basis
+        from exchanges.registry import fetch_venue_accounts
+        from exchanges.types import ExchangeId
+
+        venues = [
+            v
+            for v in ("okx", "bitget")
+            if ExchangeId(v) in self.exchange_traders
+            and hasattr(self.exchange_traders[ExchangeId(v)], "place_market_sell")
+        ]
+        if not venues:
+            return
+
+        now = datetime.now(timezone.utc)
+        for venue in venues:
+            try:
+                accounts = fetch_venue_accounts(self.config, venue=venue)
+                row = accounts[0] if accounts else {}
+                if not row.get("connected"):
+                    continue
+                with self.db.session() as conn:
+                    trade_basis = load_venue_spot_trade_basis(conn, venue=venue)
+                    persisted = load_persisted_venue_spot_basis(conn, venue)
+                    fired = self.db.get_runtime_state(conn, f"venue_sl_cooldown:{venue}")
+                    if not isinstance(fired, dict):
+                        fired = {}
+                if venue == "okx":
+                    try:
+                        fill_basis = fetch_okx_spot_fill_basis(
+                            self.exchange_traders[ExchangeId.OKX]
+                        )
+                        trade_basis = {**trade_basis, **fill_basis}
+                    except Exception as exc:
+                        logger.info("venue spot patrol OKX fills: %s", exc)
+                positions = build_venue_open_positions(
+                    self.config,
+                    venue=venue,
+                    account_row=row,
+                    trade_basis=trade_basis,
+                    persisted_basis=persisted,
+                )
+                with self.db.session() as conn:
+                    save_persisted_venue_spot_basis(conn, venue, persisted)
+
+                def _fetch(sym: str, _v=venue) -> list[Candle]:
+                    raw = get_venue_klines(
+                        self.config,
+                        venue=_v,
+                        symbol=sym,
+                        interval="15m",
+                        market="spot",
+                        limit=80,
+                    )
+                    return [Candle.from_kline(k) for k in (raw or []) if k]
+
+                hits = evaluate_venue_spot_hard_stops(
+                    venue=venue,
+                    positions=positions,
+                    sell_detector=self.sell_detector,
+                    fetch_candles=_fetch,
+                    config=self.config,
+                    signal_time=now,
+                )
+                for hit in hits:
+                    symbol = hit.sell.symbol
+                    cool_key = symbol
+                    last_ts = str(fired.get(cool_key) or "")
+                    if last_ts:
+                        try:
+                            last = datetime.fromisoformat(last_ts)
+                            if last.tzinfo is None:
+                                last = last.replace(tzinfo=timezone.utc)
+                            if (now - last).total_seconds() < 900:
+                                continue
+                        except ValueError:
+                            pass
+                    base = symbol[:-4] if symbol.endswith("USDT") else symbol
+                    qty = float(hit.position.get("free_quantity") or hit.position.get("quantity") or 0)
+                    if qty <= 0:
+                        continue
+                    try:
+                        order = place_venue_spot_market_sell(
+                            self.exchange_traders,
+                            venue=venue,
+                            base=base,
+                            quantity=qty,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Venue SL sell failed %s on %s pnl=%.2f%%: %s",
+                            symbol,
+                            venue,
+                            hit.pnl_pct,
+                            exc,
+                        )
+                        continue
+                    fill = (order or {}).get("fill") if isinstance(order, dict) else None
+                    logger.info(
+                        "Venue SL SELL %s on %s pnl=%.2f%% type=%s fill=%s",
+                        symbol,
+                        venue,
+                        hit.pnl_pct,
+                        hit.sell.alert_type,
+                        fill,
+                    )
+                    fired[cool_key] = now.isoformat()
+                    with self.db.session() as conn:
+                        self.db.set_runtime_state(conn, f"venue_sl_cooldown:{venue}", fired)
+                        # 清掉该币持久化成本
+                        basis = load_persisted_venue_spot_basis(conn, venue)
+                        if symbol in basis:
+                            basis.pop(symbol, None)
+                            save_persisted_venue_spot_basis(conn, venue, basis)
+                        try:
+                            from exchanges.venue_exec import record_venue_fill_trade
+
+                            px = float((fill or {}).get("price") or hit.sell.price or 0)
+                            fqty = float((fill or {}).get("quantity") or qty)
+                            cost = float((fill or {}).get("cost_usdt") or px * fqty)
+                            if px > 0 and fqty > 0 and cost > 0:
+                                record_venue_fill_trade(
+                                    self.db,
+                                    conn,
+                                    venue=venue,
+                                    symbol=symbol,
+                                    price=px,
+                                    cost_usdt=cost,
+                                    quantity=fqty,
+                                    signal_time=now,
+                                    alert_type=str(hit.sell.alert_type),
+                                    alert_level="A",
+                                    score=0.0,
+                                    score_breakdown={
+                                        "venue_stop": True,
+                                        "pnl_pct": hit.pnl_pct,
+                                        "reason": hit.sell.reason,
+                                    },
+                                    exchange_order_id=str((fill or {}).get("order_id") or "")
+                                    or None,
+                                    mode="venue",
+                                    side="sell",
+                                )
+                        except Exception as exc:
+                            logger.info("venue SL trade log skipped: %s", exc)
+                    try:
+                        self._notify_trade(
+                            action="close",
+                            symbol=symbol,
+                            market="spot",
+                            side="SELL",
+                            price=float(hit.sell.price or 0),
+                            rec=None,
+                            alert_type=str(hit.sell.alert_type),
+                            reason=f"{venue} {hit.sell.reason}",
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                logger.warning("venue spot patrol %s failed: %s", venue, exc)
 
     async def _run_futures_patrol(self) -> None:
         positions = self.futures_paper.get_open_positions()
@@ -1911,6 +2088,157 @@ class LiveMonitor:
                         alert_type=hit.sell.alert_type,
                         reason=getattr(hit.sell, "reason", "") or "",
                     )
+
+    async def _run_venue_futures_patrol(self) -> None:
+        """OKX/Bitget 所内合约硬止损（不在本地 positions，币安合约巡检覆盖不到）。"""
+        from exchanges.types import ExchangeId
+
+        venues = [
+            v
+            for v in ("okx", "bitget")
+            if ExchangeId(v) in self.exchange_traders
+            and hasattr(self.exchange_traders[ExchangeId(v)], "place_futures_market_close")
+            and hasattr(self.exchange_traders[ExchangeId(v)], "list_futures_positions")
+        ]
+        if not venues:
+            return
+
+        now = datetime.now(timezone.utc)
+        for venue in venues:
+            try:
+                with self.db.session() as conn:
+                    fired = self.db.get_runtime_state(conn, f"venue_fut_sl_cooldown:{venue}")
+                    if not isinstance(fired, dict):
+                        fired = {}
+                positions = list_venue_futures_positions(
+                    self.exchange_traders, venue=venue
+                )
+                # 缺 mark 时用行情补
+                for pos in positions:
+                    if float(pos.get("mark_price") or 0) > 0:
+                        continue
+                    base = str(pos.get("base") or "")
+                    if not base:
+                        continue
+                    try:
+                        client = self.exchange_traders[ExchangeId(venue)]
+                        q = client.market.get_quote(XMarketKind.USDT_M, base)
+                        if q and float(q.last or 0) > 0:
+                            pos["mark_price"] = float(q.last)
+                    except Exception:
+                        pass
+                hits = evaluate_venue_futures_hard_stops(
+                    venue=venue,
+                    positions=positions,
+                    config=self.config,
+                    signal_time=now,
+                )
+                for hit in hits:
+                    symbol = hit.sell.symbol
+                    side = str(hit.position.get("position_side") or "LONG").upper()
+                    cool_key = f"{symbol}:{side}"
+                    last_ts = str(fired.get(cool_key) or "")
+                    if last_ts:
+                        try:
+                            last = datetime.fromisoformat(last_ts)
+                            if last.tzinfo is None:
+                                last = last.replace(tzinfo=timezone.utc)
+                            if (now - last).total_seconds() < 900:
+                                continue
+                        except ValueError:
+                            pass
+                    base = str(hit.position.get("base") or symbol[:-4])
+                    close_sz = float(
+                        hit.position.get("close_size") or hit.position.get("quantity") or 0
+                    )
+                    if close_sz <= 0:
+                        continue
+                    try:
+                        order = place_venue_futures_market_close(
+                            self.exchange_traders,
+                            venue=venue,
+                            base=base,
+                            side=side,
+                            size=close_sz,
+                            mgn_mode=str(hit.position.get("mgn_mode") or "isolated"),
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Venue FUT SL close failed %s %s on %s pnl=%.2f%%: %s",
+                            side,
+                            symbol,
+                            venue,
+                            hit.pnl_pct,
+                            exc,
+                        )
+                        continue
+                    fill = (order or {}).get("fill") if isinstance(order, dict) else None
+                    logger.info(
+                        "Venue FUT SL CLOSE %s %s on %s pnl=%.2f%% fill=%s",
+                        side,
+                        symbol,
+                        venue,
+                        hit.pnl_pct,
+                        fill,
+                    )
+                    fired[cool_key] = now.isoformat()
+                    with self.db.session() as conn:
+                        self.db.set_runtime_state(
+                            conn, f"venue_fut_sl_cooldown:{venue}", fired
+                        )
+                        try:
+                            px = float(
+                                (fill or {}).get("price")
+                                or hit.sell.price
+                                or hit.position.get("mark_price")
+                                or 0
+                            )
+                            fqty = float(
+                                (fill or {}).get("quantity")
+                                or hit.position.get("quantity")
+                                or 0
+                            )
+                            cost = float((fill or {}).get("cost_usdt") or px * fqty)
+                            if px > 0 and fqty > 0 and cost > 0:
+                                record_venue_futures_trade(
+                                    self.db,
+                                    conn,
+                                    venue=venue,
+                                    symbol=symbol,
+                                    side=side,
+                                    price=px,
+                                    cost_usdt=cost,
+                                    quantity=fqty,
+                                    signal_time=now,
+                                    alert_type=str(hit.sell.alert_type),
+                                    alert_level="A",
+                                    score=0.0,
+                                    score_breakdown={
+                                        "venue_fut_stop": True,
+                                        "pnl_pct": hit.pnl_pct,
+                                        "reason": hit.sell.reason,
+                                    },
+                                    exchange_order_id=str((fill or {}).get("order_id") or "")
+                                    or None,
+                                    action="close",
+                                )
+                        except Exception as exc:
+                            logger.info("venue FUT SL trade log skipped: %s", exc)
+                    try:
+                        self._notify_trade(
+                            action="close",
+                            symbol=symbol,
+                            market="usdt_m",
+                            side=side,
+                            price=float(hit.sell.price or 0),
+                            rec=None,
+                            alert_type=str(hit.sell.alert_type),
+                            reason=f"{venue} {hit.sell.reason}",
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                logger.warning("venue futures patrol %s failed: %s", venue, exc)
 
     async def funding_settle_loop(self, stop: asyncio.Event) -> None:
         """按标准 8h 档位结算资金费（纸面）。"""

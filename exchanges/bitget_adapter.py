@@ -120,11 +120,22 @@ class BitgetMarketClient:
                 sym = str(row.get("symbol") or "")
                 if not base or not sym:
                     continue
+                try:
+                    min_size = float(row.get("minTradeAmount") or row.get("minTradeNum") or 0)
+                except (TypeError, ValueError):
+                    min_size = 0.0
+                try:
+                    qty_place = int(float(row.get("quantityPrecision") or row.get("volumePlace") or 0))
+                    step = (10 ** (-qty_place)) if qty_place > 0 else 0.0
+                except (TypeError, ValueError):
+                    step = 0.0
                 out[base] = Instrument(
                     exchange=self.exchange_id,
                     market=MarketKind.SPOT,
                     base=base,
                     native_symbol=sym,
+                    min_size=min_size,
+                    size_step=step,
                 )
         return out
 
@@ -413,6 +424,70 @@ class BitgetTradingClient:
             },
         }
 
+    def place_market_sell(
+        self,
+        *,
+        market: MarketKind,
+        base: str,
+        quantity: float,
+    ) -> dict:
+        """现货卖出：限价 IOC（bid*0.995），与买入同样规避 Demo 市价 SENT。"""
+        from decimal import Decimal, ROUND_DOWN
+
+        from exchanges.venue_exec import new_client_oid
+
+        inst = self.market._ensure_cache(market).get(base.upper())
+        if not inst:
+            raise ValueError(f"Bitget no instrument {market.value} {base}")
+        if market != MarketKind.SPOT:
+            raise NotImplementedError("Bitget futures close not wired here")
+        qty = float(quantity or 0)
+        if qty <= 0:
+            raise ValueError("quantity must be > 0")
+        step = float(inst.size_step or 0) or 0.0
+        min_sz = float(inst.min_size or 0) or 0.0
+        d = Decimal(str(qty))
+        if step > 0:
+            s = Decimal(str(step))
+            d = (d / s).to_integral_value(rounding=ROUND_DOWN) * s
+        if min_sz > 0 and d < Decimal(str(min_sz)):
+            raise ValueError(f"Bitget sell qty {d} < minTradeAmount {min_sz} for {base}")
+        if d <= 0:
+            raise ValueError(f"Bitget sell qty rounded to 0 for {base}")
+        q = self.market.get_quote(MarketKind.SPOT, base.upper())
+        bid = float(q.sell_price) if q else 0.0
+        if bid <= 0:
+            raise RuntimeError(f"Bitget no bid for {base}")
+        limit_px = bid * 0.995
+        client_oid = new_client_oid("bgs")
+        body_obj = {
+            "symbol": inst.native_symbol,
+            "side": "sell",
+            "orderType": "limit",
+            "force": "ioc",
+            "price": self._fmt_size(limit_px, places=8),
+            "size": self._fmt_size(float(d), places=8),
+            "clientOid": client_oid,
+        }
+        data = self._request("POST", "/api/v2/spot/trade/place-order", body_obj=body_obj)
+        order_id = str(_data_row(data).get("orderId") or "")
+        if not order_id:
+            raise RuntimeError(f"Bitget sell place-order missing orderId: {data}")
+        fill = self.wait_spot_fill(order_id=order_id, symbol=inst.native_symbol)
+        return {
+            **data,
+            "fill": fill,
+            "data": {
+                **(_data_row(data)),
+                "orderId": order_id,
+                "clientOid": client_oid,
+                "status": fill.get("status"),
+                "priceAvg": fill.get("price"),
+                "baseVolume": fill.get("quantity"),
+                "quoteVolume": fill.get("cost_usdt"),
+            },
+        }
+
     def place_futures_market_open(
         self,
         *,
@@ -545,3 +620,135 @@ class BitgetTradingClient:
         raise RuntimeError(
             f"Bitget futures not filled (status={last.get('status')}): {last.get('raw')}"
         )
+
+    def list_futures_positions(self) -> list[dict[str, Any]]:
+        """GET /api/v2/mix/position/all-position → 归一化持仓。"""
+        data = self._request(
+            "GET",
+            "/api/v2/mix/position/all-position",
+            params={"productType": "USDT-FUTURES", "marginCoin": "USDT"},
+        )
+        rows = data.get("data") or []
+        if isinstance(rows, dict):
+            rows = rows.get("list") or rows.get("positions") or []
+        out: list[dict[str, Any]] = []
+        cache = self.market._ensure_cache(MarketKind.USDT_M)
+        by_native = {inst.native_symbol: inst for inst in cache.values()}
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                total = abs(float(row.get("available") or row.get("total") or row.get("size") or 0))
+            except (TypeError, ValueError):
+                continue
+            if total <= 0:
+                continue
+            sym = str(row.get("symbol") or "")
+            inst = by_native.get(sym)
+            base = inst.base if inst else (
+                sym[:-4] if sym.upper().endswith("USDT") else sym
+            )
+            if not base:
+                continue
+            hold = str(row.get("holdSide") or row.get("side") or "").lower()
+            if hold in ("long", "buy"):
+                side_u = "LONG"
+            elif hold in ("short", "sell"):
+                side_u = "SHORT"
+            else:
+                continue
+            try:
+                entry = float(row.get("openPriceAvg") or row.get("averageOpenPrice") or 0)
+            except (TypeError, ValueError):
+                entry = 0.0
+            try:
+                mark = float(row.get("markPrice") or row.get("marketPrice") or 0)
+            except (TypeError, ValueError):
+                mark = 0.0
+            mgn = str(row.get("marginMode") or "isolated").lower() or "isolated"
+            if mgn in ("crossed",):
+                mgn = "cross"
+            c_time = row.get("cTime") or row.get("uTime") or ""
+            entry_time = ""
+            if c_time:
+                try:
+                    ms = int(float(c_time))
+                    from datetime import datetime, timezone
+
+                    entry_time = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).isoformat()
+                except (TypeError, ValueError, OSError):
+                    entry_time = ""
+            out.append(
+                {
+                    "symbol": f"{base.upper()}USDT",
+                    "base": base.upper(),
+                    "position_side": side_u,
+                    "entry_price": entry,
+                    "mark_price": mark,
+                    "quantity": total,
+                    "close_size": total,
+                    "mgn_mode": mgn if mgn in ("isolated", "cross") else "isolated",
+                    "entry_time": entry_time,
+                    "native_symbol": sym,
+                    "raw": row,
+                }
+            )
+        return out
+
+    def place_futures_market_close(
+        self,
+        *,
+        base: str,
+        side: str,
+        size: float,
+        mgn_mode: str = "isolated",
+    ) -> dict:
+        """USDT 永续市价平仓。hedge：close long = buy + tradeSide=close；size=标的数量。"""
+        from decimal import Decimal, ROUND_DOWN
+
+        from exchanges.venue_exec import new_client_oid
+
+        base_u = base.upper()
+        inst = self.market._ensure_cache(MarketKind.USDT_M).get(base_u)
+        if not inst:
+            raise ValueError(f"Bitget no futures instrument {base_u}")
+        side_u = str(side).upper()
+        if side_u not in ("LONG", "SHORT"):
+            raise ValueError("side must be LONG or SHORT")
+        qty = float(size or 0)
+        if qty <= 0:
+            raise ValueError("size must be > 0")
+        step = float(inst.size_step or 0) or 0.0
+        min_sz = float(inst.min_size or 0) or 0.0
+        d = Decimal(str(qty))
+        if step > 0:
+            s = Decimal(str(step))
+            d = (d / s).to_integral_value(rounding=ROUND_DOWN) * s
+        if min_sz > 0 and d < Decimal(str(min_sz)):
+            raise ValueError(f"Bitget close size {d} < min {min_sz} for {base_u}")
+        if d <= 0:
+            raise ValueError(f"Bitget close size rounded to 0 for {base_u}")
+        td = str(mgn_mode or "isolated").lower()
+        if td in ("crossed",):
+            td = "cross"
+        if td not in ("isolated", "cross"):
+            td = "isolated"
+        client_oid = new_client_oid("bgc")
+        # Bitget hedge 平多：side=buy + tradeSide=close；平空：side=sell + close
+        body_obj = {
+            "symbol": inst.native_symbol,
+            "productType": "USDT-FUTURES",
+            "marginMode": td,
+            "marginCoin": "USDT",
+            "size": self._fmt_size(float(d), places=8),
+            "side": "buy" if side_u == "LONG" else "sell",
+            "tradeSide": "close",
+            "orderType": "market",
+            "clientOid": client_oid,
+        }
+        data = self._request("POST", "/api/v2/mix/order/place-order", body_obj=body_obj)
+        order_id = str(_data_row(data).get("orderId") or "")
+        if not order_id:
+            raise RuntimeError(f"Bitget futures close missing orderId: {data}")
+        fill = self.wait_futures_fill(order_id=order_id, symbol=inst.native_symbol)
+        return {**data, "fill": fill, "data": {**_data_row(data), "orderId": order_id}}
