@@ -43,6 +43,29 @@ def place_venue_spot_market_buy(
     )
 
 
+def place_venue_spot_market_sell(
+    traders: dict[Any, Any],
+    *,
+    venue: str,
+    base: str,
+    quantity: float,
+) -> dict[str, Any]:
+    """在指定所下现货市价卖单（按 base 数量）。"""
+    try:
+        ex_id = ExchangeId(str(venue).lower())
+    except ValueError as exc:
+        raise ValueError(f"unsupported venue {venue}") from exc
+    client = traders.get(ex_id)
+    if client is None:
+        raise RuntimeError(f"no trading client for {venue}")
+    fn = getattr(client, "place_market_sell", None)
+    if not callable(fn):
+        raise RuntimeError(f"{venue} spot market sell not supported")
+    if float(quantity or 0) <= 0:
+        raise ValueError("quantity must be > 0")
+    return fn(market=MarketKind.SPOT, base=base.upper(), quantity=float(quantity))
+
+
 def place_venue_futures_market_open(
     traders: dict[Any, Any],
     *,
@@ -185,6 +208,7 @@ def record_venue_fill_trade(
     exchange_order_id: str | None,
     run_id: str = "live",
     mode: str = "venue",
+    side: str = "buy",
 ) -> tuple[int, str]:
     """只记成交流水，不 insert_position（持仓只认交易所）。"""
     from trading.order_no import make_order_no
@@ -192,15 +216,18 @@ def record_venue_fill_trade(
     if float(quantity or 0) <= 0 or float(cost_usdt or 0) <= 0:
         raise ValueError("refuse to record venue trade without fill quantity/cost")
 
+    side_l = str(side or "buy").lower()
+    if side_l not in ("buy", "sell"):
+        side_l = "buy"
     now = signal_time or datetime.now(timezone.utc)
-    order_no = make_order_no("buy", symbol, now)
+    order_no = make_order_no(side_l, symbol, now)
     trade_id = db.insert_trade(
         conn,
         {
             "mode": mode,
             "symbol": symbol.upper(),
             "market": "spot",
-            "side": "buy",
+            "side": side_l,
             "price": float(price),
             "quantity": float(quantity),
             "cost_usdt": float(cost_usdt),

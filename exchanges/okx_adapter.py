@@ -262,6 +262,76 @@ class OkxTradingClient:
                 logger.info("OKX spot fill confirm %s: %s", base.upper(), exc)
         return {**data, "fill": fill}
 
+    def place_market_sell(
+        self,
+        *,
+        market: MarketKind,
+        base: str,
+        quantity: float,
+    ) -> dict:
+        """现货市价卖出（sz=base 数量）。"""
+        from decimal import Decimal, ROUND_DOWN
+
+        inst = self.market._ensure_cache(market).get(base.upper())
+        if not inst:
+            raise ValueError(f"OKX no instrument {market.value} {base}")
+        if market != MarketKind.SPOT:
+            raise NotImplementedError("OKX futures close not wired here")
+        qty = float(quantity or 0)
+        if qty <= 0:
+            raise ValueError("quantity must be > 0")
+        step = float(inst.size_step or 0) or 0.0
+        min_sz = float(inst.min_size or 0) or 0.0
+        d = Decimal(str(qty))
+        if step > 0:
+            s = Decimal(str(step))
+            d = (d / s).to_integral_value(rounding=ROUND_DOWN) * s
+        if min_sz > 0 and d < Decimal(str(min_sz)):
+            raise ValueError(f"OKX sell qty {d} < minSz {min_sz} for {base}")
+        sz = format(d, "f").rstrip("0").rstrip(".") or "0"
+        if float(sz) <= 0:
+            raise ValueError(f"OKX sell qty rounded to 0 for {base}")
+        body_obj: dict[str, Any] = {
+            "instId": inst.native_symbol,
+            "tdMode": "cash",
+            "side": "sell",
+            "ordType": "market",
+            "sz": sz,
+        }
+        data = self._request("POST", "/api/v5/trade/order", body_obj=body_obj)
+        row = (data.get("data") or [{}])[0] if isinstance(data.get("data"), list) else {}
+        oid = str(row.get("ordId") or "")
+        fill: dict[str, Any] = {
+            "order_id": oid,
+            "status": "submitted",
+            "quantity": float(sz),
+            "price": 0.0,
+            "cost_usdt": 0.0,
+            "raw": row,
+        }
+        if oid:
+            try:
+                fills = self.get_spot_fills_history(limit=20, inst_id=inst.native_symbol)
+                matched = [f for f in fills if str(f.get("ordId") or "") == oid]
+                if matched:
+                    fqty = sum(float(f.get("fillSz") or 0) for f in matched)
+                    notional = sum(
+                        float(f.get("fillPx") or 0) * float(f.get("fillSz") or 0)
+                        for f in matched
+                    )
+                    px = (notional / fqty) if fqty > 0 else 0.0
+                    fill.update(
+                        {
+                            "status": "filled",
+                            "quantity": fqty if fqty > 0 else float(sz),
+                            "price": px,
+                            "cost_usdt": notional,
+                        }
+                    )
+            except Exception as exc:
+                logger.info("OKX spot sell fill confirm %s: %s", base.upper(), exc)
+        return {**data, "fill": fill}
+
     def place_futures_market_open(
         self,
         *,
