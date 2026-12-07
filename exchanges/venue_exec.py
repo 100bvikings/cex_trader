@@ -96,6 +96,55 @@ def place_venue_futures_market_open(
     )
 
 
+def place_venue_futures_market_close(
+    traders: dict[Any, Any],
+    *,
+    venue: str,
+    base: str,
+    side: str,
+    size: float,
+    mgn_mode: str = "isolated",
+) -> dict[str, Any]:
+    """OKX/Bitget 合约市价平仓；size 为所内原生单位（OKX 张 / Bitget 标的数量）。"""
+    try:
+        ex_id = ExchangeId(str(venue).lower())
+    except ValueError as exc:
+        raise ValueError(f"unsupported venue {venue}") from exc
+    client = traders.get(ex_id)
+    if client is None:
+        raise RuntimeError(f"no trading client for {venue}")
+    fn = getattr(client, "place_futures_market_close", None)
+    if not callable(fn):
+        raise RuntimeError(f"{venue} futures close not supported")
+    if float(size or 0) <= 0:
+        raise ValueError("size must be > 0")
+    return fn(
+        base=base.upper(),
+        side=str(side).upper(),
+        size=float(size),
+        mgn_mode=str(mgn_mode or "isolated"),
+    )
+
+
+def list_venue_futures_positions(
+    traders: dict[Any, Any],
+    *,
+    venue: str,
+) -> list[dict[str, Any]]:
+    try:
+        ex_id = ExchangeId(str(venue).lower())
+    except ValueError as exc:
+        raise ValueError(f"unsupported venue {venue}") from exc
+    client = traders.get(ex_id)
+    if client is None:
+        raise RuntimeError(f"no trading client for {venue}")
+    fn = getattr(client, "list_futures_positions", None)
+    if not callable(fn):
+        raise RuntimeError(f"{venue} futures positions not supported")
+    rows = fn()
+    return list(rows or [])
+
+
 def record_venue_futures_trade(
     db: Any,
     conn: Any,
@@ -114,14 +163,19 @@ def record_venue_futures_trade(
     exchange_order_id: str | None,
     run_id: str = "live",
     mode: str = "venue",
+    action: str = "open",
 ) -> tuple[int, str]:
-    """合约所内开仓流水；不 insert_position。"""
+    """合约所内开/平仓流水；不 insert_position。"""
     from trading.order_no import make_order_no
 
     if float(quantity or 0) <= 0 or float(cost_usdt or 0) <= 0:
         raise ValueError("refuse to record venue futures trade without fill")
     side_u = str(side).upper()
-    trade_side = "open_long" if side_u == "LONG" else "open_short"
+    act = str(action or "open").lower()
+    if act == "close":
+        trade_side = "close_long" if side_u == "LONG" else "close_short"
+    else:
+        trade_side = "open_long" if side_u == "LONG" else "open_short"
     now = signal_time or datetime.now(timezone.utc)
     order_no = make_order_no(trade_side, symbol, now)
     trade_id = db.insert_trade(
