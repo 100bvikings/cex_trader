@@ -149,6 +149,52 @@ def test_record_venue_fill_trade_sell_side() -> None:
     assert row["exchange"] == "okx"
 
 
+def test_bitget_place_market_sell_wires_and_quantizes() -> None:
+    from exchanges.bitget_adapter import BitgetTradingClient
+
+    market = MagicMock()
+    market._ensure_cache.return_value = {
+        "ABC": Instrument(
+            exchange=ExchangeId.BITGET,
+            market=MarketKind.SPOT,
+            base="ABC",
+            quote="USDT",
+            native_symbol="ABCUSDT",
+            min_size=1.0,
+            size_step=1.0,
+        )
+    }
+    quote = MagicMock()
+    quote.sell_price = 2.0
+    market.get_quote.return_value = quote
+    client = BitgetTradingClient(
+        api_key="k",
+        api_secret="s",
+        passphrase="p",
+        demo=True,
+        market_client=market,
+    )
+    client._request = MagicMock(return_value={"code": "00000", "data": {"orderId": "bg1"}})  # type: ignore[method-assign]
+    client.wait_spot_fill = MagicMock(  # type: ignore[method-assign]
+        return_value={
+            "order_id": "bg1",
+            "status": "filled",
+            "quantity": 10.0,
+            "price": 1.99,
+            "cost_usdt": 19.9,
+            "raw": {},
+        }
+    )
+    out = client.place_market_sell(market=MarketKind.SPOT, base="ABC", quantity=10.7)
+    body = client._request.call_args.kwargs["body_obj"]
+    assert body["side"] == "sell"
+    assert body["size"] == "10"
+    assert float(body["price"]) < 2.0
+    assert out["fill"]["order_id"] == "bg1"
+    # venue_exec gate used by monitor
+    assert callable(getattr(client, "place_market_sell", None))
+
+
 def test_okx_place_market_sell_quantizes() -> None:
     from exchanges.okx_adapter import OkxTradingClient
 
@@ -195,5 +241,6 @@ if __name__ == "__main__":
     test_seed_mark_near_flat_skipped()
     test_place_venue_spot_market_sell_wires_client()
     test_record_venue_fill_trade_sell_side()
+    test_bitget_place_market_sell_wires_and_quantizes()
     test_okx_place_market_sell_quantizes()
     print("ok")

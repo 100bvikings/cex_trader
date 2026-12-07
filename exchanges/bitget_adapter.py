@@ -120,11 +120,22 @@ class BitgetMarketClient:
                 sym = str(row.get("symbol") or "")
                 if not base or not sym:
                     continue
+                try:
+                    min_size = float(row.get("minTradeAmount") or row.get("minTradeNum") or 0)
+                except (TypeError, ValueError):
+                    min_size = 0.0
+                try:
+                    qty_place = int(float(row.get("quantityPrecision") or row.get("volumePlace") or 0))
+                    step = (10 ** (-qty_place)) if qty_place > 0 else 0.0
+                except (TypeError, ValueError):
+                    step = 0.0
                 out[base] = Instrument(
                     exchange=self.exchange_id,
                     market=MarketKind.SPOT,
                     base=base,
                     native_symbol=sym,
+                    min_size=min_size,
+                    size_step=step,
                 )
         return out
 
@@ -398,6 +409,70 @@ class BitgetTradingClient:
         order_id = str(_data_row(data).get("orderId") or "")
         if not order_id:
             raise RuntimeError(f"Bitget place-order missing orderId: {data}")
+        fill = self.wait_spot_fill(order_id=order_id, symbol=inst.native_symbol)
+        return {
+            **data,
+            "fill": fill,
+            "data": {
+                **(_data_row(data)),
+                "orderId": order_id,
+                "clientOid": client_oid,
+                "status": fill.get("status"),
+                "priceAvg": fill.get("price"),
+                "baseVolume": fill.get("quantity"),
+                "quoteVolume": fill.get("cost_usdt"),
+            },
+        }
+
+    def place_market_sell(
+        self,
+        *,
+        market: MarketKind,
+        base: str,
+        quantity: float,
+    ) -> dict:
+        """现货卖出：限价 IOC（bid*0.995），与买入同样规避 Demo 市价 SENT。"""
+        from decimal import Decimal, ROUND_DOWN
+
+        from exchanges.venue_exec import new_client_oid
+
+        inst = self.market._ensure_cache(market).get(base.upper())
+        if not inst:
+            raise ValueError(f"Bitget no instrument {market.value} {base}")
+        if market != MarketKind.SPOT:
+            raise NotImplementedError("Bitget futures close not wired here")
+        qty = float(quantity or 0)
+        if qty <= 0:
+            raise ValueError("quantity must be > 0")
+        step = float(inst.size_step or 0) or 0.0
+        min_sz = float(inst.min_size or 0) or 0.0
+        d = Decimal(str(qty))
+        if step > 0:
+            s = Decimal(str(step))
+            d = (d / s).to_integral_value(rounding=ROUND_DOWN) * s
+        if min_sz > 0 and d < Decimal(str(min_sz)):
+            raise ValueError(f"Bitget sell qty {d} < minTradeAmount {min_sz} for {base}")
+        if d <= 0:
+            raise ValueError(f"Bitget sell qty rounded to 0 for {base}")
+        q = self.market.get_quote(MarketKind.SPOT, base.upper())
+        bid = float(q.sell_price) if q else 0.0
+        if bid <= 0:
+            raise RuntimeError(f"Bitget no bid for {base}")
+        limit_px = bid * 0.995
+        client_oid = new_client_oid("bgs")
+        body_obj = {
+            "symbol": inst.native_symbol,
+            "side": "sell",
+            "orderType": "limit",
+            "force": "ioc",
+            "price": self._fmt_size(limit_px, places=8),
+            "size": self._fmt_size(float(d), places=8),
+            "clientOid": client_oid,
+        }
+        data = self._request("POST", "/api/v2/spot/trade/place-order", body_obj=body_obj)
+        order_id = str(_data_row(data).get("orderId") or "")
+        if not order_id:
+            raise RuntimeError(f"Bitget sell place-order missing orderId: {data}")
         fill = self.wait_spot_fill(order_id=order_id, symbol=inst.native_symbol)
         return {
             **data,
