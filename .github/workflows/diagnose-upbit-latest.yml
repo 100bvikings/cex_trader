@@ -1,0 +1,30 @@
+name: Diagnose Upbit latest listing
+on:
+  push:
+    branches: [cursor/diagnose-upbit-latest-listing-6735]
+  workflow_dispatch: {}
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe latest Upbit listing on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?}"; : "${SSH_USER:?}"; : "${SSH_KEY:?}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          B64=$(base64 -w0 scripts/diagnose_upbit_latest_remote.sh)
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "export DEPLOY_DIR='$DEPLOY_DIR'; echo '$B64' | base64 -d > /tmp/diag_upbit_latest.sh && bash /tmp/diag_upbit_latest.sh"
