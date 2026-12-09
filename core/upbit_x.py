@@ -120,6 +120,9 @@ class UpbitXListingDetector:
             return True
         if "신규 디지털 자산" in t and "거래지원" in t:
             return True
+        # Upbit 偶发文案：…(IOTX) KRW, USDT 마켓 디지털 자산 추가
+        if "디지털 자산 추가" in t or "디지털자산 추가" in t:
+            return True
         return self._filter._is_listing_title(t.split("\n")[0])
 
     def _extract_bases(self, text: str) -> list[str]:

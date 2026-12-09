@@ -34,6 +34,9 @@ def test_listing_title_filter() -> None:
     assert det_default._is_listing_title(
         "Market Support for Verona(VERONA), Joe(JOE) (BTC, USDT Market)"
     )
+    assert det_default._is_listing_title(
+        "[거래] 아이오텍스(IOTX) KRW, USDT 마켓 디지털 자산 추가"
+    )
     assert UpbitListingDetector.extract_bases(
         "Market Support for Verona(VERONA), Joe(JOE) (BTC, USDT Market)"
     ) == ["VERONA", "JOE"]
