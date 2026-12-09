@@ -26,5 +26,6 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
           B64=$(base64 -w0 scripts/diagnose_upbit_latest_remote.sh)
+          PROBE_B64=$(base64 -w0 scripts/diag_upbit_probe.py)
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
-            "export DEPLOY_DIR='$DEPLOY_DIR'; echo '$B64' | base64 -d > /tmp/diag_upbit_latest.sh && bash /tmp/diag_upbit_latest.sh"
+            "export DEPLOY_DIR='$DEPLOY_DIR'; export PROBE_B64='$PROBE_B64'; echo '$B64' | base64 -d > /tmp/diag_upbit_latest.sh && bash /tmp/diag_upbit_latest.sh"
