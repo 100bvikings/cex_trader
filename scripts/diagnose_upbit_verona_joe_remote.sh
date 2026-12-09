@@ -65,10 +65,22 @@ for p in [Path('/app/data/seen_upbit_announcements.json'), Path('/app/data/seen_
 PY
 echo
 
-echo '=== logs since 2026-12-09T06:00:00Z ==='
-docker logs binance-pump-monitor --since 2026-12-09T06:00:00Z 2>&1 \
-  | grep -Ein 'Upbit|VERONA|JOE|UPBIT_LISTING|no KRW|Market Support|Venue BUY|Venue FUT|FUT OPEN|Paper BUY|FORCE|한국|상币' \
-  | tail -n 250 || true
+echo '=== VERONA/JOE/UPBIT_LISTING hits since 2026-12-09T00:00:00Z ==='
+docker logs binance-pump-monitor --since 2026-12-09T00:00:00Z 2>&1 \
+  | grep -Ein 'VERONA|JOE|UPBIT_LISTING|no KRW|Market Support|上币公告|Upbit social|Upbit listing notice|Upbit route' \
+  | tail -n 120 || true
+echo
+
+echo '=== Upbit CMS/TG status samples since 00:00Z ==='
+docker logs binance-pump-monitor --since 2026-12-09T00:00:00Z 2>&1 \
+  | grep -Ein 'Upbit HTTP 403|Upbit listing poll error|Upbit announcement|Upbit curl_cffi|upbit_news|Upbit social|bootstrapped' \
+  | tail -n 40 || true
+echo
+
+echo '=== any open attempts VERONA/JOE ==='
+docker logs binance-pump-monitor --since 2026-12-09T00:00:00Z 2>&1 \
+  | grep -Ein 'VERONAUSDT|JOEUSDT|Venue BUY VERONA|Venue BUY JOE|FUT OPEN.*VERONA|FUT OPEN.*JOE|Paper BUY.*VERONA|Paper BUY.*JOE' \
+  | tail -n 40 || true
 echo
 
 echo '=== DB trades/alerts VERONA|JOE|UPBIT ==='
