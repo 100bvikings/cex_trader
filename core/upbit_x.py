@@ -136,10 +136,10 @@ class UpbitXListingDetector:
         return found
 
     def _require_krw(self, text: str) -> bool:
-        if not getattr(self._filter, "require_krw", True):
+        # 与 CMS 一致：默认不要求 KRW；只在配置显式 require_krw_market=true 时过滤
+        if not getattr(self._filter, "require_krw", False):
             return True
         t = (text or "").upper()
-        # TG 帖常见 "(KRW, USDT 마켓)"；纯 BTC/USDT 上币可被关掉
         return "KRW" in t or "원화" in (text or "")
 
     def fetch_posts(self) -> list[dict[str, str]]:

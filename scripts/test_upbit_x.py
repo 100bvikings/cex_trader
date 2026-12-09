@@ -34,6 +34,35 @@ def test_extract_bases_from_text_and_hashtag() -> None:
     assert "MEME2" in det._extract_bases("#Upbit #MEME2 listing")
 
 
+def test_btc_usdt_listing_accepted_by_default() -> None:
+    """默认不过滤 KRW：BTC/USDT 上币也提取 ticker 并 emit。"""
+    with tempfile.TemporaryDirectory() as td:
+        seen = Path(td) / "seen_x.json"
+        det = UpbitXListingDetector(
+            {
+                "upbit": {
+                    "enabled": True,
+                    "require_krw_market": False,
+                    "x": {"enabled": True, "seen_path": str(seen)},
+                }
+            }
+        )
+        det._bootstrapped = True
+        det.fetch_posts = MagicMock(  # type: ignore[method-assign]
+            return_value=[
+                {
+                    "id": "tg:2301",
+                    "text": "[거래] 베로나(VERONA), 조(JOE) 신규 거래지원 안내 (BTC, USDT 마켓)",
+                    "url": "https://t.me/upbit_news/2301",
+                    "source": "telegram",
+                }
+            ]
+        )
+        events = det.poll()
+        bases = sorted({e.base for e in events})
+        assert bases == ["JOE", "VERONA"]
+
+
 def test_bootstrap_then_emit_new_post() -> None:
     with tempfile.TemporaryDirectory() as td:
         seen = Path(td) / "seen_x.json"

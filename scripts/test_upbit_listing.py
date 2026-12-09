@@ -28,6 +28,16 @@ def test_extract_bases_en_and_ko() -> None:
 
 
 def test_listing_title_filter() -> None:
+    # 默认：只盯 ticker，不要求 Upbit 报价币种是 KRW
+    det_default = UpbitListingDetector({"upbit": {}})
+    assert det_default.require_krw is False
+    assert det_default._is_listing_title(
+        "Market Support for Verona(VERONA), Joe(JOE) (BTC, USDT Market)"
+    )
+    assert UpbitListingDetector.extract_bases(
+        "Market Support for Verona(VERONA), Joe(JOE) (BTC, USDT Market)"
+    ) == ["VERONA", "JOE"]
+
     det = UpbitListingDetector({"upbit": {"require_krw_market": True}})
     assert det._is_listing_title(
         "Market Support for Haedal Protocol(HAEDAL) (KRW Market)"
