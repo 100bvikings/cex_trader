@@ -110,7 +110,8 @@ class UpbitListingDetector:
         self.enabled = bool(self.cfg.get("enabled", True))
         self.category = str(self.cfg.get("category", "trade"))
         self.per_page = int(self.cfg.get("per_page", 20))
-        self.require_krw = bool(self.cfg.get("require_krw_market", True))
+        # 默认不过滤 Upbit 报价币种（KRW/BTC/USDT）；只取上币 ticker，再去各所择优开仓
+        self.require_krw = bool(self.cfg.get("require_krw_market", False))
         self.title_include = list(self.cfg.get("title_include") or _DEFAULT_INCLUDE)
         self.title_exclude = list(self.cfg.get("title_exclude") or _DEFAULT_EXCLUDE)
         self.fetch_retries = int(self.cfg.get("fetch_retries", 2))

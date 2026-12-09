@@ -99,7 +99,8 @@ upbit:
   poll_interval_seconds: 5
   category: trade
   per_page: 20
-  require_krw_market: true
+  # false：只盯上币 ticker（如 JOE），不关心 Upbit 是 KRW/BTC/USDT；再去各所查可用性择优开仓
+  require_krw_market: false
   open_spot: true
   open_futures: true
   telegram_alert: true
