@@ -25,6 +25,9 @@ _DEFAULT_INCLUDE = (
     "신규 거래지원",
     "신규 디지털 자산",
     "거래지원 안내",
+    # 例：아이오텍스(IOTX) KRW, USDT 마켓 디지털 자산 추가
+    "디지털 자산 추가",
+    "디지털자산 추가",
 )
 _DEFAULT_EXCLUDE = (
     "Investment Warning",

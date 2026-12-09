@@ -16,6 +16,13 @@ def test_is_listing_and_exclude_postpone() -> None:
     )
     assert det._is_listing_post("Market Support Memecoin(MEME2)\nSupported Markets: KRW, USDT")
     assert det._is_listing_post("[거래] 밈코인(MEME2) 신규 거래지원 안내 (KRW, USDT 마켓)")
+    # IOTX 类：…디지털 자산 추가（非「거래지원 안내」）
+    assert det._is_listing_post(
+        "[거래] 아이오텍스(IOTX) KRW, USDT 마켓 디지털 자산 추가 🔗 공지사항 확인하기"
+    )
+    assert det._extract_bases(
+        "[거래] 아이오텍스(IOTX) KRW, USDT 마켓 디지털 자산 추가"
+    ) == ["IOTX"]
     assert not det._is_listing_post(
         "신규 디지털 자산 리추얼(RITUAL) 거래지원 개시 시점 연기 안내\n지원 마켓: KRW"
     )
