@@ -2,42 +2,56 @@
 set -euo pipefail
 cd "${DEPLOY_DIR:-$HOME/money}"
 
-echo '=== Upbit detect/route lines (12h, no HTTP) ==='
-docker logs binance-pump-monitor --since 12h 2>&1 \
-  | grep -Ein 'Upbit social|UPBIT_LISTING|Upbit route|Upbit listing notice|no KRW|🇰🇷|Paper BUY IOTX|Venue BUY IOTX|Paper BUY JOE|Venue BUY JOE|FUT OPEN.*IOTX|FUT OPEN.*JOE|Upbit→' \
-  | grep -Ev 'HTTP Request' \
-  | tail -n 100 || true
+echo '=== Paper/Venue/FUT IOTX last 3h ==='
+docker logs binance-pump-monitor --since 3h 2>&1 \
+  | grep -Ein 'IOTX' \
+  | grep -Ein 'Paper BUY|Paper FUT|Venue BUY|Venue FUT|FUT OPEN|UPBIT|Upbit|alert_type|FORCE|route|SELL' \
+  | tail -n 80 || true
 echo
 
-echo '=== alerts/trades DB UPBIT/IOTX/JOE ==='
+echo '=== any Upbit social emit today ==='
+docker logs binance-pump-monitor --since 24h 2>&1 \
+  | grep -Ein 'Upbit social|UPBIT_LISTING|Upbit route|no KRW|Upbit listing notice' \
+  | tail -n 50 || true
+echo
+
+echo '=== find sqlite files and query ==='
+docker exec binance-pump-monitor sh -c 'find /app -name "*.db" 2>/dev/null | head -20; ls -la /app/data 2>/dev/null | head -40'
 docker exec -e PYTHONPATH=/app binance-pump-monitor python3 - <<'PY'
-import sqlite3
+import os, sqlite3
 from pathlib import Path
-cands = list(Path('/app/data').glob('*.db')) + list(Path('/app').glob('*.db'))
-print('dbs', cands[:8])
-for dbp in cands[:4]:
-  con = sqlite3.connect(str(dbp)); cur = con.cursor()
-  tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-  for t in tables:
-    if t.lower() not in ('trades','trade_records','alerts','signals'): continue
-    cols = [r[1] for r in cur.execute(f'PRAGMA table_info({t})').fetchall()]
-    where=[]; params=[]
-    for c in cols:
-      if c.lower() in ('symbol','alert_type','message','reason','side','exchange'):
-        where.append(f"CAST({c} AS TEXT) LIKE ? OR CAST({c} AS TEXT) LIKE ? OR CAST({c} AS TEXT) LIKE ? OR CAST({c} AS TEXT) LIKE ?")
-        params += ['%IOTX%','%JOE%','%UPBIT%','%VERONA%']
-    if not where: continue
-    sql=f"SELECT * FROM {t} WHERE {' OR '.join(where)} ORDER BY rowid DESC LIMIT 25"
-    try:
-      rows=cur.execute(sql, params).fetchall()
-    except Exception as e:
-      print(t,'fail',e); continue
-    print(t,'hits',len(rows),'cols',cols)
-    for r in rows[:15]:
-      d=dict(zip(cols,r))
-      # compact
-      keep={k:d.get(k) for k in cols if k.lower() in ('id','symbol','side','alert_type','exchange','price','cost_usdt','signal_time','created_at','message','reason','mode') or k.lower().endswith('_time')}
-      print(' ', keep or d)
-  con.close()
+# common paths
+paths=[]
+for root in ('/app','/app/data','/var'):
+  p=Path(root)
+  if p.exists():
+    paths += list(p.rglob('*.db'))[:20]
+print('found', paths)
+for dbp in paths[:6]:
+  try:
+    con=sqlite3.connect(f'file:{dbp}?mode=ro', uri=True)
+    cur=con.cursor()
+    tables=[r[0] for r in cur.execute("select name from sqlite_master where type='table'").fetchall()]
+    print('DB', dbp, tables)
+    for t in tables:
+      if 'trade' in t.lower() or 'alert' in t.lower():
+        cols=[r[1] for r in cur.execute(f'pragma table_info({t})').fetchall()]
+        print(' ',t,cols)
+        q=None
+        if 'symbol' in [c.lower() for c in cols]:
+          sym=next(c for c in cols if c.lower()=='symbol')
+          rows=cur.execute(f"select * from {t} where upper(cast({sym} as text)) like '%IOTX%' or upper(cast({sym} as text)) like '%JOE%' order by rowid desc limit 10").fetchall()
+          print('  symbol hits', len(rows))
+          for r in rows[:5]:
+            print('   ', dict(zip(cols,r)))
+        if 'alert_type' in [c.lower() for c in cols]:
+          at=next(c for c in cols if c.lower()=='alert_type')
+          rows=cur.execute(f"select * from {t} where upper(cast({at} as text)) like '%UPBIT%' order by rowid desc limit 10").fetchall()
+          print('  upbit hits', len(rows))
+          for r in rows[:5]:
+            print('   ', dict(zip(cols,r)))
+    con.close()
+  except Exception as e:
+    print('fail', dbp, e)
 PY
 echo '=== done ==='
