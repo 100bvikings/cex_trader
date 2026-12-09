@@ -8,7 +8,7 @@ git log -1 --oneline
 echo
 
 echo '=== upbit config snippet ==='
-docker exec binance-pump-monitor python - <<'PY'
+docker exec -e PYTHONPATH=/app binance-pump-monitor python3 - <<'PY'
 import yaml
 from pathlib import Path
 for p in (Path('/app/config.yaml'), Path('config.yaml')):
@@ -30,7 +30,7 @@ PY
 echo
 
 echo '=== title filter test for VERONA/JOE notice ==='
-docker exec binance-pump-monitor python - <<'PY'
+docker exec -e PYTHONPATH=/app binance-pump-monitor python3 - <<'PY'
 from core.upbit_listing import UpbitListingDetector
 det = UpbitListingDetector({'upbit': {'enabled': True, 'require_krw_market': True, 'seen_path': '/tmp/seen_diag.json'}})
 titles = [
@@ -46,7 +46,7 @@ PY
 echo
 
 echo '=== seen files (tail) ==='
-docker exec binance-pump-monitor python - <<'PY'
+docker exec -e PYTHONPATH=/app binance-pump-monitor python3 - <<'PY'
 import json
 from pathlib import Path
 for p in [Path('/app/data/seen_upbit_announcements.json'), Path('/app/data/seen_upbit_x_posts.json')]:
@@ -72,7 +72,7 @@ docker logs binance-pump-monitor --since 2026-12-09T06:00:00Z 2>&1 \
 echo
 
 echo '=== DB trades/alerts VERONA|JOE|UPBIT ==='
-docker exec binance-pump-monitor python - <<'PY'
+docker exec -e PYTHONPATH=/app binance-pump-monitor python3 - <<'PY'
 import sqlite3
 from pathlib import Path
 candidates = list(Path('/app/data').glob('*.db')) + list(Path('/app').glob('*.db'))
