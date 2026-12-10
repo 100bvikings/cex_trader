@@ -31,6 +31,9 @@ export default function PortfolioCard({
   maxOpenPositions,
   remainingSlots,
   tradingModeLabel,
+  venueLabel,
+  connected,
+  error,
 }: {
   total: number;
   cashUsdt: number;
@@ -42,18 +45,21 @@ export default function PortfolioCard({
   winRate?: number | null;
   closedWins?: number | null;
   avgPnlPct?: number | null;
-  totalPnlPct?: number;
+  totalPnlPct?: number | null;
   closedTrades?: number;
-  openPositions?: number;
+  openPositions?: number | null;
   maxOpenPositions?: number;
-  remainingSlots?: number;
+  remainingSlots?: number | null;
   tradingModeLabel?: string;
+  venueLabel?: string;
+  connected?: boolean;
+  error?: string | null;
 }) {
   const hasClosed = (closedTrades ?? 0) > 0;
   const wins = closedWins ?? 0;
   const losses = hasClosed ? (closedTrades ?? 0) - wins : 0;
   const totalPnlColor =
-    totalPnlPct === undefined
+    totalPnlPct == null
       ? "text-bn-muted"
       : totalPnlPct >= 0
         ? "text-bn-green"
@@ -64,11 +70,24 @@ export default function PortfolioCard({
       : winRate >= 50
         ? "text-bn-green"
         : "text-bn-text";
+  const titleBase = tradingModeLabel ? `${tradingModeLabel}总资产` : "总资产";
 
   return (
-    <div className="card flex h-full flex-col p-4 sm:col-span-2">
-      <div className="text-xs uppercase tracking-wide text-bn-muted">
-        {tradingModeLabel ? `${tradingModeLabel}总资产` : "总资产"}
+    <div className="card flex h-full min-h-0 flex-1 flex-col p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs uppercase tracking-wide text-bn-muted">
+          {titleBase}
+          {venueLabel ? (
+            <span className="ml-1.5 normal-case tracking-normal text-bn-yellow">
+              · {venueLabel}
+            </span>
+          ) : null}
+        </div>
+        {connected === false && (
+          <span className="rounded bg-bn-red/15 px-1.5 py-0.5 text-[10px] text-bn-red">
+            离线{error ? ` · ${error}` : ""}
+          </span>
+        )}
       </div>
       <div className="mt-1 font-mono text-2xl font-semibold text-bn-yellow">{fmtUsd(total)}</div>
       <div className={`mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-base font-semibold sm:text-lg ${winColor}`}>
@@ -125,7 +144,7 @@ export default function PortfolioCard({
           </>
         )}
       </div>
-      {(openPositions !== undefined || maxOpenPositions !== undefined) && (
+      {(openPositions != null || maxOpenPositions !== undefined) && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-bn-muted">
           <span>
             现货持仓{" "}
@@ -138,21 +157,25 @@ export default function PortfolioCard({
               </>
             )}
           </span>
-          <span>
-            最大{" "}
-            <span className="font-mono font-medium text-bn-yellow">{maxOpenPositions ?? "—"}</span> 种
-          </span>
-          <span>
-            还可买{" "}
-            <span
-              className={`font-mono font-medium ${
-                remainingSlots !== undefined && remainingSlots > 0 ? "text-bn-green" : "text-bn-muted"
-              }`}
-            >
-              {remainingSlots ?? "—"}
-            </span>{" "}
-            种
-          </span>
+          {maxOpenPositions !== undefined && (
+            <span>
+              最大{" "}
+              <span className="font-mono font-medium text-bn-yellow">{maxOpenPositions}</span> 种
+            </span>
+          )}
+          {remainingSlots != null && (
+            <span>
+              还可买{" "}
+              <span
+                className={`font-mono font-medium ${
+                  remainingSlots > 0 ? "text-bn-green" : "text-bn-muted"
+                }`}
+              >
+                {remainingSlots}
+              </span>{" "}
+              种
+            </span>
+          )}
         </div>
       )}
       <div className="mt-4 space-y-2">

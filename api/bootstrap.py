@@ -35,21 +35,33 @@ def build_dashboard_summary(
     *,
     rest: BinanceRestClient | None = None,
     monitor_ref: Any = None,
+    exchange: str | None = None,
 ) -> dict[str, Any]:
+    """exchange: 指定所时胜率/告警今日按该所过滤；None/all 为全所合计。"""
+    exch = (exchange or "").strip().lower()
+    if exch in ("", "all"):
+        exch = ""
     with db.session() as conn:
         initial = resolve_equity_baseline(
             conn, config=config, monitor_ref=monitor_ref, run_id="live"
         )
         today = shanghai_today()
         date_expr = sqlite_shanghai_date("signal_time")
-        alerts_today = conn.execute(
-            f"""SELECT COUNT(*) as n FROM alert_log
-               WHERE {date_expr} = ?""",
-            (today,),
-        ).fetchone()["n"]
+        if exch:
+            alerts_today = conn.execute(
+                f"""SELECT COUNT(*) as n FROM alert_log
+                   WHERE {date_expr} = ?
+                     AND LOWER(COALESCE(exchange, 'binance')) = ?""",
+                (today, exch),
+            ).fetchone()["n"]
+        else:
+            alerts_today = conn.execute(
+                f"""SELECT COUNT(*) as n FROM alert_log
+                   WHERE {date_expr} = ?""",
+                (today,),
+            ).fetchone()["n"]
         # 胜率只统计交易所真实成交（有 exchange_order_id），不含旧本地 paper
-        cur = conn.execute(
-            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
+        trade_sql = """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
                       SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
                FROM trade_records
                WHERE mode IN ('binance_demo', 'live', 'live_futures', 'venue')
@@ -57,7 +69,11 @@ def build_dashboard_summary(
                  AND pnl_usdt IS NOT NULL
                  AND exchange_order_id IS NOT NULL
                  AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"""
-        )
+        trade_args: tuple[Any, ...] = ()
+        if exch:
+            trade_sql += " AND LOWER(COALESCE(exchange, 'binance')) = ?"
+            trade_args = (exch,)
+        cur = conn.execute(trade_sql, trade_args)
         row = cur.fetchone()
         sells = row["n"] or 0
         wins = row["wins"] or 0
@@ -133,10 +149,13 @@ def build_dashboard_bootstrap(
     monitor_ref: Any = None,
     alerts_limit: int = 20,
     trades_limit: int = 20,
+    exchange: str | None = None,
 ) -> dict[str, Any]:
     alerts_limit = max(1, min(alerts_limit, 100))
     trades_limit = max(1, min(trades_limit, 100))
-    summary = build_dashboard_summary(db, config, rest=rest, monitor_ref=monitor_ref)
+    summary = build_dashboard_summary(
+        db, config, rest=rest, monitor_ref=monitor_ref, exchange=exchange
+    )
     with db.session() as conn:
         alerts_total = db.count_alerts(conn)
         alert_rows = db.get_recent_alerts(conn, limit=alerts_limit, offset=0)
