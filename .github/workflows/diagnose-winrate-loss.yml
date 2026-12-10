@@ -1,4 +1,4 @@
-# 诊断：胜率>50% 仍亏损——盈亏不对称 / 费用 / 浮亏
+# 诊断：最大亏损单 round-trip（策略 vs 风控）
 name: Diagnose winrate vs loss
 
 on:
@@ -11,7 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Analyze closed trades asymmetry on VPS
+      - name: Checkout deep-dive script
+        uses: actions/checkout@v4
+
+      - name: Reconstruct worst futures/spot round-trips on VPS
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           HOST: ${{ secrets.VPS_HOST }}
@@ -31,261 +34,8 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-          cat > /tmp/diag_winrate_loss.py <<'PY'
-          import json
-          import sqlite3
-          from pathlib import Path
-
-          candidates = [
-              Path("/app/data/trading.db"),
-              Path("/app/data/trades.db"),
-              Path("data/trading.db"),
-              Path("data/trades.db"),
-          ]
-          db_path = next((p for p in candidates if p.exists()), None)
-          if db_path is None:
-              print("NO_DB", [str(p) for p in candidates])
-              raise SystemExit(1)
-          print("=== db", db_path)
-
-          conn = sqlite3.connect(str(db_path))
-          conn.row_factory = sqlite3.Row
-
-          close_filter = """
-            mode IN ('binance_demo','live','live_futures','venue')
-            AND side IN ('sell','close_long','close_short')
-            AND pnl_usdt IS NOT NULL
-            AND exchange_order_id IS NOT NULL
-            AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
-          """
-
-          def q(sql, args=()):
-              return conn.execute(sql, args).fetchall()
-
-          def one(sql, args=()):
-              return conn.execute(sql, args).fetchone()
-
-          # Overview matching dashboard win_rate
-          ov = one(
-              f"""
-              SELECT COUNT(*) AS n,
-                     SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) AS wins,
-                     SUM(CASE WHEN pnl_usdt <= 0 THEN 1 ELSE 0 END) AS losses,
-                     SUM(pnl_usdt) AS sum_pnl,
-                     AVG(pnl_usdt) AS avg_pnl_usdt,
-                     AVG(pnl_pct) AS avg_pnl_pct,
-                     SUM(COALESCE(fee_usdt,0)) AS sum_fees,
-                     AVG(CASE WHEN pnl_usdt > 0 THEN pnl_usdt END) AS avg_win_usdt,
-                     AVG(CASE WHEN pnl_usdt <= 0 THEN pnl_usdt END) AS avg_loss_usdt,
-                     AVG(CASE WHEN pnl_usdt > 0 THEN pnl_pct END) AS avg_win_pct,
-                     AVG(CASE WHEN pnl_usdt <= 0 THEN pnl_pct END) AS avg_loss_pct,
-                     SUM(CASE WHEN pnl_usdt > 0 THEN pnl_usdt ELSE 0 END) AS sum_wins,
-                     SUM(CASE WHEN pnl_usdt <= 0 THEN pnl_usdt ELSE 0 END) AS sum_losses
-              FROM trade_records WHERE {close_filter}
-              """
-          )
-          n = ov["n"] or 0
-          wins = ov["wins"] or 0
-          losses = ov["losses"] or 0
-          wr = (wins / n * 100) if n else 0
-          avg_w = ov["avg_win_usdt"] or 0
-          avg_l = ov["avg_loss_usdt"] or 0
-          rr = (abs(avg_w / avg_l) if avg_l else None)
-          be_wr = (abs(avg_l) / (avg_w + abs(avg_l)) * 100) if (avg_w and avg_l) else None
-          print("=== overview (dashboard-compatible closes)")
-          print(json.dumps({
-              "closed": n,
-              "wins": wins,
-              "losses": losses,
-              "win_rate_pct": round(wr, 2),
-              "sum_pnl_usdt": round(ov["sum_pnl"] or 0, 2),
-              "avg_pnl_usdt": round(ov["avg_pnl_usdt"] or 0, 4),
-              "avg_pnl_pct": round(ov["avg_pnl_pct"] or 0, 4),
-              "sum_fees_on_closes": round(ov["sum_fees"] or 0, 2),
-              "avg_win_usdt": round(avg_w, 4),
-              "avg_loss_usdt": round(avg_l, 4),
-              "avg_win_pct": round(ov["avg_win_pct"] or 0, 4),
-              "avg_loss_pct": round(ov["avg_loss_pct"] or 0, 4),
-              "sum_wins_usdt": round(ov["sum_wins"] or 0, 2),
-              "sum_losses_usdt": round(ov["sum_losses"] or 0, 2),
-              "reward_risk_avg_win_over_abs_avg_loss": round(rr, 3) if rr else None,
-              "breakeven_win_rate_needed_pct": round(be_wr, 2) if be_wr is not None else None,
-          }, ensure_ascii=False, indent=2))
-
-          print("=== by alert_type (exit tag)")
-          for r in q(
-              f"""
-              SELECT COALESCE(alert_type,'(null)') AS alert_type,
-                     COUNT(*) AS n,
-                     SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) AS wins,
-                     SUM(pnl_usdt) AS sum_pnl,
-                     AVG(pnl_usdt) AS avg_pnl,
-                     AVG(pnl_pct) AS avg_pct
-              FROM trade_records WHERE {close_filter}
-              GROUP BY 1 ORDER BY ABS(SUM(pnl_usdt)) DESC LIMIT 30
-              """
-          ):
-              print(
-                  f"  {r['alert_type']}: n={r['n']} wins={r['wins']} "
-                  f"sum={round(r['sum_pnl'] or 0,2)} avg_u={round(r['avg_pnl'] or 0,3)} "
-                  f"avg%={round(r['avg_pct'] or 0,3)}"
-              )
-
-          print("=== by mode / market / exchange")
-          for r in q(
-              f"""
-              SELECT mode, market, COALESCE(exchange,'?') AS exchange,
-                     COUNT(*) AS n,
-                     SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) AS wins,
-                     SUM(pnl_usdt) AS sum_pnl,
-                     AVG(pnl_pct) AS avg_pct
-              FROM trade_records WHERE {close_filter}
-              GROUP BY 1,2,3 ORDER BY ABS(SUM(pnl_usdt)) DESC
-              """
-          ):
-              wr2 = (r["wins"] / r["n"] * 100) if r["n"] else 0
-              print(
-                  f"  {r['mode']}/{r['market']}/{r['exchange']}: n={r['n']} "
-                  f"wr={wr2:.1f}% sum={round(r['sum_pnl'] or 0,2)} avg%={round(r['avg_pct'] or 0,3)}"
-              )
-
-          print("=== pnl_pct buckets")
-          for r in q(
-              f"""
-              SELECT CASE
-                       WHEN pnl_pct IS NULL THEN 'null'
-                       WHEN pnl_pct <= -8 THEN '<=-8 (hard SL zone)'
-                       WHEN pnl_pct <= -4 THEN '-8..-4'
-                       WHEN pnl_pct < 0 THEN '-4..0'
-                       WHEN pnl_pct = 0 THEN '0'
-                       WHEN pnl_pct < 3 THEN '0..3'
-                       WHEN pnl_pct < 8 THEN '3..8'
-                       WHEN pnl_pct < 15 THEN '8..15'
-                       ELSE '>=15'
-                     END AS bucket,
-                     COUNT(*) AS n,
-                     SUM(pnl_usdt) AS sum_pnl,
-                     AVG(pnl_usdt) AS avg_usdt
-              FROM trade_records WHERE {close_filter}
-              GROUP BY 1
-              ORDER BY MIN(COALESCE(pnl_pct, -999))
-              """
-          ):
-              print(
-                  f"  {r['bucket']}: n={r['n']} sum={round(r['sum_pnl'] or 0,2)} "
-                  f"avg_u={round(r['avg_usdt'] or 0,3)}"
-              )
-
-          print("=== worst 15 closes by pnl_usdt")
-          for r in q(
-              f"""
-              SELECT symbol, side, mode, market, exchange, alert_type,
-                     pnl_usdt, pnl_pct, fee_usdt, cost_usdt, signal_time
-              FROM trade_records WHERE {close_filter}
-              ORDER BY pnl_usdt ASC LIMIT 15
-              """
-          ):
-              print(
-                  f"  {r['signal_time']} {r['symbol']} {r['side']} {r['mode']}/{r['market']} "
-                  f"{r['alert_type']} pnl={round(r['pnl_usdt'] or 0,2)} "
-                  f"pct={round(r['pnl_pct'] or 0,2)} fee={round(r['fee_usdt'] or 0,3)}"
-              )
-
-          print("=== best 10 closes by pnl_usdt")
-          for r in q(
-              f"""
-              SELECT symbol, side, mode, market, exchange, alert_type,
-                     pnl_usdt, pnl_pct, fee_usdt, signal_time
-              FROM trade_records WHERE {close_filter}
-              ORDER BY pnl_usdt DESC LIMIT 10
-              """
-          ):
-              print(
-                  f"  {r['signal_time']} {r['symbol']} {r['side']} {r['mode']}/{r['market']} "
-                  f"{r['alert_type']} pnl={round(r['pnl_usdt'] or 0,2)} "
-                  f"pct={round(r['pnl_pct'] or 0,2)}"
-              )
-
-          # Open positions unrealized if any
-          print("=== open positions (local DB)")
-          try:
-              for r in q(
-                  """
-                  SELECT symbol, market, status, quantity, entry_price, entry_cost_usdt,
-                         peak_price, opened_at, exchange
-                  FROM positions WHERE status='open'
-                  ORDER BY opened_at DESC LIMIT 30
-                  """
-              ):
-                  print(dict(r))
-          except Exception as e:
-              print(" open positions query failed:", e)
-
-          # Equity / baseline snapshot
-          print("=== runtime_state / recent equity snapshots")
-          try:
-              for r in q("SELECT key, value FROM runtime_state ORDER BY key LIMIT 40"):
-                  if "equity" in (r["key"] or "").lower() or "baseline" in (r["key"] or "").lower():
-                      print(f"  {r['key']}={r['value']}")
-          except Exception as e:
-              print(" runtime_state:", e)
-          try:
-              for r in q(
-                  """
-                  SELECT created_at, total_usdt, cash_usdt, event, note
-                  FROM account_snapshots
-                  ORDER BY id DESC LIMIT 8
-                  """
-              ):
-                  print(dict(r))
-          except Exception as e:
-              print(" snapshots:", e)
-
-          # Month Shanghai window approx: last 30 days by signal_time
-          print("=== last 30d closes")
-          m = one(
-              f"""
-              SELECT COUNT(*) AS n,
-                     SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) AS wins,
-                     SUM(pnl_usdt) AS sum_pnl,
-                     AVG(CASE WHEN pnl_usdt > 0 THEN pnl_usdt END) AS avg_win,
-                     AVG(CASE WHEN pnl_usdt <= 0 THEN pnl_usdt END) AS avg_loss,
-                     AVG(pnl_pct) AS avg_pct
-              FROM trade_records
-              WHERE {close_filter}
-                AND datetime(signal_time) >= datetime('now', '-30 days')
-              """
-          )
-          print(json.dumps({k: (round(m[k], 4) if isinstance(m[k], float) else m[k]) for k in m.keys()}, ensure_ascii=False, indent=2))
-
-          # Fees on opens too
-          fee_all = one(
-              """
-              SELECT SUM(COALESCE(fee_usdt,0)) AS fees,
-                     COUNT(*) AS n
-              FROM trade_records
-              WHERE mode IN ('binance_demo','live','live_futures','venue')
-                AND exchange_order_id IS NOT NULL
-                AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
-              """
-          )
-          print("=== all exchange fill fees", dict(fee_all))
-          PY
-
-          python3 - <<'FIX'
-          from pathlib import Path
-          p = Path("/tmp/diag_winrate_loss.py")
-          lines = p.read_text().splitlines()
-          while lines and not lines[0].strip():
-              lines.pop(0)
-          if lines and lines[0].startswith(" "):
-              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
-              m = min(indents) if indents else 0
-              lines = [l[m:] if len(l) >= m else l for l in lines]
-          p.write_text("\n".join(lines) + "\n")
-          FIX
-
-          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_winrate_loss.py "$SSH_USER@$HOST:/tmp/diag_winrate_loss.py"
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_big_losses.py \
+            "$SSH_USER@$HOST:/tmp/diag_big_losses.py"
 
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
             "set -euo pipefail
@@ -293,15 +43,12 @@ jobs:
              echo '=== git HEAD ==='
              git rev-parse --short HEAD
              git log -1 --oneline
-             echo
-             # Prefer api container read-only mount of same DB; fall back to monitor
              CTR=''
              for c in binance-pump-api binance-pump-monitor; do
                if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
              done
              echo \"=== container \$CTR ===\"
-             docker cp /tmp/diag_winrate_loss.py \"\$CTR\":/tmp/diag_winrate_loss.py
-             docker exec \"\$CTR\" python /tmp/diag_winrate_loss.py
-             echo
+             docker cp /tmp/diag_big_losses.py \"\$CTR\":/tmp/diag_big_losses.py
+             docker exec \"\$CTR\" python /tmp/diag_big_losses.py
              echo '=== done ==='
             "
