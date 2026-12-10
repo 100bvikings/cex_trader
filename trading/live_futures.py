@@ -464,6 +464,35 @@ class LiveFuturesExecutor:
         )
         return parsed.avg_price, parsed.qty, parsed.fee_usdt
 
+    def _resolve_close_avg(
+        self,
+        order: dict[str, Any],
+        *,
+        fallback_price: float,
+        symbol: str,
+    ) -> tuple[float, float, float] | None:
+        """平仓成交价；Demo/部分回报 avgPrice=0 时回退 mark，禁止按 0 价记全亏。"""
+        avg, filled, fee = self._parse_order(order)
+        if filled <= 0:
+            return None
+        if avg > 0:
+            return avg, filled, fee
+        mark = float(fallback_price or 0)
+        if mark <= 0:
+            logger.warning(
+                "Live futures CLOSE empty avgPrice and no mark %s order=%s",
+                symbol,
+                {k: order.get(k) for k in ("orderId", "status", "avgPrice", "executedQty", "cumQuote")},
+            )
+            return None
+        logger.warning(
+            "Live futures CLOSE avgPrice=0 %s; fallback mark=%.8f orderId=%s",
+            symbol,
+            mark,
+            order.get("orderId"),
+        )
+        return mark, filled, fee
+
     def open_position(
         self,
         conn: Any,
@@ -683,9 +712,12 @@ class LiveFuturesExecutor:
             logger.warning("Live futures CLOSE failed %s: %s", pos["symbol"], exc)
             return None
 
-        avg, filled, fee = self._parse_order(order)
-        if filled <= 0:
+        resolved = self._resolve_close_avg(
+            order, fallback_price=float(price or 0), symbol=str(pos["symbol"])
+        )
+        if resolved is None:
             return None
+        avg, filled, fee = resolved
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
         # 用成交价算实现盈亏（交易所已扣费；fee 能拿到则并入）
@@ -826,9 +858,12 @@ class LiveFuturesExecutor:
         except Exception as exc:
             logger.warning("Live futures exchange CLOSE failed %s: %s", symbol, exc)
             return None
-        avg, filled, fee = self._parse_order(order)
-        if filled <= 0:
+        resolved = self._resolve_close_avg(
+            order, fallback_price=float(price or entry or 0), symbol=symbol
+        )
+        if resolved is None:
             return None
+        avg, filled, fee = resolved
         if side_u == "LONG":
             gross = (avg - entry) * filled
         else:
