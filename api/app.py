@@ -225,6 +225,7 @@ def create_app(
         venue_id = (venue or "all").strip().lower()
 
         def _load() -> dict[str, Any]:
+            exchange_filter = None if venue_id in ("all", "") else venue_id
             data = build_dashboard_bootstrap(
                 _db,
                 _config,
@@ -232,14 +233,9 @@ def create_app(
                 monitor_ref=_monitor_ref,
                 alerts_limit=alerts_limit,
                 trades_limit=trades_limit,
+                exchange=exchange_filter,
             )
             # 按所覆盖 summary 资产 + 过滤 alerts/trades
-            port = None
-            if venue_id and venue_id != "binance":
-                # reuse portfolio endpoint logic inline
-                from fastapi.encoders import jsonable_encoder  # noqa: F401 — keep simple
-
-            exchange_filter = None if venue_id in ("all", "") else venue_id
             with _db.session() as conn:
                 if exchange_filter:
                     data["alerts"] = {
@@ -282,6 +278,11 @@ def create_app(
                 data["summary"]["futures_equity_usdt"] = float(
                     row.get("futures_usdt") or 0
                 )
+                # 非币安：总盈亏% 仍按币安权益基准，卡片侧用所持仓覆盖；这里清空避免误导
+                data["summary"]["total_pnl_pct"] = None
+                data["summary"]["open_positions"] = None
+                data["summary"]["open_futures_positions"] = None
+                data["summary"]["remaining_slots"] = None
             data["summary"]["venue"] = venue_id
             return data
 
