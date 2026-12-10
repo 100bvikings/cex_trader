@@ -1,0 +1,66 @@
+# 纠错合约平仓 price=0 的历史脏数据（可重复执行）
+name: Repair futures zero fills
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Write DB updates (true) or dry-run (false)"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run repair on VPS trades.db
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+          APPLY: ${{ github.event.inputs.apply || 'true' }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" \
+            scripts/repair_futures_zero_fill_prices.py \
+            "$SSH_USER@$HOST:/tmp/repair_futures_zero_fill_prices.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD || true
+             CTR=''
+             for c in binance-pump-monitor binance-pump-api; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             done
+             test -n \"\$CTR\" || { echo 'no monitor/api container'; exit 1; }
+             echo \"=== container \$CTR apply=$APPLY ===\"
+             docker cp /tmp/repair_futures_zero_fill_prices.py \"\$CTR\":/tmp/repair_futures_zero_fill_prices.py
+             docker exec \"\$CTR\" python /tmp/repair_futures_zero_fill_prices.py --db /app/data/trades.db
+             if [ \"$APPLY\" = \"true\" ]; then
+               docker exec \"\$CTR\" python /tmp/repair_futures_zero_fill_prices.py --db /app/data/trades.db --apply
+             fi
+             echo '=== done ==='
+            "
