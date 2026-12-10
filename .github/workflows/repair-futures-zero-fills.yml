@@ -12,6 +12,8 @@ on:
         options:
           - "true"
           - "false"
+  push:
+    branches: [cursor/run-repair-futures-zero-6735]
 
 jobs:
   repair:
@@ -28,6 +30,7 @@ jobs:
           SSH_USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT }}
           DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+          # push 触发默认 apply；workflow_dispatch 用输入
           APPLY: ${{ github.event.inputs.apply || 'true' }}
         run: |
           set -euo pipefail
