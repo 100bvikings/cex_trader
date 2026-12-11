@@ -1,0 +1,56 @@
+# 诊断：443 上 nginx / VPN 是否冲突
+name: Diagnose 443 conflict
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/https-443-vpn-coexist-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect 443 listeners and VPN services
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?}"
+          : "${SSH_USER:?}"
+          : "${SSH_KEY:?}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             echo '=== ss :443 / :8443 / :1194 / :51820 ==='
+             sudo ss -tulnp | grep -E ':(443|8443|1194|51820|10443|9443)\\b' || true
+             echo '=== nginx sites ==='
+             ls -la /etc/nginx/sites-enabled/ || true
+             echo '=== nginx realmanyu ==='
+             sudo sed -n '1,80p' /etc/nginx/sites-available/realmanyu.com 2>/dev/null || true
+             echo '=== default site head ==='
+             sudo sed -n '1,120p' /etc/nginx/sites-available/default 2>/dev/null || true
+             echo '=== systemd vpn-ish units ==='
+             systemctl list-units --type=service --all 2>/dev/null | grep -iE 'vpn|wireguard|wg-quick|openvpn|ocserv|softether|outline|xray|v2ray|sing-box|hysteria|trojan|shadowsocks|sslh|snell|clash' || true
+             echo '=== packages ==='
+             dpkg -l 2>/dev/null | grep -iE 'wireguard|openvpn|ocserv|sslh|xray|v2ray|sing-box' || true
+             echo '=== docker vpn-ish ==='
+             docker ps --format '{{.Names}} {{.Ports}} {{.Image}}' 2>/dev/null | grep -iE 'vpn|wireguard|openvpn|outline|xray|v2ray|sing|trojan|443' || true
+             docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | head -40
+             echo '=== iptables NAT / REDIRECT 443 ==='
+             sudo iptables -t nat -L -n -v 2>/dev/null | head -80 || true
+             echo '=== certbot certs ==='
+             sudo certbot certificates 2>/dev/null || true
+             echo '=== done ==='
+            "
