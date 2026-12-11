@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from api.portfolio import resolve_mark_prices
+from trading.mark_prices import resolve_mark_prices
 from binance.rest_client import BinanceRestClient
 from trading.futures_fees import unrealized_pnl_futures
 from trading.mode_util import is_exchange_execution
