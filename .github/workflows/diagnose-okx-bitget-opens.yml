@@ -80,7 +80,11 @@ jobs:
              echo '=== in-container probe (includes container env) ==='
              docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_okx_bitget_opens.py
              echo
-             echo '=== recent monitor logs (router/venue/skip) ==='
-             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Exchange router ready|OKX trading client ready|Bitget trading client ready|Trading executors:|Venue BUY|Venue FUT|Upbit route|no trading client|no venue|Skip spot BUY|Skip live spot buy|Skip futures|Alert venue' | tail -100 || true
+             echo '=== Exchange router ready (startup) ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Exchange router ready|Trading executors:' | tail -20 || true
+             echo '=== Venue BUY success (okx/bitget) ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Venue BUY .* on (okx|bitget) @' | tail -40 || true
+             echo '=== Venue BUY / FUT failures ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -Ei 'Venue BUY .*failed|Venue BUY .*not filled|Venue FUT|no trading client|Bitget no instrument|Bitget order|OKX .*fail|place-order|not filled' | tail -80 || true
              echo '=== done ==='
             "

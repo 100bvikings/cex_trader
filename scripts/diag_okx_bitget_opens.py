@@ -114,22 +114,36 @@ def main() -> int:
         except Exception as exc:
             print(f"  {venue} account fail: {exc}")
 
-    print("=== instrument probe BTC ===")
-    for vid, client in traders.items():
+    from exchanges.types import ExchangeId, MarketKind
+
+    print("=== non-stable spot balances (open holdings view) ===")
+    for venue in ("okx", "bitget"):
         try:
-            if hasattr(client, "resolve_spot_inst"):
-                print(f"  {vid.value} spot BTC -> {client.resolve_spot_inst('BTC')}")
-            elif hasattr(client, "find_spot_symbol"):
-                print(f"  {vid.value} find_spot_symbol BTC -> {client.find_spot_symbol('BTC')}")
-            else:
-                names = [
-                    a
-                    for a in dir(client)
-                    if "inst" in a.lower() or "symbol" in a.lower() or "market" in a.lower()
-                ][:15]
-                print(f"  {vid.value}: helpers={names}")
+            rows = fetch_venue_accounts(cfg, venue=venue)
+            row = rows[0] if rows else {}
+            bals = row.get("balances") or []
+            non_stable = []
+            for b in bals:
+                asset = str(
+                    (b.get("asset") if isinstance(b, dict) else getattr(b, "asset", ""))
+                    or ""
+                ).upper()
+                if asset in ("USDT", "USDC", "USD", "BUSD", "FDUSD", "DAI", "TUSD", "USDT-M"):
+                    continue
+                free = float(
+                    (b.get("free") if isinstance(b, dict) else getattr(b, "free", 0)) or 0
+                )
+                locked = float(
+                    (b.get("locked") if isinstance(b, dict) else getattr(b, "locked", 0))
+                    or 0
+                )
+                total = free + locked
+                if total <= 0:
+                    continue
+                non_stable.append({"asset": asset, "total": total})
+            print(f"  {venue}: n={len(non_stable)} {non_stable[:12]}")
         except Exception as exc:
-            print(f"  {vid.value} instrument fail: {exc}")
+            print(f"  {venue} balances fail: {exc}")
 
     db_path = Path("/app/data/trades.db")
     if not db_path.exists():
@@ -141,6 +155,52 @@ def main() -> int:
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
+
+    recent_bases: list[str] = []
+    for r in conn.execute(
+        """
+        SELECT DISTINCT symbol
+        FROM trade_records
+        WHERE side IN ('buy','open_long','open_short')
+          AND LOWER(COALESCE(exchange,'binance'))='binance'
+        ORDER BY id DESC
+        LIMIT 12
+        """
+    ):
+        sym = str(r["symbol"] or "").upper()
+        if sym.endswith("USDT"):
+            recent_bases.append(sym[:-4])
+    if "BTC" not in recent_bases:
+        recent_bases.insert(0, "BTC")
+    if "SKL" not in recent_bases:
+        recent_bases.insert(0, "SKL")
+
+    print("=== instrument/quote probe (recent binance opens) ===")
+    print("  bases=", recent_bases)
+    for vid, client in traders.items():
+        mkt = getattr(client, "market", None) or markets.get(vid)
+        if mkt is None:
+            print(f"  {vid.value}: no market client")
+            continue
+        for base in recent_bases[:8]:
+            try:
+                cache = mkt._ensure_cache(MarketKind.SPOT)
+                inst = cache.get(base.upper()) if isinstance(cache, dict) else None
+                if not inst:
+                    print(f"  {vid.value} {base}: NO_INSTRUMENT")
+                    continue
+                native = getattr(inst, "native_symbol", None) or getattr(
+                    inst, "symbol", None
+                )
+                q = mkt.get_quote(MarketKind.SPOT, base.upper())
+                ask = float(getattr(q, "buy_price", 0) or 0) if q else 0.0
+                bid = float(getattr(q, "sell_price", 0) or 0) if q else 0.0
+                print(
+                    f"  {vid.value} {base}: native={native} ask={ask} bid={bid}"
+                )
+            except Exception as exc:
+                print(f"  {vid.value} {base}: FAIL {exc}")
+
     print("=== trade_records by exchange/mode (opens) ===")
     for r in conn.execute(
         """
@@ -166,14 +226,26 @@ def main() -> int:
         """
     ):
         print(dict(r))
-    print("=== last 15 okx/bitget/venue trades ===")
+    print("=== last 15 okx venue buys ===")
     for r in conn.execute(
         """
         SELECT id, signal_time, exchange, mode, side, symbol, alert_type,
                price, quantity, cost_usdt, exchange_order_id
         FROM trade_records
-        WHERE LOWER(COALESCE(mode,''))='venue'
-           OR LOWER(COALESCE(exchange,'')) IN ('okx','bitget')
+        WHERE LOWER(COALESCE(exchange,''))='okx'
+          AND LOWER(COALESCE(mode,''))='venue'
+          AND side='buy'
+        ORDER BY id DESC LIMIT 8
+        """
+    ):
+        print(dict(r))
+    print("=== last 15 bitget trades (any) ===")
+    for r in conn.execute(
+        """
+        SELECT id, signal_time, exchange, mode, side, symbol, alert_type,
+               price, quantity, cost_usdt, exchange_order_id
+        FROM trade_records
+        WHERE LOWER(COALESCE(exchange,''))='bitget'
         ORDER BY id DESC LIMIT 15
         """
     ):
@@ -189,6 +261,26 @@ def main() -> int:
         """
     ):
         print(dict(r))
+
+    # Summary hints for the human
+    okx_buys = conn.execute(
+        "SELECT COUNT(*) FROM trade_records WHERE LOWER(exchange)='okx' AND mode='venue' AND side='buy'"
+    ).fetchone()[0]
+    bitget_venue_buys = conn.execute(
+        "SELECT COUNT(*) FROM trade_records WHERE LOWER(exchange)='bitget' AND mode='venue' AND side='buy'"
+    ).fetchone()[0]
+    print("=== ROOT_CAUSE_HINTS ===")
+    print(f"  okx venue buys={okx_buys}")
+    print(f"  bitget venue buys={bitget_venue_buys}")
+    if okx_buys > 0 and bitget_venue_buys == 0:
+        print(
+            "  HINT: OKX is opening (mode=venue). Bitget has 0 venue buys — "
+            "look at 'Venue BUY ... bitget failed' logs / NO_INSTRUMENT above."
+        )
+    if ExchangeId.BITGET not in traders:
+        print("  HINT: Bitget trader missing — DEMO key triplet incomplete")
+    if ExchangeId.OKX not in traders:
+        print("  HINT: OKX trader missing — DEMO key triplet incomplete")
     print("=== done-py ===")
     return 0
 
