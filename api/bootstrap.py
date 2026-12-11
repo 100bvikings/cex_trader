@@ -16,7 +16,6 @@ from api.strategy_docs import effective_config
 from binance.rest_client import BinanceRestClient
 from core.timezone_util import shanghai_today, sqlite_shanghai_date
 from trading.mode_util import trading_mode as resolve_trading_mode
-from trading.paper import PaperTradingExecutor
 
 
 def trading_mode_label(mode: str) -> str:
@@ -97,14 +96,17 @@ def build_dashboard_summary(
             config=config,
             monitor_ref=monitor_ref,
         )
-        net_cash_adj = db.sum_cash_adjustments(conn, run_id="live")
+        # 仅统计合约钱包出入金，避免旧现货 deposit/withdraw 扭曲总盈亏
+        net_cash_adj = db.sum_cash_adjustments(
+            conn, run_id="live", wallet="usdt_m"
+        )
 
     health = monitor_ref.health() if monitor_ref else {}
     aggressive = bool(monitor_ref and getattr(monitor_ref, "aggressive", False))
     cfg = effective_config(config, aggressive=aggressive)
     trading = cfg.get("trading", {})
-    paper_cfg = trading.get("paper", {})
-    max_open = PaperTradingExecutor._resolve_max_open(paper_cfg, trading)
+    fut_cfg = trading.get("futures_paper", {}) or {}
+    max_open = int(fut_cfg.get("max_open_positions", trading.get("max_open_positions", 5)))
     open_fut = int(portfolio.get("open_futures_positions") or 0)
     total = float(portfolio.get("futures_equity_usdt") or portfolio["total_usdt"])
     trading_pnl_usdt = total - initial - net_cash_adj

@@ -51,9 +51,23 @@ def exchange_cash_overrides(
 
 
 def paper_initial_balance(config: dict[str, Any] | None) -> float:
-    return float(
-        (config or {}).get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-    )
+    """本地模拟回退基准；交易所模式优先用 exchange_baseline_usdt。"""
+    trading = (config or {}).get("trading", {}) or {}
+    try:
+        baseline = float(trading.get("exchange_baseline_usdt") or 0)
+    except (TypeError, ValueError):
+        baseline = 0.0
+    if baseline > 0:
+        return baseline
+    fut = trading.get("futures_paper", {}) or {}
+    try:
+        fut_init = float(fut.get("initial_balance_usdt") or 0)
+    except (TypeError, ValueError):
+        fut_init = 0.0
+    if fut_init > 0:
+        return fut_init
+    paper = trading.get("paper", {}) or {}
+    return float(paper.get("initial_balance_usdt", 100_000))
 
 
 def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
@@ -89,12 +103,22 @@ def resolve_equity_baseline(
     monitor_ref: Any | None = None,
     run_id: str = "live",
 ) -> float:
-    """月初/总盈亏基准：交易所模式读模拟盘资金，否则用 paper.initial。"""
+    """总盈亏基准：仅合约。配置 exchange_baseline_usdt 优先于旧 runtime 值。"""
     paper_initial = paper_initial_balance(config)
     if not is_exchange_execution(config):
         return paper_initial
 
-    # 1) 启动时写入的交易所基准
+    # 0) 显式配置（合约初始本金，例如 Demo 5000）
+    try:
+        cfg_baseline = float(
+            (config or {}).get("trading", {}).get("exchange_baseline_usdt") or 0
+        )
+    except (TypeError, ValueError):
+        cfg_baseline = 0.0
+    if cfg_baseline > 0:
+        return cfg_baseline
+
+    # 1) 启动时写入的交易所基准（仅认 futures-only version>=4，或 usdt_m 字段）
     row = conn.execute(
         "SELECT value_json FROM runtime_state WHERE key=?",
         ("exchange_baseline_equity",),
@@ -102,34 +126,30 @@ def resolve_equity_baseline(
     if row:
         try:
             payload = json.loads(row["value_json"])
+            ver = int(payload.get("version") or 0)
+            fut = float(payload.get("usdt_m") or 0)
             val = float(payload.get("equity") or 0)
-            if val > 0:
+            # v4+：equity 已是合约；旧版含现货则只用 usdt_m
+            if ver >= 4 and val > 0:
                 return val
+            if fut > 0:
+                return fut
         except Exception:
             pass
 
-    # 2) 首次 exchange_sync 快照（现货+合约）
-    spot_row = conn.execute(
-        """SELECT balance_usdt FROM account_snapshots
-           WHERE run_id=? AND COALESCE(wallet,'spot')='spot' AND event='exchange_sync'
-           ORDER BY id ASC LIMIT 1""",
-        (run_id,),
-    ).fetchone()
+    # 2) 首次合约 exchange_sync 快照（不含现货）
     fut_row = conn.execute(
         """SELECT balance_usdt FROM account_snapshots
            WHERE run_id=? AND wallet='usdt_m' AND event='exchange_sync'
            ORDER BY id ASC LIMIT 1""",
         (run_id,),
     ).fetchone()
-    synced = 0.0
-    if spot_row:
-        synced += float(spot_row["balance_usdt"] or 0)
     if fut_row:
-        synced += float(fut_row["balance_usdt"] or 0)
-    if synced > 0:
-        return synced
+        synced = float(fut_row["balance_usdt"] or 0)
+        if synced > 0:
+            return synced
 
-    # 3) 实时读模拟盘
+    # 3) 实时读合约权益
     live = exchange_equity_from_monitor(monitor_ref)
     if live is not None and live > 0:
         return live

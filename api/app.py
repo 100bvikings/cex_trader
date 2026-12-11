@@ -26,6 +26,7 @@ from api.portfolio import (
     build_balance_curve,
     build_portfolio,
     exchange_cash_overrides,
+    resolve_equity_baseline,
     resolve_mark_prices,
 )
 from api.exchange_positions import list_exchange_open_positions
@@ -301,11 +302,11 @@ def create_app(
                 row = items[0] if items else {}
                 return build_venue_holdings(_config, venue=venue_id, account_row=row)
 
-            initial = float(
-                _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-            )
             spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref, _config)
             with _db.session() as conn:
+                initial = resolve_equity_baseline(
+                    conn, config=_config, monitor_ref=_monitor_ref, run_id="live"
+                )
                 data = build_portfolio(
                     conn,
                     rest=_rest,
@@ -646,13 +647,13 @@ def create_app(
         except RuntimeError:
             # 只读 API 进程：优先交易所余额，否则本地快照
             assert _db
-            initial = float(
-                _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-            )
 
             def _load() -> dict[str, Any]:
                 spot_ov, fut_ov = exchange_cash_overrides(_monitor_ref, _config)
                 with _db.session() as conn:
+                    initial = resolve_equity_baseline(
+                        conn, config=_config, monitor_ref=_monitor_ref, run_id="live"
+                    )
                     port = build_portfolio(
                         conn,
                         rest=_rest,
@@ -821,31 +822,30 @@ def create_app(
         venue: str | None = Query(None),
     ):
         assert _db
-        initial = float(
-            _config.get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-        )
         venue_id = (venue or "binance").strip().lower()
 
         def _load() -> list[dict[str, Any]]:
             ex = None if venue_id in ("all", "") else venue_id
             with _db.session() as conn:
+                initial = resolve_equity_baseline(
+                    conn, config=_config, monitor_ref=_monitor_ref, run_id="live"
+                )
                 rows = _db.get_balance_curve(
                     conn, run_id="live", limit=limit, exchange=ex or "binance"
                 )
-            if rows:
-                return [
-                    {
-                        "timestamp": r["timestamp"],
-                        "balance": float(r["balance_usdt"]),
-                        "event": r["event"],
-                        "exchange": (r["exchange"] if "exchange" in r.keys() else ex)
-                        or "binance",
-                    }
-                    for r in rows
-                ]
-            # 无历史点：币安走原曲线构建；其它所用当前权益单点
-            if venue_id in ("binance", "all", ""):
-                with _db.session() as conn:
+                if rows:
+                    return [
+                        {
+                            "timestamp": r["timestamp"],
+                            "balance": float(r["balance_usdt"]),
+                            "event": r["event"],
+                            "exchange": (r["exchange"] if "exchange" in r.keys() else ex)
+                            or "binance",
+                        }
+                        for r in rows
+                    ]
+                # 无历史点：币安走原曲线构建；其它所用当前权益单点
+                if venue_id in ("binance", "all", ""):
                     curve = build_balance_curve(
                         conn,
                         rest=_rest,
@@ -854,9 +854,9 @@ def create_app(
                         initial_balance=initial,
                         config=_config,
                     )
-                for p in curve:
-                    p.setdefault("exchange", "binance")
-                return curve
+                    for p in curve:
+                        p.setdefault("exchange", "binance")
+                    return curve
             bal = build_venues_balances(_config, venue=venue_id)
             items = bal.get("items") or []
             row = items[0] if items else {}
