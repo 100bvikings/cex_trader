@@ -95,6 +95,7 @@ from core.profit_management import (
     hedge_intent_for_spot_buy,
     sector_of_symbol,
 )
+from core.strategy_log import log_strategy_event
 from core.scalp_reversal import detect_rebound_long
 from core.trend_context import allow_long
 from trading.funding import parse_premium_index, should_settle_slot
@@ -1167,6 +1168,30 @@ class LiveMonitor:
                     score.total,
                     chase_note or "chase_entry",
                 )
+                log_strategy_event(
+                    self.db,
+                    event_type="open_skip",
+                    symbol=symbol,
+                    side="LONG",
+                    alert_type=alert_type,
+                    score=float(score.total),
+                    price=float(price),
+                    reason=chase_note or "chase_entry",
+                    details={
+                        "rsi": rsi_v,
+                        "change_1h_pct": chg_v,
+                        "size_mult": size_mult,
+                        "alert_level": level.value,
+                        "alert_id": alert_id,
+                        "score_details": {
+                            k: score.details.get(k)
+                            for k in ("rsi", "change_1h_pct", "pump_score", "entry_quality_delta")
+                            if isinstance(score.details, dict)
+                        },
+                    },
+                    event_time=signal_time,
+                    exchange=exchange,
+                )
                 return
             reason = f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}"
             if chase_note:
@@ -1183,6 +1208,13 @@ class LiveMonitor:
                 alert_id=alert_id,
                 preferred_exchange=exchange,
                 size_mult=float(size_mult),
+                entry_details={
+                    "rsi": rsi_v,
+                    "change_1h_pct": chg_v,
+                    "size_mult": float(size_mult),
+                    "chase_note": chase_note,
+                    "alert_id": alert_id,
+                },
             )
 
     def _futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
@@ -1322,6 +1354,7 @@ class LiveMonitor:
         size_mult: float = 1.0,
         max_hold_hours: float | None = None,
         preferred_exchange: str | None = None,
+        entry_details: dict | None = None,
     ) -> bool:
         if not self.futures_paper.enabled:
             return False
@@ -1394,10 +1427,62 @@ class LiveMonitor:
                     )
                 except ValueError as exc:
                     logger.info("Skip futures %s %s: %s", side, symbol, exc)
+                    log_strategy_event(
+                        self.db,
+                        conn,
+                        event_type="open_skip",
+                        symbol=symbol,
+                        side=side,
+                        alert_type=alert_type,
+                        score=float(score),
+                        price=float(price),
+                        reason=str(exc),
+                        details={
+                            "margin_usdt": margin,
+                            "size_mult": size_mult,
+                            **(entry_details or {}),
+                        },
+                        event_time=now,
+                    )
                     continue
                 if not rec:
+                    log_strategy_event(
+                        self.db,
+                        conn,
+                        event_type="open_fail",
+                        symbol=symbol,
+                        side=side,
+                        alert_type=alert_type,
+                        score=float(score),
+                        price=float(price),
+                        reason="open_position returned empty",
+                        details={"margin_usdt": margin, **(entry_details or {})},
+                        event_time=now,
+                    )
                     continue
                 opened_any = True
+                log_strategy_event(
+                    self.db,
+                    conn,
+                    event_type="open",
+                    symbol=symbol,
+                    side=side,
+                    alert_type=alert_type,
+                    score=float(score),
+                    price=float(getattr(rec, "price", None) or price),
+                    position_id=int(rec.position_id) if rec.position_id is not None else None,
+                    reason=reason,
+                    details={
+                        "margin_usdt": margin,
+                        "quantity": getattr(rec, "quantity", None),
+                        "order_no": getattr(rec, "order_no", None),
+                        "alert_level": alert_level,
+                        "size_mult": size_mult,
+                        **(entry_details or {}),
+                    },
+                    event_time=now,
+                    run_id=getattr(self.futures_paper, "run_id", None),
+                )
                 if rec.position_id is not None and (
                     max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
                 ):
@@ -1761,9 +1846,13 @@ class LiveMonitor:
                     self.futures_paper.update_extremes(
                         conn, int(pos["id"]), mark_price=tip_trough
                     )
+            hit_ids = {int(h.position["id"]) for h in hits if h.position.get("id") is not None}
             for hit in hits:
                 pos = hit.position
                 close_pct = float(getattr(hit.sell, "close_pct", 100) or 100)
+                details = {}
+                if getattr(hit.sell, "score", None) is not None:
+                    details = dict(getattr(hit.sell.score, "details", None) or {})
                 rec = self.futures_paper.close_position(
                     conn,
                     int(pos["id"]),
@@ -1790,6 +1879,32 @@ class LiveMonitor:
                         rec.order_no,
                         hit.sell.alert_type,
                     )
+                    log_strategy_event(
+                        self.db,
+                        conn,
+                        event_type="patrol_exit",
+                        symbol=pos["symbol"],
+                        side=str(pos.get("position_side") or "LONG"),
+                        alert_type=hit.sell.alert_type,
+                        position_id=int(pos["id"]),
+                        price=float(hit.mark_price),
+                        pnl_pct=float(details.get("pnl_pct") or rec.pnl_pct or 0),
+                        peak_pnl_pct=(
+                            float(details["peak_pnl_pct"])
+                            if details.get("peak_pnl_pct") is not None
+                            else None
+                        ),
+                        close_pct=close_pct,
+                        level_key=key,
+                        reason=getattr(hit.sell, "reason", "") or "",
+                        details={
+                            **details,
+                            "realized_pnl_usdt": rec.pnl_usdt,
+                            "order_no": rec.order_no,
+                            "quantity": rec.quantity,
+                        },
+                        run_id=getattr(self.futures_paper, "run_id", None),
+                    )
                     self._notify_trade(
                         action="close",
                         symbol=pos["symbol"],
@@ -1800,6 +1915,69 @@ class LiveMonitor:
                         alert_type=hit.sell.alert_type,
                         reason=getattr(hit.sell, "reason", "") or "",
                     )
+            # 有浮盈却未动作：低频记 patrol_hold，便于查「漏锁利」
+            for pos in opens:
+                pid = int(pos["id"])
+                if pid in hit_ids:
+                    continue
+                entry = float(pos.get("entry_price") or 0)
+                peak = float(pos.get("peak_price") or entry)
+                if entry <= 0:
+                    continue
+                side = str(pos.get("position_side") or "LONG").upper()
+                if side == "SHORT":
+                    trough = float(pos.get("trough_price") or entry)
+                    peak_pnl = (entry - trough) / entry * 100
+                else:
+                    peak_pnl = (peak - entry) / entry * 100
+                taken = set(pos.get("_partial_taken") or [])
+                if peak_pnl < 2.0:
+                    continue
+                # 已触发过第一档则不必反复记 hold
+                if "ladder:0" in taken and "spike" in taken:
+                    continue
+                cooldown_key = f"patrol_hold_log:{pid}"
+                prev = self.db.get_runtime_state(conn, cooldown_key)
+                now_iso = datetime.now(timezone.utc).isoformat()
+                if isinstance(prev, dict) and prev.get("at"):
+                    try:
+                        last = datetime.fromisoformat(str(prev["at"]).replace("Z", "+00:00"))
+                        if last.tzinfo is None:
+                            last = last.replace(tzinfo=timezone.utc)
+                        if (datetime.now(timezone.utc) - last).total_seconds() < 1800:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                mark = float(marks.get(pos["symbol"]) or 0)
+                mark_pnl = 0.0
+                if mark > 0 and entry > 0:
+                    mark_pnl = (
+                        (entry - mark) / entry * 100
+                        if side == "SHORT"
+                        else (mark - entry) / entry * 100
+                    )
+                log_strategy_event(
+                    self.db,
+                    conn,
+                    event_type="patrol_hold",
+                    symbol=pos["symbol"],
+                    side=side,
+                    position_id=pid,
+                    price=mark or None,
+                    pnl_pct=round(mark_pnl, 2),
+                    peak_pnl_pct=round(peak_pnl, 2),
+                    reason="peak_green_no_exit",
+                    details={
+                        "partial_taken": sorted(taken),
+                        "entry_price": entry,
+                        "peak_price": peak,
+                        "mark_price": mark,
+                    },
+                    run_id=getattr(self.futures_paper, "run_id", None),
+                )
+                self.db.set_runtime_state(
+                    conn, cooldown_key, {"at": now_iso, "peak_pnl_pct": round(peak_pnl, 2)}
+                )
 
     async def _run_venue_futures_patrol(self) -> None:
         """OKX/Bitget 所内合约硬止损（不在本地 positions，币安合约巡检覆盖不到）。"""

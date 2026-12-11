@@ -391,11 +391,12 @@ trading:
         enabled: true
         levels:
         - pnl_pct: 2
-          close_pct: 40
+          close_pct: 50
         - pnl_pct: 6
-          close_pct: 30
+          close_pct: 35
         peak_arm_min_mark_pnl_pct: 0.5
-      keep_core_pct: 30
+      keep_core_pct: 15
+      trailing_after_partial_pct: 5
       core_exit_require_ma_and_pattern: true
       core_exit_min_pnl_pct: -1
       core_ma_period: 25
@@ -407,7 +408,7 @@ trading:
         long_spike_pct: 4
         short_dump_pct: 4
         rsi_oversold: 30
-        close_pct: 40
+        close_pct: 50
       stale_entry_exit:
         enabled: true
         max_minutes: 45
@@ -528,7 +529,7 @@ trading:
     risk:
       stop_loss_pct: 4
       take_profit_pct: 9000
-      trailing_stop_pct: 10
+      trailing_stop_pct: 6
       min_peak_arm_pct: 4
       max_hold_hours: 24
       hard_rules_override: true
