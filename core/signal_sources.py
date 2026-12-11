@@ -86,6 +86,10 @@ class SignalSourceStatus:
     last_ok_at: str | None = None
     last_error: str | None = None
     channels: list[ChannelStatus] = field(default_factory=list)
+    # 策略策略：该源告警是否跳过打分/门禁、直接开仓
+    force_open: bool = False
+    force_open_side: str | None = None  # LONG / SHORT；非强制则为 None
+    force_open_label_zh: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -98,6 +102,10 @@ class SignalSourceStatus:
             "last_ok_at": self.last_ok_at,
             "last_error": self.last_error,
             "channels": [c.to_dict() for c in self.channels],
+            "force_open": bool(self.force_open),
+            "force_open_side": self.force_open_side,
+            "force_open_label_zh": self.force_open_label_zh
+            or ("强制开仓" if self.force_open else "条件开仓"),
         }
 
 
@@ -105,15 +113,24 @@ class SignalSource(Protocol):
     @property
     def source_id(self) -> str: ...
 
+    @property
+    def force_open(self) -> bool: ...
+
     def status(self) -> SignalSourceStatus: ...
 
 
 @dataclass
 class BinanceMarketSource:
-    """币安 USDT-M ticker / K 线行情源（WS 推送驱动）。"""
+    """币安 USDT-M ticker / K 线行情源（WS 推送驱动）。
+
+    默认不强制开仓：走打分 / open_triggers 门禁。
+    """
 
     stale_ok_seconds: float = 45.0
     stale_down_seconds: float = 180.0
+    # 行情泵源：条件开仓（非强制）
+    force_open: bool = False
+    force_open_side: str | None = None
     _last_ticker_at: datetime | None = None
     _ticker_count: int = 0
     _last_error: str | None = None
@@ -144,6 +161,9 @@ class BinanceMarketSource:
                 detail="尚未收到行情推送",
                 last_ok_at=None,
                 last_error=self._last_error,
+                force_open=self.force_open,
+                force_open_side=self.force_open_side,
+                force_open_label_zh="条件开仓",
             )
         age = (now - last).total_seconds()
         if age <= self.stale_ok_seconds:
@@ -166,17 +186,25 @@ class BinanceMarketSource:
             detail=detail,
             last_ok_at=iso_utc(last),
             last_error=self._last_error,
+            force_open=self.force_open,
+            force_open_side=self.force_open_side,
+            force_open_label_zh="条件开仓",
         )
 
 
 @dataclass
 class UpbitListingSource:
-    """Upbit 上币：官网 CMS + TG/X 社交兜底。"""
+    """Upbit 上币：官网 CMS + TG/X 社交兜底。
+
+    默认强制开多（对应 config upbit.open_futures）。
+    """
 
     stale_ok_seconds: float = 90.0
     stale_down_seconds: float = 600.0
     enabled: bool = True
     social_enabled: bool = True
+    force_open: bool = True
+    force_open_side: str | None = "LONG"
     _cms_last_ok: datetime | None = None
     _cms_last_error: str | None = None
     _cms_fail_streak: int = 0
@@ -188,9 +216,26 @@ class UpbitListingSource:
     def source_id(self) -> str:
         return "upbit_listing"
 
-    def set_enabled(self, *, enabled: bool, social_enabled: bool) -> None:
+    def set_policy(
+        self,
+        *,
+        enabled: bool,
+        social_enabled: bool,
+        force_open: bool = True,
+        force_open_side: str | None = "LONG",
+    ) -> None:
         self.enabled = enabled
         self.social_enabled = social_enabled
+        self.force_open = bool(force_open)
+        self.force_open_side = (force_open_side or "LONG").upper() if force_open else None
+
+    def set_enabled(self, *, enabled: bool, social_enabled: bool) -> None:
+        self.set_policy(
+            enabled=enabled,
+            social_enabled=social_enabled,
+            force_open=self.force_open,
+            force_open_side=self.force_open_side,
+        )
 
     def note_cms_ok(self, *, when: datetime | None = None) -> None:
         self._cms_last_ok = when or utc_now()
@@ -277,6 +322,11 @@ class UpbitListingSource:
 
     def status(self) -> SignalSourceStatus:
         meta = SOURCE_META[self.source_id]
+        force_label = (
+            f"强制开{(self.force_open_side or 'LONG')}"
+            if self.force_open
+            else "仅告警不开仓"
+        )
         if not self.enabled:
             return SignalSourceStatus(
                 id=self.source_id,
@@ -285,6 +335,9 @@ class UpbitListingSource:
                 short_zh=meta["short_zh"],
                 status="disabled",
                 detail="Upbit 监控已关闭",
+                force_open=self.force_open,
+                force_open_side=self.force_open_side,
+                force_open_label_zh=force_label,
             )
 
         cms = self._channel(
@@ -343,6 +396,9 @@ class UpbitListingSource:
             last_ok_at=max(last_ok_candidates) if last_ok_candidates else None,
             last_error=last_err,
             channels=channels,
+            force_open=self.force_open,
+            force_open_side=self.force_open_side,
+            force_open_label_zh=force_label,
         )
 
 
@@ -357,6 +413,20 @@ class SignalSourceRegistry:
 
     def get(self, source_id: str) -> SignalSource | None:
         return self._sources.get(source_id)
+
+    def wants_force_open(self, source_id: str) -> bool:
+        """开仓路径查询：该源告警是否应强制开仓。"""
+        src = self._sources.get(source_id)
+        if src is None:
+            return False
+        return bool(getattr(src, "force_open", False))
+
+    def force_open_side(self, source_id: str) -> str | None:
+        src = self._sources.get(source_id)
+        if src is None or not bool(getattr(src, "force_open", False)):
+            return None
+        side = getattr(src, "force_open_side", None)
+        return str(side).upper() if side else "LONG"
 
     def statuses(self) -> list[dict[str, Any]]:
         # 固定顺序：币安行情 → Upbit，其余按 id

@@ -44,6 +44,25 @@ def test_upbit_degraded_when_cms_down_social_ok() -> None:
     assert st.status == "degraded"
     assert any(c.id == "cms" and c.status in ("down", "degraded") for c in st.channels)
     assert any(c.id == "social" and c.status == "ok" for c in st.channels)
+    assert st.force_open is True
+    assert st.force_open_side == "LONG"
+
+
+def test_force_open_policy() -> None:
+    from core.signal_sources import BinanceMarketSource, SignalSourceRegistry
+
+    reg = SignalSourceRegistry()
+    bn = BinanceMarketSource()
+    up = UpbitListingSource()
+    reg.register(bn)
+    reg.register(up)
+    assert reg.wants_force_open("binance_market") is False
+    assert reg.wants_force_open("upbit_listing") is True
+    assert reg.force_open_side("upbit_listing") == "LONG"
+    up.set_policy(enabled=True, social_enabled=True, force_open=False)
+    assert reg.wants_force_open("upbit_listing") is False
+    assert up.status().force_open is False
+    assert "不开仓" in (up.status().force_open_label_zh or "")
 
 
 def test_alert_source_persist_and_infer() -> None:
@@ -93,6 +112,7 @@ def main() -> None:
     test_infer()
     test_binance_status()
     test_upbit_degraded_when_cms_down_social_ok()
+    test_force_open_policy()
     test_alert_source_persist_and_infer()
     print("test_signal_sources: OK")
 

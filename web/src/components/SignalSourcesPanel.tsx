@@ -55,12 +55,27 @@ export default function SignalSourcesPanel({
                 aria-hidden
               />
               <div className="min-w-0">
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex flex-wrap items-baseline gap-1.5">
                   <span className="truncate text-xs font-medium text-bn-text">
                     {s.short_zh || s.name_zh}
                   </span>
                   <span className={`shrink-0 text-[11px] ${statusTextClass(s.status)}`}>
                     {statusLabelZh(s.status)}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                      s.force_open
+                        ? "bg-bn-yellow/15 text-bn-yellow"
+                        : "bg-bn-border/40 text-bn-muted"
+                    }`}
+                    title={
+                      s.force_open
+                        ? `告警后强制开${s.force_open_side || "LONG"}（跳过打分门禁）`
+                        : "告警后按打分/开仓规则决定是否开仓"
+                    }
+                  >
+                    {s.force_open_label_zh ||
+                      (s.force_open ? `强制开${s.force_open_side || "LONG"}` : "条件开仓")}
                   </span>
                 </div>
                 {s.detail ? (

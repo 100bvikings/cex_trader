@@ -484,9 +484,12 @@ class LiveMonitor:
     def _sync_upbit_source_flags(self, config: dict | None = None) -> None:
         cfg = (config or self.config).get("upbit") or {}
         xcfg = (cfg.get("x") or {}) if isinstance(cfg.get("x"), dict) else {}
-        self.upbit_listing_source.set_enabled(
+        # open_futures=true → 信号源 force_open（强制开多）
+        self.upbit_listing_source.set_policy(
             enabled=bool(cfg.get("enabled", True)),
             social_enabled=bool(xcfg.get("enabled", True)),
+            force_open=bool(cfg.get("open_futures", True)),
+            force_open_side="LONG",
         )
 
     def health(self) -> dict:
@@ -667,10 +670,10 @@ class LiveMonitor:
         """同一 notice：TG 推一次；多所择优/回退开仓（币安没有则 OKX/Bitget）。"""
         if not events:
             return
-        cfg = self.config.get("upbit") or {}
-        # 现货已全局关闭；Upbit 仅允许合约跟开
+        self._sync_upbit_source_flags()
+        # 现货已全局关闭；是否强制开合约以信号源 force_open 为准（同步 upbit.open_futures）
         open_spot = False
-        open_fut = bool(cfg.get("open_futures", True))
+        open_fut = bool(self.signal_sources.wants_force_open("upbit_listing"))
         head = events[0]
 
         venue_lines: list[str] = []

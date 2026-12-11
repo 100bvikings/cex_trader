@@ -19,6 +19,10 @@ export type SignalSourceStatus = {
   last_ok_at?: string | null;
   last_error?: string | null;
   channels?: SignalSourceChannel[];
+  /** 该源告警是否跳过打分门禁、直接开仓 */
+  force_open?: boolean;
+  force_open_side?: string | null;
+  force_open_label_zh?: string;
 };
 
 const LABELS: Record<string, { zh: string; short: string }> = {
