@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from core.aggressive import apply_aggressive_mode
-from trading.paper import PaperTradingExecutor
 
 
 def effective_config(config: dict[str, Any], *, aggressive: bool = False) -> dict[str, Any]:
@@ -23,12 +22,11 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
     alerts = cfg.get("alerts", {})
     trading = cfg.get("trading", {})
     telegram = cfg.get("telegram", {})
-    buy = trading.get("buy_triggers", {})
-    paper = trading.get("paper", {})
-    fut = trading.get("futures_paper", {})
+    fut = trading.get("futures_paper", {}) or {}
     fut_long = (fut.get("open_triggers") or {}).get("long", {}) or {}
     fut_short = (fut.get("open_triggers") or {}).get("short", {}) or {}
     fut_tech = fut.get("technical", {}) or {}
+    baseline = trading.get("exchange_baseline_usdt") or fut.get("initial_balance_usdt") or 5000
     sell_risk = scoring.get("sell_risk", {})
     sell_scoring = scoring.get("sell", {})
     resonance = alerts.get("resonance", {})
@@ -218,15 +216,15 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
             },
             {
                 "id": "buy",
-                "title": "买入策略",
+                "title": "开仓策略",
                 "sections": [
                     {
                         "title": "交易是否启用",
                         "body": (
                             f"{'已启用' if trading.get('enabled') else '未启用'} · "
-                            f"模式 {trading.get('mode', 'paper')}"
+                            f"模式 {trading.get('mode', 'binance_demo')} · 仅币安 USDT-M 合约"
                             + (
-                                "（币安 Demo：手续费/资金费以交易所为准）"
+                                "（Demo：手续费/资金费以交易所为准）"
                                 if str(trading.get("mode", "")).lower()
                                 in ("binance_demo", "demo")
                                 else ""
@@ -234,22 +232,46 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         ),
                     },
                     {
-                        "title": "买入触发条件（须全部满足）",
-                        "formula": "告警等级 ∈ 允许列表 ∧ 告警类型 ∈ 允许列表 ∧ 分数达标 ∧ 仓位未满 ∧ 余额充足",
+                        "title": "多头开仓（告警跟单）",
+                        "formula": "等级 ∈ 允许列表 ∧ 类型 ∈ 允许列表 ∧ 分数达标 ∧ 仓位未满",
                         "items": [
-                            {"label": "允许等级", "value": ", ".join(buy.get("alert_levels", ["S", "A"]))},
-                            {"label": "允许类型", "value": ", ".join(buy.get("alert_types", []))},
-                            {"label": "A 级最低分", "value": str(buy.get("min_score", 60))},
                             {
-                                "label": "B 级最低分",
-                                "value": str(buy.get("min_score_b", buy.get("min_score", 60))),
+                                "label": "开关",
+                                "value": "开启" if fut_long.get("enabled", True) else "关闭",
                             },
                             {
-                                "label": "S 级",
-                                "value": (
-                                    f"仅 {', '.join(buy.get('s_grade_buy_types', ['LISTING_LIVE']))} 类型买入；"
-                                    "公告类 S 级不买入"
-                                ),
+                                "label": "模式",
+                                "value": ", ".join(fut_long.get("modes") or ["alert_follow", "technical"]),
+                            },
+                            {
+                                "label": "允许等级",
+                                "value": ", ".join(fut_long.get("alert_levels") or ["A", "S"]),
+                            },
+                            {
+                                "label": "允许类型",
+                                "value": ", ".join(fut_long.get("alert_types") or []),
+                            },
+                            {"label": "最低分", "value": str(fut_long.get("min_score", 72))},
+                        ],
+                    },
+                    {
+                        "title": "空头开仓",
+                        "items": [
+                            {
+                                "label": "开关",
+                                "value": "开启" if fut_short.get("enabled", True) else "关闭",
+                            },
+                            {
+                                "label": "模式",
+                                "value": ", ".join(fut_short.get("modes") or ["technical"]),
+                            },
+                            {
+                                "label": "最低泵分",
+                                "value": str(fut_short.get("min_pump_score", 55)),
+                            },
+                            {
+                                "label": "回撤开空 %",
+                                "value": str(fut_short.get("pullback_pct", 8)),
                             },
                         ],
                     },
@@ -257,15 +279,16 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "title": "仓位与资金",
                         "items": [
                             {
-                                "label": "初始资金",
-                                "value": f"{paper.get('initial_balance_usdt', 100000):,.0f} USDT",
+                                "label": "初始本金（总盈亏基准）",
+                                "value": f"{float(baseline):,.0f} USDT",
                             },
-                            _position_size_desc(trading, paper),
+                            {
+                                "label": "单笔保证金",
+                                "value": f"{float(fut.get('fixed_margin_usdt', 200))} USDT × {int(fut.get('default_leverage', 5))}x",
+                            },
                             {
                                 "label": "最大持仓数",
-                                "value": (
-                                    f"合约 {int((trading.get('futures_paper') or {}).get('max_open_positions', 5))}"
-                                ),
+                                "value": f"合约 {int(fut.get('max_open_positions', 5))}",
                             },
                             {
                                 "label": "满仓替换",
@@ -279,26 +302,21 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 ),
                             },
                             {
-                                "label": "单币最大笔数",
-                                "value": str(trading.get("max_position_per_symbol", paper.get("max_position_per_symbol", 1))),
-                            },
-                            {
                                 "label": "手续费",
                                 "value": (
                                     "Demo/实盘：合约取 userTrades.commission，计入已实现盈亏；"
-                                    f"本地估算参考 "
-                                    f"{float((trading.get('futures_paper') or {}).get('fee_rate', 0.0004)) * 100:.2f}%"
+                                    f"本地估算参考 {float(fut.get('fee_rate', 0.0004)) * 100:.2f}%"
                                 ),
                             },
                         ],
                     },
                     {
-                        "title": "买入锁",
+                        "title": "开仓锁",
                         "body": _buy_lock_desc(trading),
                     },
                     {
-                        "title": "共振买入",
-                        "body": "RESONANCE 共振告警触发时，仅在币安 USDT-M 合约开仓。",
+                        "title": "共振 / Upbit",
+                        "body": "RESONANCE 与 UPBIT_LISTING 仅在币安 USDT-M 合约开仓。",
                     },
                 ],
             },
@@ -576,17 +594,6 @@ def _pump_threshold_items(pump: dict[str, Any]) -> list[dict[str, str]]:
     return items
 
 
-def _position_size_desc(trading: dict[str, Any], paper: dict[str, Any]) -> dict[str, str]:
-    by_level = trading.get("position_by_level")
-    if by_level:
-        parts = [f"{k}级 {v * 100:.0f}% 余额" for k, v in by_level.items()]
-        return {"label": "单笔仓位", "value": "按等级：" + "、".join(parts)}
-    mode = paper.get("position_size_mode", "fixed_usdt")
-    if mode == "fixed_pct":
-        return {"label": "单笔仓位", "value": f"余额的 {paper.get('fixed_pct', 0.05) * 100:.0f}%"}
-    return {"label": "单笔仓位", "value": f"固定 {paper.get('fixed_usdt', 500)} USDT"}
-
-
 def _buy_lock_desc(trading: dict[str, Any]) -> str:
     lock = trading.get("stop_buy_after_win", {})
     if not lock.get("enabled"):
@@ -647,7 +654,8 @@ def _sell_hard_rule_items(sell_risk: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _sell_soft_section(sell_scoring: dict[str, Any]) -> dict[str, Any]:
-    weights = sell_scoring.get("weights", {}).get("spot", {})
+    weights_root = sell_scoring.get("weights", {}) or {}
+    weights = weights_root.get("usdt_m") or weights_root.get("spot") or {}
     w_m = weights.get("momentum", 0.30)
     w_vp = weights.get("volume_price", 0.25)
     w_t = weights.get("technical", 0.25)

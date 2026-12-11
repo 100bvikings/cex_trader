@@ -334,29 +334,7 @@ backtest:
 trading:
   enabled: true
   mode: binance_demo
-  buy_triggers:
-    alert_levels:
-    - A
-    alert_types:
-    - PUMP_USDT_M
-    min_score: 72
-    s_grade_always_buy: false
-    s_grade_buy_types: []
-    force_open_alert_types:
-    - UPBIT_LISTING
-    require_1h_confirm: true
-    min_change_1h_pct: 5.0
-    max_rsi: 80
-    min_quote_volume_24h: 1000000
-    repeat_alert_hours: 12
-    repeat_pullback_4h_pct: 2.0
-  paper:
-    initial_balance_usdt: 10000
-    position_size_mode: fixed_usdt
-    fixed_usdt: 500
-    max_open_positions: 5
-    max_position_per_symbol: 1
-    fee_rate: 0.001
+  exchange_baseline_usdt: 5000
   replace_when_full:
     enabled: true
     min_new_score: 70
@@ -434,7 +412,6 @@ trading:
     default_leverage: 5
     margin_type: ISOLATED
     fixed_margin_usdt: 200
-    max_open_positions: 5
     fee_rate: 0.0004
     maker_fee_rate: 0.0002
     taker_fee_rate: 0.0004
@@ -548,7 +525,6 @@ trading:
     api_secret: ''
     usdt_m_enabled: true
     require_env_confirm: LIVE_TRADING_CONFIRM=YES
-  exchange_baseline_usdt: 5000
 onchain:
   enabled: false
   provider: the_graph
@@ -641,26 +617,10 @@ aggressive_mode:
       alert_min_score: 40
       strong_alert_min_score: 55
   trading:
-    buy_triggers:
-      alert_levels:
-      - A
-      alert_types:
-      - PUMP_USDT_M
-      min_score: 72
-      force_open_alert_types:
-      - UPBIT_LISTING
-      require_1h_confirm: true
-      min_change_1h_pct: 5.0
-      max_rsi: 80
-      min_quote_volume_24h: 1000000
-      repeat_alert_hours: 12
-      repeat_pullback_4h_pct: 2.0
-    position_by_level:
-      S: 0.05
-      A: 0.05
-    max_position_pct_equity: 0.15
-    max_position_per_symbol: 1
-    max_open_positions: 5
+    futures_paper:
+      open_triggers:
+        long:
+          min_score: 65
     stop_buy_after_loss:
       enabled: true
       cooldown_hours: 24

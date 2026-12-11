@@ -51,9 +51,23 @@ def exchange_cash_overrides(
 
 
 def paper_initial_balance(config: dict[str, Any] | None) -> float:
-    return float(
-        (config or {}).get("trading", {}).get("paper", {}).get("initial_balance_usdt", 100_000)
-    )
+    """本地模拟回退基准；交易所模式优先用 exchange_baseline_usdt。"""
+    trading = (config or {}).get("trading", {}) or {}
+    try:
+        baseline = float(trading.get("exchange_baseline_usdt") or 0)
+    except (TypeError, ValueError):
+        baseline = 0.0
+    if baseline > 0:
+        return baseline
+    fut = trading.get("futures_paper", {}) or {}
+    try:
+        fut_init = float(fut.get("initial_balance_usdt") or 0)
+    except (TypeError, ValueError):
+        fut_init = 0.0
+    if fut_init > 0:
+        return fut_init
+    paper = trading.get("paper", {}) or {}
+    return float(paper.get("initial_balance_usdt", 100_000))
 
 
 def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
