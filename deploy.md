@@ -537,6 +537,9 @@ sudo DOMAIN=realmanyu.com ./deploy/setup_https.sh
 3. 云安全组放行 **80/443**；收回公网 **3000/8000/8080**。
 4. 浏览器请改用 `https://域名/`，勿再依赖 `http://域名:3000`。
 
+与本机 VPN（如 AmneziaWG / `awg-quick`）共用 443：**不冲突**。  
+Dashboard 走 **TCP 443**（nginx）；VPN 常见为 **UDP 443**（本机 iptables 再转到内部端口）。二者协议不同，可同机同端口号并存，无需把网站改到 8443。
+
 其它加固：SSH 限制来源 IP；轮换 Dashboard/Telegram 密钥；磁盘告警。
 
 ---
