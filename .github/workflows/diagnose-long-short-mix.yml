@@ -1,0 +1,52 @@
+name: Diagnose long short mix
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-long-short-mix-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Count long vs short on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_long_short_mix.py \
+            "$SSH_USER@$HOST:/tmp/diag_long_short_mix.py"
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== short trigger config ==='
+             python3 - <<'PY'
+          import yaml
+          c=yaml.safe_load(open('config.yaml'))
+          ot=c.get('trading',{}).get('futures_paper',{}).get('open_triggers',{})
+          print('long', ot.get('long'))
+          print('short', ot.get('short'))
+          tech=c.get('trading',{}).get('futures_paper',{}).get('technical',{})
+          print('technical.enabled', tech.get('enabled'))
+          print('ma short flags', {k:tech.get('ma',{}).get(k) for k in ('ma25_reject_ma99_short','breakdown_short','require_downtrend_for_short','death_cross_short')})
+          PY
+             CTR=''
+             for c in binance-pump-api binance-pump-monitor; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             done
+             echo \"=== container \$CTR ===\"
+             docker cp /tmp/diag_long_short_mix.py \"\$CTR\":/tmp/diag_long_short_mix.py
+             docker exec \"\$CTR\" python /tmp/diag_long_short_mix.py
+            "
