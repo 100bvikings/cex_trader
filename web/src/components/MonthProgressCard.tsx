@@ -117,8 +117,8 @@ export default function MonthProgressCard({ month }: { month: MonthStats }) {
       </div>
 
       <p className="mt-4 text-xs leading-relaxed text-bn-muted">
-        参考：按新规则均仓约 12%、月 {MONTHLY_TRADES_ASSUMPTION} 笔平仓估算，达到合理档（+
-        {reasonableTarget}%）约需胜率{" "}
+        参考：胜率按完整仓位净盈亏计（非分批笔数）。按均仓约 12%、月{" "}
+        {MONTHLY_TRADES_ASSUMPTION} 仓估算，达到合理档（+{reasonableTarget}%）约需仓位胜率{" "}
         <span className="font-mono text-bn-yellow">
           {requiredWinRateForTarget(reasonableTarget).toFixed(0)}%+
         </span>

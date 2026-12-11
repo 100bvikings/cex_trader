@@ -26,6 +26,9 @@ type BootSummary = Pick<
   | "win_rate"
   | "closed_wins"
   | "avg_pnl_pct"
+  | "avg_win_usdt"
+  | "avg_loss_usdt"
+  | "expectancy_usdt"
   | "total_pnl_pct"
   | "closed_trades"
   | "open_positions"
@@ -154,6 +157,9 @@ export default function PortfolioAssetsPanel({
         winRate={stats?.win_rate}
         closedWins={stats?.closed_wins}
         avgPnlPct={stats?.avg_pnl_pct}
+        avgWinUsdt={stats?.avg_win_usdt}
+        avgLossUsdt={stats?.avg_loss_usdt}
+        expectancyUsdt={stats?.expectancy_usdt}
         totalPnlPct={stats?.total_pnl_pct}
         closedTrades={stats?.closed_trades}
         maxOpenPositions={

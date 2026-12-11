@@ -130,9 +130,23 @@ def evaluate_futures_positions(
                 except Exception as exc:
                     logger.debug("Futures MA invalidation check %s failed: %s", symbol, exc)
 
-            if reason is None and pnl <= -sl:
-                reason = f"合约止损 {pnl:+.1f}%"
-                alert_type = "FUT_STOP_LOSS"
+            # 已有分批/脉冲后：保本止损（回到成本附近即平剩余），避免赢家变整仓止损
+            taken_early = set(pos.get("_partial_taken") or [])
+            be_cfg = fut_style.get("breakeven_after_partial") or {}
+            be_enabled = bool(be_cfg.get("enabled", True))
+            be_buffer = float(be_cfg.get("buffer_pct", 0.2))
+            effective_sl = sl
+            if be_enabled and taken_early:
+                # 价格相对开仓的浮盈% ≤ buffer 即视为失守成本区
+                effective_sl = min(sl, max(0.0, be_buffer))
+
+            if reason is None and pnl <= -effective_sl:
+                if be_enabled and taken_early and effective_sl < sl:
+                    reason = f"合约保本止损 {pnl:+.1f}%（已分批）"
+                    alert_type = "FUT_BREAKEVEN_STOP"
+                else:
+                    reason = f"合约止损 {pnl:+.1f}%"
+                    alert_type = "FUT_STOP_LOSS"
 
             # 分批/脉冲/底仓（开仓即进入可止盈状态）
             if reason is None and cfg:
