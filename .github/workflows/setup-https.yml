@@ -16,6 +16,8 @@ on:
         description: "Let's Encrypt email (optional)"
         required: false
         default: ""
+  push:
+    branches: [cursor/https-nginx-letsencrypt-6735]
 
 jobs:
   setup:
@@ -32,9 +34,9 @@ jobs:
           SSH_USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT }}
           DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
-          DOMAIN: ${{ inputs.domain }}
-          EXTRA_DOMAINS: ${{ inputs.extra_domains }}
-          LETSENCRYPT_EMAIL: ${{ inputs.email }}
+          DOMAIN: ${{ inputs.domain || 'realmanyu.com' }}
+          EXTRA_DOMAINS: ${{ inputs.extra_domains || '' }}
+          LETSENCRYPT_EMAIL: ${{ inputs.email || '' }}
         run: |
           set -euo pipefail
           : "${HOST:?缺少 secret VPS_HOST}"
