@@ -57,7 +57,7 @@ function TradeMobileCard({ t }: { t: Trade }) {
               </span>
             )}
             <span className="rounded bg-bn-bg px-1.5 py-0.5 text-[10px] text-bn-muted">
-              {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
+              USDT-M
             </span>
             <span className={`font-mono text-sm ${sideClass(t.side)}`}>{sideLabel(t.side)}</span>
             <span className={`font-mono text-sm ${levelClass(t.alert_level)}`}>{t.alert_level}</span>
@@ -110,11 +110,9 @@ export default function TradesPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSize>(10);
-  const [market, setMarket] = useState<"all" | "spot" | "usdt_m">("all");
-
   useEffect(() => {
     setPage(1);
-  }, [pageSize, market, venueQuery]);
+  }, [pageSize, venueQuery]);
 
   useEffect(() => {
     const offset = (page - 1) * pageSize;
@@ -122,13 +120,13 @@ export default function TradesPage() {
       limit: String(pageSize),
       offset: String(offset),
       venue: venueQuery,
+      market: "usdt_m",
     });
-    if (market !== "all") params.set("market", market);
     apiFetch<Paginated<Trade>>(`/api/trades?${params}`).then((res) => {
       setTrades(res.items);
       setTotal(res.total);
     });
-  }, [page, pageSize, market, venueQuery]);
+  }, [page, pageSize, venueQuery]);
 
   useEffect(() => {
     if (!trades.length || typeof window === "undefined") return;
@@ -149,26 +147,12 @@ export default function TradesPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          {(
-            [
-              ["all", "全部"],
-              ["spot", "现货"],
-              ["usdt_m", "合约"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setMarket(id)}
-              className={`min-h-9 flex-1 rounded px-3 py-1.5 text-xs sm:flex-none ${
-                market === id
-                  ? "border border-bn-yellow/40 bg-bn-yellow/20 text-bn-yellow"
-                  : "border border-bn-border text-bn-muted hover:text-bn-text"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          <button
+            type="button"
+            className="min-h-9 flex-1 rounded border border-bn-yellow/40 bg-bn-yellow/20 px-3 py-1.5 text-xs text-bn-yellow sm:flex-none"
+          >
+            合约
+          </button>
         </div>
       </div>
       <div className="card overflow-hidden">
@@ -230,7 +214,7 @@ export default function TradesPage() {
                     {t.exchange || "binance"}
                   </td>
                   <td className="px-4 py-3 text-xs text-bn-muted">
-                    {(t.market || "spot") === "usdt_m" ? "USDT-M" : "SPOT"}
+                    USDT-M
                   </td>
                   <td className={`px-4 py-3 font-mono ${sideClass(t.side)}`}>{sideLabel(t.side)}</td>
                   <td className={`px-4 py-3 font-mono ${levelClass(t.alert_level)}`}>{t.alert_level}</td>

@@ -271,28 +271,16 @@ def create_app(
                 data["summary"]["venues"] = bal.get("items") or []
                 data["summary"]["venues_aggregate"] = agg
             elif venue_id != "binance":
+                # 已停用 OKX/Bitget：非币安所不展示现货权益
                 items = bal.get("items") or []
                 row = items[0] if items else {}
-                data["summary"]["balance"] = float(row.get("equity_usdt") or 0)
-                data["summary"]["cash_usdt"] = float(row.get("spot_usdt") or 0)
-                data["summary"]["futures_equity_usdt"] = float(
-                    row.get("futures_usdt") or 0
-                )
-                # 非币安：总盈亏% 仍按币安权益基准；持仓数用所内余额合成，避免总览一直显示 0/—
+                fut = float(row.get("futures_usdt") or 0)
+                data["summary"]["balance"] = fut
+                data["summary"]["cash_usdt"] = 0.0
+                data["summary"]["spot_equity_usdt"] = 0.0
+                data["summary"]["futures_equity_usdt"] = fut
                 data["summary"]["total_pnl_pct"] = None
-                try:
-                    hold = build_venue_holdings(
-                        _config, venue=venue_id, account_row=row
-                    )
-                    data["summary"]["open_positions"] = int(
-                        hold.get("open_positions") or 0
-                    )
-                    data["summary"]["positions_value_usdt"] = hold.get(
-                        "positions_value_usdt"
-                    )
-                except Exception as exc:
-                    logger.info("venue open_positions summary skipped: %s", exc)
-                    data["summary"]["open_positions"] = 0
+                data["summary"]["open_positions"] = 0
                 data["summary"]["open_futures_positions"] = 0
                 data["summary"]["remaining_slots"] = None
             data["summary"]["venue"] = venue_id
@@ -333,14 +321,20 @@ def create_app(
                 data["venues"] = multi.get("items") or []
                 agg = multi.get("aggregate") or {}
                 data["venues_aggregate"] = agg
-                # 「全部」总资产 = 各所合计（与单所视图隔离）
-                if agg.get("equity_usdt") is not None:
-                    data["total_usdt"] = float(agg["equity_usdt"])
-                if agg.get("spot_usdt") is not None:
-                    data["cash_usdt"] = float(agg["spot_usdt"])
-                    data["spot_equity_usdt"] = float(agg["spot_usdt"])
+                # 「全部」总资产 = 各所合约合计（不含现货）
                 if agg.get("futures_usdt") is not None:
-                    data["futures_equity_usdt"] = float(agg["futures_usdt"])
+                    fut = float(agg["futures_usdt"])
+                    data["total_usdt"] = fut
+                    data["futures_equity_usdt"] = fut
+                elif agg.get("equity_usdt") is not None:
+                    data["total_usdt"] = float(agg["equity_usdt"])
+                data["cash_usdt"] = 0.0
+                data["spot_equity_usdt"] = 0.0
+                data["open_positions"] = 0
+                data["wallets"] = {
+                    "spot": 0.0,
+                    "usdt_m": float(data.get("wallets", {}).get("usdt_m") or 0),
+                }
             return data
 
         return await asyncio.to_thread(_load)
@@ -372,7 +366,8 @@ def create_app(
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 
     def _venue_spot_positions(venue_id: str) -> list[dict[str, Any]]:
-        """OKX/Bitget：用账户非稳定币余额合成现货持仓（不含现金）。"""
+        """已停用：不再合成现货持仓。"""
+        return []
         bal = build_venues_balances(_config, venue=venue_id)
         items = bal.get("items") or []
         row = items[0] if items else {}
@@ -407,31 +402,21 @@ def create_app(
 
     @app.get("/api/positions/open")
     async def open_positions(
-        market: str | None = Query(None),
+        market: str | None = Query("usdt_m"),
         venue: str | None = Query(None),
     ):
         assert _db
-        market_filter = market if market in ("spot", "usdt_m") else None
-        venue_id = (venue or "all").strip().lower()
+        market_filter = "usdt_m"
+        venue_id = (venue or "binance").strip().lower()
+        if venue_id in ("all", ""):
+            venue_id = "binance"
 
         def _load() -> list[dict[str, Any]]:
-            # 非币安：用账户非稳定币余额合成持仓视图（不含 USD/USDT 等现金）
-            if venue_id and venue_id not in ("all", "binance", ""):
-                positions = _venue_spot_positions(venue_id)
-                if market_filter == "usdt_m":
-                    return [p for p in positions if str(p.get("market") or "") == "usdt_m"]
-                if market_filter == "spot":
-                    return [
-                        p
-                        for p in positions
-                        if str(p.get("market") or "spot") == "spot"
-                    ]
-                return positions
+            if venue_id != "binance":
+                return []
             with _db.session() as conn:
-                exchange_filter = None if venue_id in ("all", "") else venue_id
-                if is_exchange_execution(_config) and (
-                    exchange_filter is None or exchange_filter == "binance"
-                ):
+                exchange_filter = "binance"
+                if is_exchange_execution(_config):
                     positions = list_exchange_open_positions(
                         conn,
                         rest=_rest,
@@ -441,28 +426,7 @@ def create_app(
                     )
                     for p in positions:
                         p.setdefault("exchange", "binance")
-                    if exchange_filter == "binance":
-                        positions = [
-                            p
-                            for p in positions
-                            if str(p.get("exchange") or "binance").lower() == "binance"
-                        ]
-                    # 「全部」：附带 OKX/Bitget 所内现货持仓，避免只看见币安
-                    if venue_id in ("all", "") and market_filter != "usdt_m":
-                        for vid in ("okx", "bitget"):
-                            try:
-                                extra = _venue_spot_positions(vid)
-                            except Exception as exc:
-                                logger.info("venue positions %s skipped: %s", vid, exc)
-                                continue
-                            if market_filter == "spot":
-                                extra = [
-                                    p
-                                    for p in extra
-                                    if str(p.get("market") or "spot") == "spot"
-                                ]
-                            positions.extend(extra)
-                    return positions
+                    return [p for p in positions if p.get("market") == "usdt_m"]
                 rows = _db.get_open_positions(
                     conn,
                     run_id="live",
@@ -472,11 +436,11 @@ def create_app(
                 positions = [dict(r) for r in rows]
                 for p in positions:
                     p.setdefault("exchange", p.get("exchange") or "binance")
-                fee_rate = spot_fee_rate(_config)
-                by_market: dict[str, list[dict[str, Any]]] = {"spot": [], "usdt_m": []}
+                by_market: dict[str, list[dict[str, Any]]] = {"usdt_m": []}
                 for p in positions:
-                    mkt = str(p.get("market") or "spot")
-                    by_market.setdefault(mkt, []).append(p)
+                    if str(p.get("market") or "") != "usdt_m":
+                        continue
+                    by_market["usdt_m"].append(p)
 
                 for mkt, group in by_market.items():
                     if not group:
@@ -488,44 +452,25 @@ def create_app(
                         symbols,
                         _rest,
                         fallbacks,
-                        market=mkt if mkt in ("spot", "usdt_m") else "spot",
+                        market="usdt_m",
                     )
                     for p in group:
                         price = mark_prices.get(p["symbol"], float(p["entry_price"]))
                         qty = float(p["quantity"])
-                        if mkt == "usdt_m":
-                            side = str(p.get("position_side") or "LONG").upper()
-                            if side not in ("LONG", "SHORT"):
-                                side = "LONG"
-                            pnl_usdt, pnl_pct = unrealized_pnl_futures(
-                                side=side,  # type: ignore[arg-type]
-                                entry_price=float(p["entry_price"]),
-                                mark_price=price,
-                                quantity=qty,
-                            )
-                            value = abs(qty * price)
-                        else:
-                            entry = float(p["entry_cost_usdt"])
-                            pnl_usdt, pnl_pct = unrealized_pnl(entry, qty, price, fee_rate)
-                            value = qty * price
+                        side = str(p.get("position_side") or "LONG").upper()
+                        if side not in ("LONG", "SHORT"):
+                            side = "LONG"
+                        pnl_usdt, pnl_pct = unrealized_pnl_futures(
+                            side=side,  # type: ignore[arg-type]
+                            entry_price=float(p["entry_price"]),
+                            mark_price=price,
+                            quantity=qty,
+                        )
+                        value = abs(qty * price)
                         p["mark_price"] = price
                         p["value_usdt"] = round(value, 2)
                         p["pnl_usdt"] = round(pnl_usdt, 2)
                         p["pnl_pct"] = round(pnl_pct, 2)
-                if venue_id in ("all", "") and market_filter != "usdt_m":
-                    for vid in ("okx", "bitget"):
-                        try:
-                            extra = _venue_spot_positions(vid)
-                        except Exception as exc:
-                            logger.info("venue positions %s skipped: %s", vid, exc)
-                            continue
-                        if market_filter == "spot":
-                            extra = [
-                                p
-                                for p in extra
-                                if str(p.get("market") or "spot") == "spot"
-                            ]
-                        positions.extend(extra)
                 return positions
 
         return await asyncio.to_thread(_load)
@@ -535,7 +480,7 @@ def create_app(
         """按交易所 symbol 平仓（总览/持仓以交易所为准时使用）。"""
         assert _db and _rest
         body = await request.json()
-        market = str(body.get("market", "spot")).lower()
+        market = str(body.get("market", "usdt_m")).lower()
         symbol = str(body.get("symbol", "")).upper().strip()
         position_side = body.get("position_side")
         pct = float(body.get("pct", 100))
@@ -545,7 +490,9 @@ def create_app(
                 status_code=400,
                 detail=f"close on {venue} not wired yet; use Binance for now",
             )
-        if market not in ("spot", "usdt_m") or not symbol:
+        if market == "spot":
+            raise HTTPException(status_code=400, detail="spot trading disabled")
+        if market != "usdt_m" or not symbol:
             raise HTTPException(status_code=400, detail="market and symbol required")
         if pct <= 0 or pct > 100:
             raise HTTPException(status_code=400, detail="pct must be 1–100")
@@ -750,13 +697,14 @@ def create_app(
     @app.get("/api/trades")
     async def list_trades(
         symbol: str | None = None,
-        market: str | None = Query(None),
+        market: str | None = Query("usdt_m"),
         venue: str | None = Query(None),
         limit: int = Query(10, le=100),
         offset: int = Query(0, ge=0),
     ):
         assert _db
-        market_filter = market if market in ("spot", "usdt_m") else None
+        # 仅合约成交
+        market_filter = "usdt_m"
         exchange_filter = (venue or "").strip().lower() or None
         if exchange_filter in ("all", ""):
             exchange_filter = None
@@ -1031,7 +979,7 @@ def create_app(
     async def chart_analysis(
         symbol: str,
         interval: str = "5m",
-        market: str = "spot",
+        market: str = "usdt_m",
         limit: int = Query(200, le=500),
         phase: str = Query("full", pattern="^(klines|full)$"),
         venue: str | None = Query(None),
@@ -1039,6 +987,7 @@ def create_app(
         assert _db
         sym = symbol.upper()
         venue_id = (venue or "binance").strip().lower()
+        market = "usdt_m"
         cache_key = (sym, interval, market, limit, phase, venue_id)
         cached = get_chart_payload(cache_key)
         if cached is not None:
@@ -1120,11 +1069,12 @@ def create_app(
     async def klines_proxy(
         symbol: str,
         interval: str = "5m",
-        market: str = "spot",
+        market: str = "usdt_m",
         limit: int = Query(200, le=1000),
         venue: str | None = Query(None),
     ):
         venue_id = (venue or "binance").strip().lower()
+        market = "usdt_m"
 
         def _load() -> list[dict[str, Any]]:
             if venue_id in ("binance", "all", "") and _rest is not None:

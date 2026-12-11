@@ -32,19 +32,6 @@ def _f(
 
 STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
     {
-        "id": "pump_spot",
-        "title": "爆拉阈值 · Spot",
-        "fields": [
-            _f("pump.spot.rolling_1m.min_price_change_pct", "1m 最小涨幅 %", step=0.1, min=0),
-            _f("pump.spot.rolling_1m.min_volume_ratio", "1m 最小量比", step=0.1, min=0),
-            _f("pump.spot.rolling_5m.min_price_change_pct", "5m 最小涨幅 %", step=0.1, min=0),
-            _f("pump.spot.rolling_5m.min_volume_ratio", "5m 最小量比", step=0.1, min=0),
-            _f("pump.spot.kline_15m.min_price_change_pct", "15m 最小涨幅 %", step=0.1, min=0),
-            _f("pump.spot.kline_1h.min_price_change_pct", "1h 最小涨幅 %", step=0.1, min=0),
-            _f("pump.spot.kline_1h.min_volume_ratio", "1h 最小量比", step=0.1, min=0),
-        ],
-    },
-    {
         "id": "pump_futures",
         "title": "爆拉阈值 · USDT-M",
         "fields": [
@@ -144,26 +131,9 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
     {
-        "id": "profit_mgmt_spot",
-        "title": "盈利管理 · 现货（长线）",
-        "hint": "亏小钱赚大钱：止损果断；盈利分批；底仓看均线+形态",
-        "fields": [
-            _f("trading.profit_management.spot.stop_loss_pct", "现货止损 %", step=0.5, min=1),
-            _f("trading.profit_management.spot.take_profit_ladder.enabled", "启用分批止盈", type="boolean"),
-            _f("trading.profit_management.spot.spike_scalp.enabled", "短时拉升快盈", type="boolean"),
-            _f("trading.profit_management.spot.spike_scalp.long_spike_pct", "拉升阈值 %", step=0.5, min=1),
-            _f("trading.profit_management.spot.spike_scalp.close_pct", "快盈平仓比例 %", step=1, min=5, max=100),
-            _f(
-                "trading.profit_management.spot.core_exit_require_ma_and_pattern",
-                "底仓退出需均线+形态",
-                type="boolean",
-            ),
-        ],
-    },
-    {
         "id": "profit_mgmt_futures",
         "title": "盈利管理 · 合约（短线）",
-        "hint": "开仓即止损；脉冲快进快出；可对冲现货（默认关）",
+        "hint": "开仓即止损；脉冲快进快出",
         "fields": [
             _f("trading.futures_paper.max_open_positions", "合约最大持仓数", step=1, min=1, max=50),
             _f("trading.profit_management.futures.stop_loss_pct", "合约止损 %", step=0.5, min=1),

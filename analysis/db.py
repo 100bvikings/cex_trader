@@ -379,6 +379,39 @@ class Database:
                 conn.execute(
                     "DELETE FROM trade_records WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
                 )
+        if "alert_log" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(alert_log)")}
+            if "market" in cols:
+                conn.execute(
+                    "DELETE FROM alert_log WHERE LOWER(COALESCE(market,''))='spot'"
+                )
+            if "alert_type" in cols:
+                conn.execute(
+                    "DELETE FROM alert_log WHERE UPPER(COALESCE(alert_type,''))='PUMP_SPOT'"
+                )
+        if "wallet_transfers" in tables:
+            conn.execute(
+                "DELETE FROM wallet_transfers WHERE LOWER(COALESCE(from_wallet,''))='spot' "
+                "OR LOWER(COALESCE(to_wallet,''))='spot'"
+            )
+        if "backtest_runs" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(backtest_runs)")}
+            if "market" in cols:
+                conn.execute(
+                    "DELETE FROM backtest_runs WHERE LOWER(COALESCE(market,''))='spot'"
+                )
+        # 孤儿日报条目：关联的买卖单已不在 trade_records
+        if "daily_pnl_items" in tables and "trade_records" in tables:
+            conn.execute(
+                """DELETE FROM daily_pnl_items
+                   WHERE buy_trade_id IS NOT NULL
+                     AND buy_trade_id NOT IN (SELECT id FROM trade_records)"""
+            )
+            conn.execute(
+                """DELETE FROM daily_pnl_items
+                   WHERE sell_trade_id IS NOT NULL
+                     AND sell_trade_id NOT IN (SELECT id FROM trade_records)"""
+            )
 
     @staticmethod
     def _pk_cols(conn: sqlite3.Connection, table: str) -> list[str]:
@@ -1392,6 +1425,7 @@ class Database:
         level: str | None = None,
         symbol: str | None = None,
         exchange: str | None = None,
+        exclude_spot: bool = True,
     ) -> int:
         q = "SELECT COUNT(*) AS n FROM alert_log WHERE 1=1"
         params: list[Any] = []
@@ -1404,6 +1438,11 @@ class Database:
         if exchange and exchange not in ("all", ""):
             q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
             params.append(exchange.lower())
+        if exclude_spot:
+            q += (
+                " AND LOWER(COALESCE(market,''))!='spot'"
+                " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
+            )
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1416,6 +1455,7 @@ class Database:
         level: str | None = None,
         symbol: str | None = None,
         exchange: str | None = None,
+        exclude_spot: bool = True,
     ) -> list[sqlite3.Row]:
         q = "SELECT * FROM alert_log WHERE 1=1"
         params: list[Any] = []
@@ -1428,6 +1468,11 @@ class Database:
         if exchange and exchange not in ("all", ""):
             q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
             params.append(exchange.lower())
+        if exclude_spot:
+            q += (
+                " AND LOWER(COALESCE(market,''))!='spot'"
+                " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
+            )
         q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()

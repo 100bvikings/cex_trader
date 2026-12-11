@@ -289,19 +289,20 @@ def fetch_binance_account(config: dict[str, Any]) -> VenueAccountSummary:
     try:
         wallets = fetch_exchange_wallets(config) or {}
         equity_snap = fetch_exchange_total_equity(config) or {}
-        spot = float(wallets.get("spot") or equity_snap.get("spot") or 0)
-        fut = float(wallets.get("usdt_m") or equity_snap.get("futures") or 0)
-        total = float(equity_snap.get("total") or (spot + fut))
-        bals = [VenueBalance(asset="USDT", free=spot, locked=0.0)]
-        if fut > 0:
-            bals.append(VenueBalance(asset="USDT-M", free=fut, locked=0.0))
+        fut = float(
+            equity_snap.get("usdt_m")
+            or equity_snap.get("equity")
+            or wallets.get("usdt_m")
+            or 0
+        )
+        bals = [VenueBalance(asset="USDT-M", free=fut, locked=0.0)] if fut > 0 else []
         connected = bool(wallets) or bool(equity_snap)
         return VenueAccountSummary(
             exchange=ExchangeId.BINANCE,
             demo=demo,
             connected=connected,
-            equity_usdt=total if connected else None,
-            spot_usdt=spot if connected else None,
+            equity_usdt=fut if connected else None,
+            spot_usdt=0.0 if connected else None,
             futures_usdt=fut if connected else None,
             balances=bals if connected else [],
             error=None if connected else "binance balance unavailable",

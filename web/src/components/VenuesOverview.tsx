@@ -96,15 +96,10 @@ export default function VenuesOverview() {
                 {v.connected && v.equity_usdt != null ? fmtUsd(v.equity_usdt) : "—"}
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-bn-muted">
-                {v.spot_usdt != null && <span>现金 {fmtUsd(v.spot_usdt)}</span>}
-                {v.connected &&
-                  v.equity_usdt != null &&
-                  v.spot_usdt != null &&
-                  v.equity_usdt - v.spot_usdt >= 1 && (
-                    <span>持仓 {fmtUsd(v.equity_usdt - v.spot_usdt)}</span>
-                  )}
-                {v.futures_usdt != null && v.futures_usdt > 0 && (
+                {v.futures_usdt != null ? (
                   <span>合约 {fmtUsd(v.futures_usdt)}</span>
+                ) : (
+                  v.connected && <span>合约 —</span>
                 )}
                 {!v.connected && v.error && (
                   <span className="text-bn-red/80 truncate max-w-full">{v.error}</span>

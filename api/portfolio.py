@@ -12,7 +12,6 @@ from core.timezone_util import (
     shanghai_month_label,
     shanghai_month_start_utc_iso,
 )
-from trading.fees import spot_fee_rate, unrealized_pnl
 from trading.futures_fees import unrealized_pnl_futures
 from trading.mode_util import is_binance_demo, is_exchange_execution, trading_mode
 
@@ -21,26 +20,18 @@ def exchange_cash_overrides(
     monitor_ref: Any | None,
     config: dict[str, Any] | None = None,
 ) -> tuple[float | None, float | None]:
-    """Demo/实盘时取交易所可用余额；否则 (None, None) 走本地快照。
+    """Demo/实盘时取合约可用余额；现货侧固定为 0。
 
-    独立 api 进程没有 monitor_ref，会直连币安 Demo/实盘签名接口，
-    避免「现货现金」一直停在启动时写入的本地种子余额。
+    返回 (spot_cash, futures_cash)；spot 恒为 0（系统仅做币安合约）。
     """
     cfg = config or getattr(monitor_ref, "config", None) or {}
     if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
-        return None, None
+        return 0.0, None
     if monitor_ref is not None and hasattr(monitor_ref, "exchange_wallets"):
         snap = monitor_ref.exchange_wallets()
-        return float(snap.get("spot", 0)), float(snap.get("usdt_m", 0))
+        return 0.0, float(snap.get("usdt_m", 0))
     if monitor_ref is not None:
-        spot = None
         fut = None
-        paper = getattr(monitor_ref, "paper", None)
-        if paper is not None and hasattr(paper, "get_balance"):
-            try:
-                spot = float(paper.get_balance())
-            except Exception:
-                spot = None
         fut_ex = getattr(monitor_ref, "futures_paper", None) or getattr(
             monitor_ref, "live_futures", None
         )
@@ -49,14 +40,14 @@ def exchange_cash_overrides(
                 fut = float(fut_ex.get_wallet_balance())
             except Exception:
                 fut = None
-        if spot is not None or fut is not None:
-            return spot, fut
+        if fut is not None:
+            return 0.0, fut
     from trading.exchange_balances import fetch_exchange_wallets
 
     snap = fetch_exchange_wallets(cfg)
     if not snap:
-        return None, None
-    return float(snap.get("spot", 0)), float(snap.get("usdt_m", 0))
+        return 0.0, None
+    return 0.0, float(snap.get("usdt_m", 0))
 
 
 def paper_initial_balance(config: dict[str, Any] | None) -> float:
@@ -66,7 +57,7 @@ def paper_initial_balance(config: dict[str, Any] | None) -> float:
 
 
 def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
-    """现货全权益（含 USDC 等）+ 合约权益。"""
+    """仅合约权益。"""
     if monitor_ref is None:
         return None
     cfg = getattr(monitor_ref, "config", None) if monitor_ref is not None else None
@@ -76,11 +67,7 @@ def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
     snap = fetch_exchange_total_equity(cfg, rest=rest)
     if snap and float(snap.get("equity") or 0) > 0:
         return float(snap["equity"])
-    # 回退：仅 USDT free + 合约
-    spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, cfg)
-    if spot_ov is None and fut_ov is None:
-        return None
-    spot = float(spot_ov or 0.0)
+    _spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, cfg)
     fut = float(fut_ov or 0.0)
     fut_ex = getattr(monitor_ref, "live_futures", None) or getattr(
         monitor_ref, "futures_paper", None
@@ -92,8 +79,7 @@ def exchange_equity_from_monitor(monitor_ref: Any | None) -> float | None:
                 fut = equity
         except Exception:
             pass
-    total = spot + fut
-    return total if total > 0 else None
+    return fut if fut > 0 else None
 
 
 def resolve_equity_baseline(
@@ -215,49 +201,38 @@ def build_portfolio(
     spot_cash_override: float | None = None,
     futures_cash_override: float | None = None,
 ) -> dict[str, Any]:
-    """资产：现货现金 + 现货持仓 + 合约钱包 + 合约未实现盈亏。
-
-    币安 Demo/实盘：持仓与数量以交易所账户为准（不展示仅存在于本地的仓）。
-    """
-    if fee_rate is None:
-        fee_rate = spot_fee_rate(config or {})
-
-    if spot_cash_override is not None:
-        spot_cash = float(spot_cash_override)
-    else:
-        spot_cash = _wallet_balance(conn, run_id=run_id, wallet="spot", default=initial_balance)
+    """资产：仅币安 USDT-M 合约权益（不含现货）。"""
+    del fee_rate, spot_cash_override  # 现货已停用；保留参数兼容旧调用
     if futures_cash_override is not None:
         futures_cash = float(futures_cash_override)
     else:
-        futures_cash = _wallet_balance(conn, run_id=run_id, wallet="usdt_m", default=0.0)
+        futures_cash = _wallet_balance(
+            conn, run_id=run_id, wallet="usdt_m", default=0.0
+        )
 
     exchange_mode = is_exchange_execution(config)
-    coin_holdings: list[dict[str, Any]] = []
-    positions_value = 0.0
     futures_unrealized = 0.0
     futures_margin = 0.0
-    open_spot_count = 0
     open_fut_count = 0
+    coin_holdings: list[dict[str, Any]] = []
 
     if exchange_mode:
         from api.exchange_positions import list_exchange_open_positions
 
         exch = list_exchange_open_positions(
-            conn, rest=rest, config=config, market=None, run_id=run_id
+            conn, rest=rest, config=config, market="usdt_m", run_id=run_id
         )
         for p in exch:
-            if p.get("market") == "usdt_m":
-                open_fut_count += 1
-                futures_unrealized += float(p.get("pnl_usdt") or 0)
-                futures_margin += float(p.get("margin_usdt") or 0)
+            if p.get("market") != "usdt_m":
                 continue
-            open_spot_count += 1
-            value = float(p.get("value_usdt") or 0)
-            positions_value += value
+            open_fut_count += 1
+            futures_unrealized += float(p.get("pnl_usdt") or 0)
+            futures_margin += float(p.get("margin_usdt") or 0)
+            value = float(p.get("value_usdt") or p.get("margin_usdt") or 0)
             coin_holdings.append(
                 {
                     "symbol": p["symbol"],
-                    "market": "spot",
+                    "market": "usdt_m",
                     "quantity": float(p["quantity"]),
                     "price": float(p.get("mark_price") or p.get("entry_price") or 0),
                     "value_usdt": round(value, 2),
@@ -275,57 +250,11 @@ def build_portfolio(
             futures_equity = futures_cash + futures_margin + futures_unrealized
     else:
         rows = conn.execute(
-            "SELECT * FROM positions WHERE status='open' AND run_id=?",
+            "SELECT * FROM positions WHERE status='open' AND run_id=? AND market='usdt_m'",
             (run_id,),
         ).fetchall()
-        positions = [dict(r) for r in rows]
-        spot_positions = [p for p in positions if (p.get("market") or "spot") == "spot"]
-        futures_positions = [p for p in positions if p.get("market") == "usdt_m"]
-        open_spot_count = len(spot_positions)
+        futures_positions = [dict(r) for r in rows]
         open_fut_count = len(futures_positions)
-
-        by_symbol: dict[str, dict[str, float]] = {}
-        for pos in spot_positions:
-            sym = pos["symbol"]
-            bucket = by_symbol.setdefault(
-                sym,
-                {
-                    "quantity": 0.0,
-                    "entry_cost_usdt": 0.0,
-                    "entry_price": float(pos["entry_price"]),
-                },
-            )
-            bucket["quantity"] += float(pos["quantity"])
-            bucket["entry_cost_usdt"] += float(pos["entry_cost_usdt"])
-
-        spot_fallbacks = {
-            sym: float(agg["entry_price"] or 0) for sym, agg in by_symbol.items()
-        }
-        spot_marks = resolve_mark_prices(
-            conn, sorted(by_symbol.keys()), rest, spot_fallbacks, market="spot"
-        )
-        for sym, agg in by_symbol.items():
-            price = spot_marks.get(sym, agg["entry_price"])
-            if not price or price <= 0:
-                continue
-            quantity = agg["quantity"]
-            value = quantity * price
-            entry_cost = agg["entry_cost_usdt"] or value
-            pnl_usdt, pnl_pct = unrealized_pnl(entry_cost, quantity, price, fee_rate)
-            positions_value += value
-            coin_holdings.append(
-                {
-                    "symbol": sym,
-                    "market": "spot",
-                    "quantity": quantity,
-                    "price": price,
-                    "value_usdt": round(value, 2),
-                    "entry_cost_usdt": round(entry_cost, 2),
-                    "pnl_usdt": round(pnl_usdt, 2),
-                    "pnl_pct": round(pnl_pct, 2),
-                }
-            )
-
         fut_fallbacks = {p["symbol"]: float(p["entry_price"]) for p in futures_positions}
         fut_marks = resolve_mark_prices(
             conn,
@@ -347,28 +276,24 @@ def build_portfolio(
             )
             futures_unrealized += pnl_usdt
             futures_margin += float(pos.get("margin_usdt") or pos["entry_cost_usdt"] or 0)
+            coin_holdings.append(
+                {
+                    "symbol": pos["symbol"],
+                    "market": "usdt_m",
+                    "quantity": float(pos["quantity"]),
+                    "price": mark,
+                    "value_usdt": round(float(pos.get("margin_usdt") or 0) + pnl_usdt, 2),
+                    "entry_cost_usdt": float(pos.get("entry_cost_usdt") or 0),
+                    "pnl_usdt": round(pnl_usdt, 2),
+                    "pnl_pct": 0.0,
+                }
+            )
         futures_equity = futures_cash + futures_margin + futures_unrealized
 
     coin_holdings.sort(key=lambda h: h["value_usdt"], reverse=True)
-
-    spot_equity = spot_cash + positions_value
-    total = spot_equity + futures_equity
+    total = futures_equity
 
     holdings: list[dict[str, Any]] = []
-    if spot_cash > 0:
-        holdings.append(
-            {
-                "symbol": "USDT",
-                "market": "spot",
-                "quantity": round(spot_cash, 2),
-                "price": 1.0,
-                "value_usdt": round(spot_cash, 2),
-                "entry_cost_usdt": round(spot_cash, 2),
-                "pnl_usdt": 0.0,
-                "pnl_pct": 0.0,
-                "weight_pct": round(spot_cash / total * 100, 1) if total else 100.0,
-            }
-        )
     if futures_cash > 0 or open_fut_count > 0 or (exchange_mode and futures_equity > 0):
         holdings.append(
             {
@@ -380,7 +305,7 @@ def build_portfolio(
                 "entry_cost_usdt": round(futures_cash + futures_margin, 2),
                 "pnl_usdt": round(futures_unrealized, 2),
                 "pnl_pct": 0.0,
-                "weight_pct": round(futures_equity / total * 100, 1) if total else 0.0,
+                "weight_pct": 100.0 if total else 0.0,
             }
         )
     for item in coin_holdings:
@@ -388,17 +313,17 @@ def build_portfolio(
         holdings.append(item)
 
     return {
-        "cash_usdt": round(spot_cash, 2),
-        "positions_value_usdt": round(positions_value, 2),
+        "cash_usdt": round(futures_cash, 2),
+        "positions_value_usdt": round(futures_margin, 2),
         "total_usdt": round(total, 2),
-        "open_positions": open_spot_count,
+        "open_positions": 0,
         "open_futures_positions": open_fut_count,
         "holdings": holdings,
         "wallets": {
-            "spot": round(spot_cash, 2),
+            "spot": 0.0,
             "usdt_m": round(futures_cash, 2),
         },
-        "spot_equity_usdt": round(spot_equity, 2),
+        "spot_equity_usdt": 0.0,
         "futures_equity_usdt": round(futures_equity, 2),
         "futures_margin_usdt": round(futures_margin, 2),
         "futures_unrealized_pnl_usdt": round(futures_unrealized, 2),
@@ -436,49 +361,25 @@ def build_balance_curve(
     initial_balance: float = 100_000.0,
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """资金曲线：每个快照点的总资产 = 现金 + 当时持仓按成本价市值；末尾追加实时市价。"""
-    # 资金曲线默认按现货钱包（兼容旧逻辑）；合计曲线用 portfolio 末端 mark
+    """资金曲线：合约账户快照；末尾追加实时合约权益。"""
     snapshots = conn.execute(
         """SELECT timestamp, balance_usdt, event FROM account_snapshots
-           WHERE run_id=? AND COALESCE(wallet, 'spot')='spot'
+           WHERE run_id=? AND COALESCE(wallet, 'usdt_m')='usdt_m'
            ORDER BY id ASC""",
         (run_id,),
     ).fetchall()
     if limit and len(snapshots) > limit:
         snapshots = snapshots[-limit:]
 
-    if is_exchange_execution(config):
-        trades = conn.execute(
-            """SELECT side, price, quantity, position_id, signal_time, market
-               FROM trade_records
-               WHERE mode IN ('binance_demo', 'live') AND run_id=? AND market='spot'
-                 AND exchange_order_id IS NOT NULL
-                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
-               ORDER BY signal_time ASC, id ASC""",
-            (run_id,),
-        ).fetchall()
-    else:
-        trades = conn.execute(
-            """SELECT side, price, quantity, position_id, signal_time, market
-               FROM trade_records
-               WHERE mode='paper' AND run_id=? AND market='spot'
-               ORDER BY signal_time ASC, id ASC""",
-            (run_id,),
-        ).fetchall()
-
     curve: list[dict[str, Any]] = []
     for snap in snapshots:
-        ts = snap["timestamp"]
         cash = float(snap["balance_usdt"])
-        open_pos = _open_positions_at(trades, ts)
-        positions_value = sum(p["quantity"] * p["entry_price"] for p in open_pos.values())
-        equity = cash + positions_value
         curve.append(
             {
-                "timestamp": ts,
-                "balance": round(equity, 2),
+                "timestamp": snap["timestamp"],
+                "balance": round(cash, 2),
                 "cash_usdt": round(cash, 2),
-                "positions_value_usdt": round(positions_value, 2),
+                "positions_value_usdt": 0.0,
                 "event": snap["event"],
             }
         )
@@ -590,7 +491,7 @@ def build_month_stats(
     sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
              FROM account_snapshots
              WHERE run_id=? AND event IN ('deposit', 'withdraw')
-               AND COALESCE(wallet, 'spot')='spot'"""
+               AND COALESCE(wallet, 'usdt_m')='usdt_m'"""
     params: list[Any] = [run_id]
     if start:
         sql += " AND timestamp >= ?"

@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import PortfolioCard, { Holding } from "@/components/PortfolioCard";
 import { useVenue } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
-import { isCashSymbol } from "@/lib/format";
 import { venueLabel } from "@/lib/venues";
 import type { DashboardSummary } from "@/app/DashboardClient";
 
@@ -104,15 +103,9 @@ export default function PortfolioAssetsPanel({
 
   const activeVenueMeta = enabledVenues.find((v) => v.id === portfolioVenue);
   const venueName = venueLabel(activeVenueMeta) || portfolioVenue;
-  const holdings = portfolio?.holdings || [];
-  const openFromHoldings = holdings.filter((h) => !isCashSymbol(h.symbol)).length;
-
-  const openPositions =
-    portfolio?.open_positions ??
-    stats?.open_positions ??
-    (portfolioVenue === "binance" ? undefined : openFromHoldings);
-  const openPositionsProp =
-    openPositions == null ? undefined : openPositions;
+  const holdings = (portfolio?.holdings || []).filter(
+    (h) => (h as Holding & { market?: string }).market !== "spot",
+  );
 
   if (loading && !portfolio) {
     return (
@@ -145,11 +138,13 @@ export default function PortfolioAssetsPanel({
         </div>
       )}
       <PortfolioCard
-        total={portfolio?.total_usdt ?? 0}
-        cashUsdt={portfolio?.cash_usdt ?? 0}
-        positionsValueUsdt={portfolio?.positions_value_usdt ?? 0}
+        total={portfolio?.futures_equity_usdt ?? portfolio?.total_usdt ?? 0}
         holdings={holdings}
-        wallets={portfolio?.wallets}
+        wallets={
+          portfolio?.wallets
+            ? { spot: 0, usdt_m: portfolio.wallets.usdt_m }
+            : undefined
+        }
         futuresEquityUsdt={portfolio?.futures_equity_usdt}
         openFuturesPositions={
           portfolio?.open_futures_positions ??
@@ -161,7 +156,6 @@ export default function PortfolioAssetsPanel({
         avgPnlPct={stats?.avg_pnl_pct}
         totalPnlPct={stats?.total_pnl_pct}
         closedTrades={stats?.closed_trades}
-        openPositions={openPositionsProp}
         maxOpenPositions={
           portfolioVenue === "binance" ? stats?.max_open_positions : undefined
         }
