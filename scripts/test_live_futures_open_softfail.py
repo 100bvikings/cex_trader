@@ -6,7 +6,15 @@ from trading.live_futures import LiveFuturesExecutor
 
 
 class _FakeClient:
-    def __init__(self, *, step: str = "1", qp: int = 0, market_step: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        step: str = "1",
+        qp: int = 0,
+        market_step: str | None = None,
+        woo_status: str = "TRADING",
+        include_woo: bool = True,
+    ) -> None:
         self.calls: list[tuple[str, str]] = []
         self.api_key = "k"
         self.api_secret = "s"
@@ -14,6 +22,8 @@ class _FakeClient:
         self.step = step
         self.qp = qp
         self.market_step = market_step
+        self.woo_status = woo_status
+        self.include_woo = include_woo
 
     def request(self, method, path, params=None, *, signed=False):
         self.calls.append((method, path))
@@ -35,26 +45,30 @@ class _FakeClient:
                     }
                 )
             # 模拟 Demo 有时返回全市场列表：必须按 symbol 精确匹配
-            return {
-                "symbols": [
-                    {
-                        "symbol": "BTCUSDT",
-                        "quantityPrecision": 3,
-                        "filters": [
-                            {
-                                "filterType": "LOT_SIZE",
-                                "stepSize": "0.001",
-                                "minQty": "0.001",
-                            }
-                        ],
-                    },
+            symbols = [
+                {
+                    "symbol": "BTCUSDT",
+                    "status": "TRADING",
+                    "quantityPrecision": 3,
+                    "filters": [
+                        {
+                            "filterType": "LOT_SIZE",
+                            "stepSize": "0.001",
+                            "minQty": "0.001",
+                        }
+                    ],
+                },
+            ]
+            if self.include_woo:
+                symbols.append(
                     {
                         "symbol": "WOOUSDT",
+                        "status": self.woo_status,
                         "quantityPrecision": self.qp,
                         "filters": filters,
-                    },
-                ]
-            }
+                    }
+                )
+            return {"symbols": symbols}
         if path == "/fapi/v1/leverage":
             return {"leverage": 5}
         raise AssertionError(f"unexpected {method} {path}")
@@ -66,6 +80,7 @@ def _bare_executor(**client_kw) -> LiveFuturesExecutor:
     fut.enabled = True
     fut._client = _FakeClient(**client_kw)
     fut._lot_filter_cache = {}
+    fut._symbol_row_cache = {}
     return fut
 
 
@@ -104,6 +119,24 @@ def test_symbol_match_not_first_row() -> None:
     filt = fut._futures_lot_filters("WOOUSDT")
     assert float(filt["step"]) == 1.0
     assert filt["quantity_precision"] == 0
+    assert filt["status"] == "TRADING"
+
+
+def test_ensure_tradable_pending() -> None:
+    fut = _bare_executor(woo_status="PENDING_TRADING")
+    assert fut.futures_contract_status("WOOUSDT") == "PENDING_TRADING"
+    assert fut.ensure_futures_tradable("WOOUSDT", side="LONG") is False
+
+
+def test_ensure_tradable_missing() -> None:
+    fut = _bare_executor(include_woo=False)
+    assert fut.futures_contract_status("WOOUSDT") == "MISSING"
+    assert fut.ensure_futures_tradable("WOOUSDT", side="LONG") is False
+
+
+def test_ensure_tradable_ok() -> None:
+    fut = _bare_executor(woo_status="TRADING")
+    assert fut.ensure_futures_tradable("WOOUSDT", side="LONG") is True
 
 
 if __name__ == "__main__":
@@ -112,4 +145,7 @@ if __name__ == "__main__":
     test_quantity_precision_beats_fine_step()
     test_market_lot_size_coarser()
     test_symbol_match_not_first_row()
+    test_ensure_tradable_pending()
+    test_ensure_tradable_missing()
+    test_ensure_tradable_ok()
     print("ok")
