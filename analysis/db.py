@@ -183,6 +183,28 @@ CREATE TABLE IF NOT EXISTS daily_pnl_items (
     peak_price REAL
 );
 
+CREATE TABLE IF NOT EXISTS strategy_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    event_time TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    symbol TEXT,
+    market TEXT NOT NULL DEFAULT 'usdt_m',
+    exchange TEXT NOT NULL DEFAULT 'binance',
+    position_id INTEGER,
+    side TEXT,
+    alert_type TEXT,
+    score REAL,
+    price REAL,
+    pnl_pct REAL,
+    peak_pnl_pct REAL,
+    close_pct REAL,
+    level_key TEXT,
+    reason TEXT,
+    details_json TEXT,
+    run_id TEXT
+);
+
 """
 
 
@@ -335,6 +357,48 @@ class Database:
         self._purge_legacy_spot_and_alt_venues(conn)
         self._backfill_order_numbers(conn)
         self._backfill_alert_numbers(conn)
+        self._migrate_strategy_events(conn)
+
+    def _migrate_strategy_events(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS strategy_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                event_time TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                symbol TEXT,
+                market TEXT NOT NULL DEFAULT 'usdt_m',
+                exchange TEXT NOT NULL DEFAULT 'binance',
+                position_id INTEGER,
+                side TEXT,
+                alert_type TEXT,
+                score REAL,
+                price REAL,
+                pnl_pct REAL,
+                peak_pnl_pct REAL,
+                close_pct REAL,
+                level_key TEXT,
+                reason TEXT,
+                details_json TEXT,
+                run_id TEXT
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_events_time "
+            "ON strategy_events(event_time DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_events_symbol "
+            "ON strategy_events(symbol, event_time DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_events_pos "
+            "ON strategy_events(position_id, event_time DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_events_type "
+            "ON strategy_events(event_type, event_time DESC)"
+        )
 
     def _purge_legacy_spot_and_alt_venues(self, conn: sqlite3.Connection) -> None:
         """币安合约-only：清理本地现货行与 OKX/Bitget 行情残留。"""
@@ -765,6 +829,65 @@ class Database:
         row = conn.execute(sql, params).fetchone()
         return float(row["total"] or 0)
 
+    def insert_strategy_event(
+        self,
+        conn: sqlite3.Connection,
+        event: dict[str, Any],
+    ) -> int:
+        cur = conn.execute(
+            """INSERT INTO strategy_events
+               (created_at, event_time, event_type, symbol, market, exchange,
+                position_id, side, alert_type, score, price, pnl_pct, peak_pnl_pct,
+                close_pct, level_key, reason, details_json, run_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                datetime.utcnow().isoformat(),
+                event.get("event_time") or datetime.utcnow().isoformat(),
+                str(event.get("event_type") or "unknown"),
+                event.get("symbol"),
+                event.get("market") or "usdt_m",
+                str(event.get("exchange") or "binance").lower(),
+                event.get("position_id"),
+                event.get("side"),
+                event.get("alert_type"),
+                event.get("score"),
+                event.get("price"),
+                event.get("pnl_pct"),
+                event.get("peak_pnl_pct"),
+                event.get("close_pct"),
+                event.get("level_key"),
+                event.get("reason"),
+                json.dumps(event.get("details") or {}, ensure_ascii=False),
+                event.get("run_id"),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def get_strategy_events(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str | None = None,
+        position_id: int | None = None,
+        event_type: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        q = "SELECT * FROM strategy_events WHERE 1=1"
+        params: list[Any] = []
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol)
+        if position_id is not None:
+            q += " AND position_id=?"
+            params.append(int(position_id))
+        if event_type:
+            q += " AND event_type=?"
+            params.append(event_type)
+        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params.extend([int(limit), int(offset)])
+        return list(conn.execute(q, params).fetchall())
+
     def insert_trade(
         self,
         conn: sqlite3.Connection,
@@ -864,9 +987,14 @@ class Database:
             "wallet_transfers",
             "daily_pnl_items",
             "daily_pnl_reports",
+            "strategy_events",
         ):
-            counts[table] = _count(table)
-            conn.execute(f"DELETE FROM {table}")
+            try:
+                counts[table] = _count(table)
+                conn.execute(f"DELETE FROM {table}")
+            except sqlite3.OperationalError:
+                # 旧库尚未 migrate 出 strategy_events
+                pass
 
         if not keep_alerts:
             counts["alert_log"] = _count("alert_log")

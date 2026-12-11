@@ -174,6 +174,59 @@ def test_breakeven_after_peak() -> None:
     assert hits and hits[0].sell.alert_type == "FUT_BREAKEVEN_STOP"
 
 
+def test_trailing_after_partial_tighter() -> None:
+    """已分批后用 trailing_after_partial_pct=5，比默认 12 更早触发。"""
+    now = datetime.now(timezone.utc)
+    entry_t = now - timedelta(hours=2)
+    entry_ms = int(entry_t.timestamp() * 1000)
+    # 峰值 110，现价 104 → 自峰值回撤 ≈5.45%
+    candles = [
+        _c(100, 110, 99.5, 108, t_ms=entry_ms),
+        _c(108, 109, 103.5, 104, t_ms=entry_ms + 900_000),
+    ]
+    cfg = {
+        "trading": {
+            "profit_management": {
+                "futures": {
+                    **CFG["trading"]["profit_management"]["futures"],
+                    "trailing_after_partial_pct": 5,
+                    "spike_scalp": {"enabled": False},
+                    "take_profit_ladder": {"enabled": False},
+                    "breakeven_after_peak": {"enabled": False},
+                    "stale_entry_exit": {"enabled": False},
+                    "core_exit_require_ma_and_pattern": False,
+                }
+            }
+        }
+    }
+    risk = {
+        **RISK,
+        "trailing_stop_pct": 12,
+        "min_peak_arm_pct": 3,
+    }
+    rest = _FakeRest(mark=104.0, candles=candles)
+    pos = {
+        "id": 9,
+        "symbol": "TRAILUSDT",
+        "position_side": "LONG",
+        "entry_price": 100.0,
+        "peak_price": 110.0,
+        "trough_price": 100.0,
+        "entry_time": entry_t.isoformat(),
+        "_partial_taken": ["ladder:0"],
+    }
+    hits = evaluate_futures_positions(
+        positions=[pos],
+        rest=rest,  # type: ignore[arg-type]
+        risk=risk,
+        db=None,
+        signal_time=now,
+        config=cfg,
+    )
+    assert hits and hits[0].sell.alert_type == "FUT_TRAILING_STOP"
+    assert float(hits[0].sell.score.details.get("trail_pct_used") or 0) == 5.0
+
+
 def test_stale_entry_exit() -> None:
     now = datetime.now(timezone.utc)
     entry_t = now - timedelta(minutes=50)
@@ -207,6 +260,7 @@ def test_stale_entry_exit() -> None:
 def main() -> None:
     test_peak_arm_partial_from_candle_high()
     test_breakeven_after_peak()
+    test_trailing_after_partial_tighter()
     test_stale_entry_exit()
     print("test_futures_patrol_peak_arm: OK")
 

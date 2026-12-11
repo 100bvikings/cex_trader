@@ -391,13 +391,16 @@ trading:
       take_profit_ladder:
         enabled: true
         levels:
+        # 早段多锁：约留 15% 底仓（50+35）
         - pnl_pct: 2
-          close_pct: 40
+          close_pct: 50
         - pnl_pct: 6
-          close_pct: 30
+          close_pct: 35
         # 峰值曾达标但现价回落时，现价仍≥此比例则补锁分批（防漏锁利）
         peak_arm_min_mark_pnl_pct: 0.5
-      keep_core_pct: 30
+      keep_core_pct: 15
+      # 已分批后移动止盈更紧，减少底仓回吐
+      trailing_after_partial_pct: 5
       core_exit_require_ma_and_pattern: true
       core_exit_min_pnl_pct: -1
       core_ma_period: 25
@@ -409,7 +412,7 @@ trading:
         long_spike_pct: 4
         short_dump_pct: 4
         rsi_oversold: 30
-        close_pct: 40
+        close_pct: 50
       # 开仓后一段时间峰值几乎未红 → 时间止损（打「一路亏」）
       stale_entry_exit:
         enabled: true
@@ -532,7 +535,8 @@ trading:
     risk:
       stop_loss_pct: 4
       take_profit_pct: 9000
-      trailing_stop_pct: 10
+      # 峰值回撤止盈：10→6，大赢单少吐尖峰
+      trailing_stop_pct: 6
       min_peak_arm_pct: 4
       max_hold_hours: 24
       hard_rules_override: true

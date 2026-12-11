@@ -95,7 +95,7 @@ def evaluate_futures_positions(
     tp = risk.get("take_profit_pct")
     cfg = config or {}
     sl = effective_stop_loss_pct(cfg, "futures", float(risk.get("stop_loss_pct", 8)))
-    trail = float(risk.get("trailing_stop_pct", 12))
+    trail_default = float(risk.get("trailing_stop_pct", 12))
     max_hold = float(risk.get("max_hold_hours", 48))
     min_peak_arm = float(risk.get("min_peak_arm_pct") or risk.get("min_trail_profit_pct") or 0)
     ma_inv = risk.get("ma_invalidation") or {}
@@ -138,6 +138,7 @@ def evaluate_futures_positions(
         alert_type = "SELL_SOFT"
         close_pct = 100.0
         level_key: str | None = None
+        trail = trail_default
         # 快进快出单：优先用开仓时写入的 max_hold（monitor 注入 _pos_meta）
         pos_hold = max_hold
         meta = pos.get("_pos_meta")
@@ -204,6 +205,15 @@ def evaluate_futures_positions(
             if be_enabled and taken_early:
                 # 价格相对开仓的浮盈% ≤ buffer 即视为失守成本区
                 effective_sl = min(sl, max(0.0, be_buffer))
+
+            # 分批后移动止盈更紧（专治底仓回吐）
+            trail = trail_default
+            after_partial_trail = fut_style.get("trailing_after_partial_pct")
+            if taken_early and after_partial_trail is not None:
+                try:
+                    trail = min(trail, float(after_partial_trail))
+                except (TypeError, ValueError):
+                    pass
 
             # 未分批：峰值曾达标后失守成本 → 收紧止损到 buffer（与 profit 动作双保险）
             be_peak_cfg = fut_style.get("breakeven_after_peak") or {}
@@ -304,6 +314,13 @@ def evaluate_futures_positions(
                     "side": side,
                     "close_pct": close_pct,
                     "level_key": level_key,
+                    "entry_price": entry,
+                    "mark_price": mark,
+                    "peak_price": peak,
+                    "trough_price": trough,
+                    "hold_minutes": round(hold_minutes, 1),
+                    "partial_taken": sorted(set(pos.get("_partial_taken") or [])),
+                    "trail_pct_used": trail if hard else trail_default,
                 },
             ),
             price=mark,
