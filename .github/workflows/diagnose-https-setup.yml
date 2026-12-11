@@ -1,0 +1,63 @@
+# 诊断：VPS 上 nginx / 证书 / 端口暴露现状
+name: Diagnose HTTPS setup
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/https-nginx-letsencrypt-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect VPS TLS / nginx / ports
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             echo '=== hostname / os ==='
+             hostname; uname -a
+             echo '=== listening ports ==='
+             sudo ss -tlnp | grep -E ':(80|443|3000|8000|8080)\\b' || true
+             echo '=== nginx ==='
+             command -v nginx || echo 'nginx missing'
+             sudo nginx -v 2>&1 || true
+             ls -la /etc/nginx/sites-enabled/ 2>/dev/null || true
+             ls -la /etc/nginx/conf.d/ 2>/dev/null || true
+             echo '=== certbot / certs ==='
+             command -v certbot || echo 'certbot missing'
+             sudo ls -la /etc/letsencrypt/live/ 2>/dev/null || echo 'no letsencrypt live'
+             echo '=== curl local ==='
+             curl -sI -m 5 http://127.0.0.1:3000/login | head -5 || true
+             curl -skI -m 5 https://127.0.0.1/login | head -8 || true
+             curl -sI -m 5 http://127.0.0.1/ | head -8 || true
+             echo '=== public curl ==='
+             curl -sI -m 8 http://realmanyu.com:3000/login | head -5 || true
+             curl -skI -m 8 https://realmanyu.com/login | head -8 || true
+             curl -sI -m 8 http://realmanyu.com/ | head -8 || true
+             echo '=== ufw / firewall ==='
+             sudo ufw status 2>/dev/null || true
+             echo '=== compose ports ==='
+             cd $DEPLOY_DIR
+             docker compose ps 2>/dev/null || true
+             grep -E 'WEB_PORT|API_PORT|HEALTH_PORT|3000|8000' .env 2>/dev/null | sed 's/=.*/=***/' || true
+             echo '=== done ==='
+            "
