@@ -7,10 +7,14 @@ from datetime import datetime
 from typing import Any
 
 from core.models import AlertSignal
+from core.signal_sources import infer_signal_source, source_label_zh
 from trading.order_no import make_alert_no
 
 
 def alert_signal_to_dict(signal: AlertSignal) -> dict[str, Any]:
+    source = str(getattr(signal, "signal_source", "") or "").strip() or infer_signal_source(
+        signal.alert_type
+    )
     return {
         "symbol": signal.symbol,
         "market": signal.market.value,
@@ -24,6 +28,8 @@ def alert_signal_to_dict(signal: AlertSignal) -> dict[str, Any]:
         "alert_no": make_alert_no(signal.symbol, signal.signal_time),
         "exchange": getattr(signal, "exchange", None) or "binance",
         "venues_seen": list(getattr(signal, "venues_seen", None) or []),
+        "signal_source": source,
+        "signal_source_label": source_label_zh(source),
         "metrics": {
             "change_1m_pct": signal.metrics.change_1m_pct,
             "change_5m_pct": signal.metrics.change_5m_pct,
@@ -55,6 +61,11 @@ def row_to_alert(row: Any) -> dict[str, Any]:
     exchange = "binance"
     if "exchange" in keys and row["exchange"]:
         exchange = str(row["exchange"]).lower()
+    signal_source = ""
+    if "signal_source" in keys and row["signal_source"]:
+        signal_source = str(row["signal_source"]).strip()
+    if not signal_source:
+        signal_source = infer_signal_source(str(row["alert_type"] or ""))
     return {
         "id": row["id"],
         "symbol": row["symbol"],
@@ -70,6 +81,8 @@ def row_to_alert(row: Any) -> dict[str, Any]:
         "alert_no": row["alert_no"] if "alert_no" in keys else None,
         "exchange": exchange,
         "venues_seen": venues_seen,
+        "signal_source": signal_source,
+        "signal_source_label": source_label_zh(signal_source),
     }
 
 

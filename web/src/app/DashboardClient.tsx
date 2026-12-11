@@ -12,9 +12,11 @@ import {
   TradePreviewCard,
 } from "@/components/DashboardPreviewCards";
 import PortfolioAssetsPanel from "@/components/PortfolioAssetsPanel";
+import SignalSourcesPanel from "@/components/SignalSourcesPanel";
 import VenuesOverview from "@/components/VenuesOverview";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
+import type { SignalSourceStatus } from "@/lib/signalSources";
 
 export type DashboardSummary = {
   balance: number;
@@ -48,6 +50,7 @@ export type DashboardSummary = {
     status?: string;
     trading_mode?: string;
     trading_mode_label?: string;
+    signal_sources?: SignalSourceStatus[];
   };
 };
 
@@ -113,16 +116,19 @@ export default function DashboardClient({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      <div className="flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
-          <p className="text-sm text-bn-muted">
-            币安 USDT-M 合约
-            {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : loading ? " · 加载中…" : ""}
-            {venueTitle ? ` · ${venueTitle}` : ""}
-          </p>
+      <div className="space-y-2">
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
+            <p className="text-sm text-bn-muted">
+              币安 USDT-M 合约
+              {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : loading ? " · 加载中…" : ""}
+              {venueTitle ? ` · ${venueTitle}` : ""}
+            </p>
+          </div>
+          <MonitorRadar connected={connected} />
         </div>
-        <MonitorRadar connected={connected} />
+        <SignalSourcesPanel sources={summary?.monitor?.signal_sources ?? []} />
       </div>
 
       <VenuesOverview />

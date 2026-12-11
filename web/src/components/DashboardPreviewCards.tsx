@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ReactNode } from "react";
 import { AlertItem } from "@/components/AlertCard";
+import SignalSourceBadge from "@/components/SignalSourceBadge";
 import { displaySymbol, fmtPct, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
 
 const VISIBLE_ROWS = 10;
@@ -10,7 +11,7 @@ const VISIBLE_ROWS = 10;
 const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_ROWS - 1})`;
 
 const alertRowGrid =
-  "grid h-9 shrink-0 grid-cols-[2rem_minmax(0,1fr)_2.25rem_3.75rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2.5rem_minmax(0,1fr)_2.5rem_4.5rem] sm:gap-2 sm:px-2";
+  "grid h-9 shrink-0 grid-cols-[2rem_minmax(0,1fr)_3.25rem_2.25rem_3.25rem] items-center gap-1 px-1.5 sm:grid-cols-[2.5rem_minmax(0,1fr)_4rem_2.5rem_4.5rem] sm:gap-2 sm:px-2";
 const tradeRowGrid =
   "grid h-9 shrink-0 grid-cols-[1.75rem_1.75rem_minmax(0,1fr)_3rem_3rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] sm:gap-2 sm:px-2";
 
@@ -100,11 +101,14 @@ export function AlertPreviewCard({
       <VerticalMarquee
         items={alerts}
         emptyText="暂无告警"
-        header={<PreviewHeader className={alertRowGrid} columns={["等级", "币种", "分数", "时间"]} />}
+        header={
+          <PreviewHeader className={alertRowGrid} columns={["等级", "币种", "信号源", "分数", "时间"]} />
+        }
         renderItem={(a, key) => (
           <Link key={key} href={`/symbol/${a.symbol}`} className={`${rowLinkClass} ${alertRowGrid}`}>
             <span className={`font-mono font-bold ${levelClass(a.alert_level)}`}>{a.alert_level}</span>
             <span className="truncate font-mono font-medium">{displaySymbol(a.symbol)}</span>
+            <SignalSourceBadge source={a.signal_source} alertType={a.alert_type} compact />
             <span className="font-mono text-bn-yellow">{a.score?.toFixed(0) ?? "—"}</span>
             <span className="text-right font-mono text-xs text-bn-muted">{fmtShortTime(a.signal_time)}</span>
           </Link>
