@@ -3,12 +3,6 @@ name: Liquidate Binance spot + purge
 
 on:
   workflow_dispatch: {}
-  # 也可在本分支再 push 时自动清仓（粉尘兑换等补丁）
-  push:
-    branches: [cursor/binance-futures-only-6735]
-    paths:
-      - "scripts/liquidate_binance_spot_and_purge.py"
-      - ".github/workflows/liquidate-binance-spot.yml"
 
 jobs:
   liquidate:
