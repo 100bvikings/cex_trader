@@ -7,7 +7,8 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ARG NEXT_PUBLIC_WS_PORT=8000
+# 空 = 同源 wss（经 nginx :443）；本地直连可在 compose build-arg 设 8000
+ARG NEXT_PUBLIC_WS_PORT=
 ENV NEXT_PUBLIC_WS_PORT=$NEXT_PUBLIC_WS_PORT
 ENV API_INTERNAL_URL=http://monitor:8000
 RUN npm run build
