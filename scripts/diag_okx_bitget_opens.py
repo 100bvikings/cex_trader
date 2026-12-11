@@ -9,7 +9,12 @@ import sqlite3
 import sys
 from pathlib import Path
 
-import yaml
+ROOT = Path(__file__).resolve().parents[1] if "__file__" in globals() else Path("/app")
+for p in (Path("/app"), ROOT, Path.cwd()):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import yaml  # noqa: E402
 
 
 def present(name: str) -> str:
