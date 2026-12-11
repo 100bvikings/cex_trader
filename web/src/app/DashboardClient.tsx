@@ -106,7 +106,7 @@ export default function DashboardClient({
         <div className="min-w-0">
           <h1 className="text-xl font-semibold sm:text-2xl">总览</h1>
           <p className="text-sm text-bn-muted">
-            Spot + USDT-M
+            币安 USDT-M 合约
             {summary?.trading_mode_label ? ` · ${summary.trading_mode_label}` : loading ? " · 加载中…" : ""}
             {venueTitle ? ` · ${venueTitle}` : ""}
           </p>

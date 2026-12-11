@@ -132,7 +132,7 @@ export default function MarketClient({
   const loadPage = useCallback(() => {
     const offset = (page - 1) * pageSize;
     const params = new URLSearchParams({
-      market: "spot",
+      market: "usdt_m",
       tab,
       order_by: sortKey,
       order_dir: sortDir,
@@ -242,7 +242,7 @@ export default function MarketClient({
                     key={q.symbol}
                     type="button"
                     onClick={() => router.push(`/symbol/${q.symbol}`)}
-                    onMouseEnter={() => prefetchChart(q.symbol, "5m", "spot", venueQuery)}
+                    onMouseEnter={() => prefetchChart(q.symbol, "5m", "usdt_m", venueQuery)}
                     className="flex w-full items-start justify-between gap-3 rounded-lg border border-bn-border/80 bg-bn-bg/40 p-3 text-left"
                   >
                     <div className="min-w-0">
@@ -316,7 +316,7 @@ export default function MarketClient({
                         key={q.symbol}
                         role="link"
                         tabIndex={0}
-                        onMouseEnter={() => prefetchChart(q.symbol, "5m", "spot", venueQuery)}
+                        onMouseEnter={() => prefetchChart(q.symbol, "5m", "usdt_m", venueQuery)}
                         onClick={() => router.push(`/symbol/${q.symbol}`)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {

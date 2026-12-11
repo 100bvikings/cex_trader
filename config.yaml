@@ -16,26 +16,24 @@ binance:
 # OKX Demo: Trade→Demo Trading→Demo API，请求头 x-simulated-trading:1
 # Bitget Demo: 切 Demo 模式建 Demo API Key，请求头 paptrading:1
 exchanges:
-  best_price: true
-  preference: [binance, okx, bitget]
-  # true：告警/技术信号在「有密钥的所」都尝试开仓（现货+合约），避免只落在币安
-  open_on_all: true
+  # 仅币安合约：关闭多所开仓与 OKX/Bitget
+  best_price: false
+  preference: [binance]
+  open_on_all: false
   binance:
     enabled: true
   okx:
-    enabled: true
+    enabled: false
     demo: true
     base_url: "https://www.okx.com"
-    # 密钥勿写进 yaml：模拟盘用 OKX_DEMO_*，实盘用 OKX_*（见 .env.example）
   bitget:
-    enabled: true
+    enabled: false
     demo: true
     base_url: "https://api.bitget.com"
-    # 密钥勿写进 yaml：模拟盘用 BITGET_DEMO_*，实盘用 BITGET_*
 
 markets:
   spot:
-    enabled: true
+    enabled: false
   usdt_m:
     enabled: true
 
@@ -101,7 +99,7 @@ upbit:
   per_page: 20
   # false：只盯上币 ticker（如 JOE），不关心 Upbit 是 KRW/BTC/USDT；再去各所查可用性择优开仓
   require_krw_market: false
-  open_spot: true
+  open_spot: false
   open_futures: true
   telegram_alert: true
   fetch_retries: 2
@@ -380,7 +378,8 @@ trading:
   exchange_baseline_usdt: 15000
   buy_triggers:
     alert_levels: [A]
-    alert_types: [PUMP_SPOT, RESONANCE]
+    # 仅合约泵/技术信号；现货已关闭
+    alert_types: [PUMP_USDT_M]
     # 入场质量分：优质买点趋近高分，门槛回到高分档
     min_score: 72
     s_grade_always_buy: false
@@ -604,7 +603,7 @@ trading:
     enabled: false
     api_key: ""
     api_secret: ""
-    spot_enabled: true
+    spot_enabled: false
     usdt_m_enabled: true
     require_env_confirm: "LIVE_TRADING_CONFIRM=YES"
 
@@ -650,12 +649,13 @@ runtime:
     min_quote_volume_24h: 0
   gainer_scan:
     enabled: true
+    # 现货涨幅榜关闭；仅跑合约榜
+    spot_enabled: false
     interval_seconds: 900
     top_n: 20
     min_quote_volume_24h: 1000000
     min_change_24h_pct: 5.0
     rescan_cooldown_minutes: 30
-    # 合约涨幅榜（覆盖仅有合约、无现货的币，如 EVAA）
     futures:
       enabled: true
       top_n: 20
@@ -730,7 +730,7 @@ aggressive_mode:
   trading:
     buy_triggers:
       alert_levels: [A]
-      alert_types: [PUMP_SPOT, RESONANCE]
+      alert_types: [PUMP_USDT_M]
       min_score: 72
       force_open_alert_types: [UPBIT_LISTING]
       require_1h_confirm: true
