@@ -9,14 +9,12 @@ from typing import Any
 
 from api.portfolio import resolve_mark_prices
 from binance.rest_client import BinanceRestClient
-from trading.fees import spot_fee_rate, unrealized_pnl
 from trading.futures_fees import unrealized_pnl_futures
 from trading.mode_util import is_exchange_execution
 
 logger = logging.getLogger(__name__)
 
-# 粉尘：名义过小的不进持仓列表（也难以下市价单）
-_MIN_SPOT_NOTIONAL = 1.0
+_MIN_SPOT_NOTIONAL = 1.0  # 保留兼容旧调用签名
 
 
 def _synthetic_id(*parts: str) -> int:
