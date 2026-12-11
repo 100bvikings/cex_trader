@@ -99,10 +99,10 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
             ),
             _f(
                 "scoring.sell_risk.stop_loss_pct",
-                "现货止损兜底 %",
+                "止损兜底 %",
                 step=1,
                 min=1,
-                hint="若已配置盈利管理·现货止损，以盈利管理为准",
+                hint="合约侧以盈利管理·合约止损为准；此项作兜底",
             ),
             _f("scoring.sell_risk.trailing_stop_pct", "移动止损回撤 %", step=1, min=1),
             _f(
@@ -187,16 +187,12 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
     {
-        "id": "sector_hedge",
-        "title": "板块轮动 / 对冲",
+        "id": "sector_rotation",
+        "title": "板块轮动 / 满仓替换",
         "fields": [
             _f("trading.profit_management.sector_rotation.enabled", "启用板块加权", type="boolean"),
             _f("trading.profit_management.sector_rotation.score_bonus", "热点板块加分", step=1, min=0, max=30),
             _f("trading.profit_management.sector_rotation.min_avg_change_pct", "热点最小均涨 %", step=0.5, min=0),
-            _f("trading.profit_management.hedge.enabled", "现货不确定时合约对冲", type="boolean", hint="默认关闭"),
-            _f("trading.profit_management.hedge.min_spot_score", "对冲触发最低现货分", step=1, min=0, max=100),
-            _f("trading.profit_management.hedge.max_spot_score", "对冲触发最高现货分", step=1, min=0, max=100),
-            _f("trading.profit_management.hedge.futures_margin_usdt", "对冲保证金 USDT", step=1, min=5),
             _f("trading.replace_when_full.enabled", "满仓替换低盈利仓", type="boolean"),
             _f("trading.replace_when_full.min_new_score", "替换所需最低新分", step=1, min=0, max=100),
         ],

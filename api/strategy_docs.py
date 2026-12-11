@@ -106,7 +106,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             },
                             {
                                 "label": "筹码",
-                                "value": "Spot 基线 50 分，按大单主动买入占比加减；USDT-M 叠加资金费率、持仓量变化",
+                                "value": "USDT-M 叠加资金费率、持仓量变化",
                             },
                             {
                                 "label": "催化剂",
@@ -187,7 +187,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {"label": "开关", "value": "开启" if resonance.get("enabled") else "关闭"},
                             {
                                 "label": "窗口",
-                                "value": f"{resonance.get('window_seconds', 300)} 秒内 Spot 与 USDT-M 均触发",
+                                "value": f"{resonance.get('window_seconds', 300)} 秒内多窗口 USDT-M 信号共振",
                             },
                             {
                                 "label": "合并规则",
@@ -210,8 +210,8 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "title": "Upbit 上币强制开仓",
                         "body": (
                             f"{'已启用' if (cfg.get('upbit') or {}).get('enabled', True) else '未启用'}；"
-                            "🇰🇷[UPBIT] CMS+官方X/Telegram；现货/合约价与K线分流；"
-                            "合约24h涨幅榜覆盖仅合约币；平仓走现有逻辑。"
+                            "🇰🇷[UPBIT] CMS+官方X/Telegram；仅跟开币安合约；"
+                            "合约24h涨幅榜覆盖；平仓走现有逻辑。"
                         ),
                     },
                 ],
@@ -264,7 +264,6 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "最大持仓数",
                                 "value": (
-                                    f"现货 {PaperTradingExecutor._resolve_max_open(paper, trading)} · "
                                     f"合约 {int((trading.get('futures_paper') or {}).get('max_open_positions', 5))}"
                                 ),
                             },
@@ -286,9 +285,9 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "手续费",
                                 "value": (
-                                    "Demo/实盘：现货取订单 fills.commission，"
-                                    "合约取 userTrades.commission，计入已实现盈亏；"
-                                    f"本地估算参考 Spot {paper.get('fee_rate', 0.001) * 100:.2f}%"
+                                    "Demo/实盘：合约取 userTrades.commission，计入已实现盈亏；"
+                                    f"本地估算参考 "
+                                    f"{float((trading.get('futures_paper') or {}).get('fee_rate', 0.0004)) * 100:.2f}%"
                                 ),
                             },
                         ],
@@ -299,7 +298,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                     },
                     {
                         "title": "共振买入",
-                        "body": "RESONANCE 共振告警触发买入时，模拟盘只开 Spot 现货仓，合约侧仅监控展示。",
+                        "body": "RESONANCE 共振告警触发时，仅在币安 USDT-M 合约开仓。",
                     },
                 ],
             },
@@ -398,29 +397,8 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "body": (
                             "不追求每单必盈。亏损果断止损（亏小钱）；盈利时结合均线与 K 线分批止盈，"
                             "趋势仍有利则保留底仓，短时脉冲可快进快出扩大优势（赚大钱、抓爆款）。"
-                            "现货偏长线，合约偏短线；热点板块加权；可选小单合约对冲不确定的现货。"
+                            "仅做币安 USDT-M 合约短线；热点板块加权。"
                         ),
-                    },
-                    {
-                        "title": "现货（长线）",
-                        "items": [
-                            {
-                                "label": "止损",
-                                "value": f"{(trading.get('profit_management') or {}).get('spot', {}).get('stop_loss_pct', 8)}%",
-                            },
-                            {
-                                "label": "分批止盈",
-                                "value": "浮盈达标先平一部分，保留底仓",
-                            },
-                            {
-                                "label": "底仓退出",
-                                "value": "均线趋势失效 + 看跌形态时清仓",
-                            },
-                            {
-                                "label": "短时拉升",
-                                "value": "盈利中遇到急拉，先兑现一部分快盈",
-                            },
-                        ],
                     },
                     {
                         "title": "合约（短线）",
@@ -437,14 +415,6 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "label": "均线失效",
                                 "value": "支撑/压力失效优先止损",
                             },
-                            {
-                                "label": "对冲",
-                                "value": (
-                                    "现货分落在不确定带时可小单开空对冲"
-                                    if (trading.get("profit_management") or {}).get("hedge", {}).get("enabled")
-                                    else "默认关闭"
-                                ),
-                            },
                         ],
                     },
                 ],
@@ -457,7 +427,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "title": "第一原则：保住本金",
                         "body": (
                             "风险厌恶：少赚可以，大亏不行。顶部做多、底部开空一律禁止。"
-                            "现货与合约都优先选风险更小的一侧；不确定时宁可空仓。"
+                            "优先选风险更小的一侧；不确定时宁可空仓。"
                         ),
                     },
                     {

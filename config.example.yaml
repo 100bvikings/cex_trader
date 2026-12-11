@@ -6,61 +6,33 @@
 # 首次：cp .env.example .env 后填入上述变量即可启动，无需再改本文件中的密钥。
 
 binance:
-  spot_base_url: "https://api.binance.com"
-  futures_base_url: "https://fapi.binance.com"
+  spot_base_url: https://api.binance.com
+  futures_base_url: https://fapi.binance.com
   request_delay: 0.05
-
 exchanges:
   best_price: false
-  preference: [binance]
+  preference:
+  - binance
   open_on_all: false
   binance:
     enabled: true
   okx:
     enabled: false
     demo: true
-    base_url: "https://www.okx.com"
+    base_url: https://www.okx.com
   bitget:
     enabled: false
     demo: true
-    base_url: "https://api.bitget.com"
-
+    base_url: https://api.bitget.com
 markets:
-  spot:
-    enabled: false
   usdt_m:
     enabled: true
-
 filters:
-  spot:
-    volume_filter_enabled: true
-    min_quote_volume_24h: 1000000
-    max_quote_volume_24h: 500000000
-    exclude_symbols: [USDCUSDT, FDUSDUSDT, TUSDUSDT]
   usdt_m:
     volume_filter_enabled: false
     min_quote_volume_24h: 1000000
     exclude_symbols: []
-
 pump:
-  spot:
-    rolling_1m:
-      min_price_change_pct: 2.0
-      min_volume_ratio: 1.8
-    rolling_5m:
-      min_price_change_pct: 4.0
-      min_volume_ratio: 1.8
-    kline_15m:
-      min_price_change_pct: 8.0
-      min_volume_ratio: 1.5
-    kline_1h:
-      min_price_change_pct: 18.0
-      min_volume_ratio: 1.5
-    kline_4h:
-      min_price_change_pct: 25.0
-      min_volume_ratio: 1.3
-    kline_24h:
-      min_price_change_pct: 100.0
   usdt_m:
     rolling_1m:
       min_price_change_pct: 5.0
@@ -76,48 +48,54 @@ pump:
       min_volume_ratio: 1.8
     kline_24h:
       min_price_change_pct: 60.0
-
 listing:
   poll_interval_seconds: 180
   new_listing_hours: 4
   keywords:
-    en: ["Will List", "Listing", "Launch", "Seed Tag", "Open Trading"]
-    zh: ["上线", "开放交易", "种子标签", "上市", "即将上线"]
-
-# Upbit 上币公告 → 币安强制开仓（忽略评分/指标；平仓仍走现有逻辑）
+    en:
+    - Will List
+    - Listing
+    - Launch
+    - Seed Tag
+    - Open Trading
+    zh:
+    - 上线
+    - 开放交易
+    - 种子标签
+    - 上市
+    - 即将上线
 upbit:
   enabled: true
-  # 公告页无官方严限频；CDN max-age≈1s，5s 轮询足够安全
   poll_interval_seconds: 5
   category: trade
   per_page: 20
-  # false：只盯上币 ticker（如 JOE），不关心 Upbit 是 KRW/BTC/USDT；再去各所查可用性择优开仓
   require_krw_market: false
-  open_spot: false
   open_futures: true
   telegram_alert: true
   fetch_retries: 2
   impersonate: chrome120
-  # VPS 被 Cloudflare 硬拦时填代理，或设 UPBIT_HTTPS_PROXY
-  proxy: ""
+  proxy: ''
   error_backoff_max_seconds: 300
   seen_path: data/seen_upbit_announcements.json
   x:
     enabled: true
     username: Official_Upbit
-    user_id: "1641009608822231041"
+    user_id: '1641009608822231041'
     poll_interval_seconds: 15
     telegram_fallback: true
     telegram_channel: upbit_news
     jina_fallback: true
-    bearer_token: ""
+    bearer_token: ''
     seen_path: data/seen_upbit_x_posts.json
-
 indicators:
   rsi_period: 14
-  macd: [12, 26, 9]
-  ema: [20, 50]
-
+  macd:
+  - 12
+  - 26
+  - 9
+  ema:
+  - 20
+  - 50
 scoring:
   alert_min_score: 55
   strong_alert_min_score: 72
@@ -126,16 +104,23 @@ scoring:
   debug_log_c_level: true
   entry_quality:
     enabled: true
-    # 主轴：旧泵动力分 → 入场质量（约 60→96，100→58）
     remap_anchors:
-      - [0, 0]
-      - [40, 48]
-      - [50, 68]
-      - [60, 96]
-      - [70, 88]
-      - [80, 72]
-      - [90, 62]
-      - [100, 58]
+    - - 0
+      - 0
+    - - 40
+      - 48
+    - - 50
+      - 68
+    - - 60
+      - 96
+    - - 70
+      - 88
+    - - 80
+      - 72
+    - - 90
+      - 62
+    - - 100
+      - 58
     rsi_ideal_low: 45
     rsi_ideal_high: 65
     rsi_ideal_bonus: 6
@@ -153,27 +138,17 @@ scoring:
     momentum_chase_penalty: -5
     tweak_floor: -12
     tweak_ceiling: 8
-
   bonuses:
     multi_window: 10
     momentum_volume_sync: 8
-
   weights:
-    spot:
-      momentum: 0.25
-      volume_price: 0.25
-      technical: 0.20
-      chip_leverage: 0.10
-      catalyst: 0.15
-      flow: 0.05
     usdt_m:
-      momentum: 0.20
-      volume_price: 0.20
+      momentum: 0.2
+      volume_price: 0.2
       technical: 0.15
       chip_leverage: 0.25
-      catalyst: 0.10
-      flow: 0.10
-
+      catalyst: 0.1
+      flow: 0.1
   dimensions:
     momentum:
       max_scores:
@@ -189,8 +164,16 @@ scoring:
       taker_buy_ratio_bullish: 0.52
       taker_buy_ratio_bearish: 0.45
       obv_lookback: 6
-      volume_ratio_tiers: [1.5, 2.0, 3.0, 5.0]
-      volume_ratio_scores: [10, 18, 28, 35]
+      volume_ratio_tiers:
+      - 1.5
+      - 2.0
+      - 3.0
+      - 5.0
+      volume_ratio_scores:
+      - 10
+      - 18
+      - 28
+      - 35
     technical:
       penalty_rsi_above: 85
       penalty_rsi_above_points: -20
@@ -294,31 +277,22 @@ scoring:
             trough_tolerance_pct: 1.5
             min_trough_separation: 3
     chip_leverage:
-      spot:
-        large_trade_usdt_threshold: 10000
       usdt_m:
         funding_rate_hot: 0.001
         oi_change_1h_bullish: 0.15
     catalyst:
-      s_grade_triggers: [LISTING_ANNOUNCE, LISTING_LIVE, UPBIT_LISTING]
+      s_grade_triggers:
+      - LISTING_ANNOUNCE
+      - LISTING_LIVE
+      - UPBIT_LISTING
       new_listing_bonus: 35
       keyword_bonus: 15
     flow:
       gainer_rank_top: 10
       gainer_rank_top3_bonus: 15
-
   sell:
     alert_min_score: 40
     strong_alert_min_score: 55
-    weights:
-      spot:
-        momentum: 0.30
-        volume_price: 0.25
-        technical: 0.25
-        chip_leverage: 0.10
-        catalyst: 0.05
-        flow: 0.05
-
   sell_risk:
     take_profit_pct: 30
     stop_loss_pct: 8
@@ -332,10 +306,9 @@ scoring:
       max_pnl_pct: 1.0
     ema_death_cross:
       enabled: true
-      interval: "1d"
+      interval: 1d
       fast_period: 20
       slow_period: 50
-
 alerts:
   cooldown_minutes: 30
   debug_log_c_level: true
@@ -345,32 +318,32 @@ alerts:
     bonus_score: 15
     min_score_each_side: 50
     suppress_individual: true
-
 backtest:
-  default_interval: "5m"
+  default_interval: 5m
   max_candles_per_request: 1500
   replay_speed: 0
-  report_dir: "data/backtest_reports"
+  report_dir: data/backtest_reports
   sweep:
     enabled: false
     param_grid:
-      pump.spot.rolling_5m.min_price_change_pct: [6, 8, 10, 12]
-      scoring.alert_min_score: [40, 50, 60]
-    optimize_for: "win_rate"
-
+      scoring.alert_min_score:
+      - 40
+      - 50
+      - 60
+    optimize_for: win_rate
 trading:
   enabled: true
-  # Live 监控只走交易所：binance_demo | live（密钥见 .env.example；不再支持本地 paper 开仓）
-  mode: "binance_demo"
-  # 可选：总盈亏基准本金（含 USDT+USDC+合约）。不填则自动读交易所全权益
-  # exchange_baseline_usdt: 15000
+  mode: binance_demo
   buy_triggers:
-    alert_levels: [A]
-    alert_types: [PUMP_USDT_M]
+    alert_levels:
+    - A
+    alert_types:
+    - PUMP_USDT_M
     min_score: 72
     s_grade_always_buy: false
     s_grade_buy_types: []
-    force_open_alert_types: [UPBIT_LISTING]
+    force_open_alert_types:
+    - UPBIT_LISTING
     require_1h_confirm: true
     min_change_1h_pct: 5.0
     max_rsi: 80
@@ -378,31 +351,27 @@ trading:
     repeat_alert_hours: 12
     repeat_pullback_4h_pct: 2.0
   paper:
-    # 交易所读失败时的展示/基准回退；开仓仓位参数见 fixed_usdt 等
     initial_balance_usdt: 10000
-    position_size_mode: "fixed_usdt"
+    position_size_mode: fixed_usdt
     fixed_usdt: 500
     max_open_positions: 5
     max_position_per_symbol: 1
     fee_rate: 0.001
-  # 满仓时：更好分数/形态可替换盈利最低的仓
   replace_when_full:
     enabled: true
     min_new_score: 70
     score_edge: 0
-  # 多周期：4h 定大趋势，1h 找点位；保住本金，禁止顶部做多/底部开空
   mtf:
     enabled: true
-    trend_interval: "4h"
-    entry_interval: "1h"
+    trend_interval: 4h
+    entry_interval: 1h
     require_htf_align: true
     block_top_long: true
     block_bottom_short: false
     scalp_allow_against_htf: true
     allow_htf_alone_entry: false
     trend_ma_period: 25
-    trend_ma_kind: "sma"
-  # 急跌锤子快反弹 / 急拉见顶快回撤（短线快进快出，默认缩小仓位）
+    trend_ma_kind: sma
   scalp_reversal:
     enabled: true
     default_max_hold_hours: 4
@@ -410,7 +379,9 @@ trading:
       enabled: true
       lookback_bars: 6
       min_drop_pct: 5
-      patterns: [hammer, long_lower_shadow]
+      patterns:
+      - hammer
+      - long_lower_shadow
       min_lower_shadow_body_ratio: 2.5
       max_hold_hours: 4
       size_mult: 0.6
@@ -418,41 +389,26 @@ trading:
       enabled: true
       lookback_bars: 6
       min_rally_pct: 5
-      patterns: [shooting_star, long_upper_shadow, dark_cloud_cover]
+      patterns:
+      - shooting_star
+      - long_upper_shadow
+      - dark_cloud_cover
       max_hold_hours: 4
       size_mult: 0.6
-  # 盈利管理：亏小钱赚大钱；现货偏长线、合约偏短线
   profit_management:
-    spot:
-      style: swing
-      stop_loss_pct: 8
-      take_profit_ladder:
-        enabled: true
-        levels:
-          - {pnl_pct: 12, close_pct: 30}
-          - {pnl_pct: 25, close_pct: 30}
-      keep_core_pct: 40
-      core_exit_require_ma_and_pattern: true
-      core_exit_min_pnl_pct: -1
-      core_ma_period: 25
-      core_ma_kind: sma
-      spike_scalp:
-        enabled: true
-        min_pnl_pct: 5
-        lookback_bars: 3
-        long_spike_pct: 8
-        close_pct: 25
     futures:
       style: short_term
       stop_loss_pct: 4
       max_hold_hours: 24
-      patrol_interval: "15m"
+      patrol_interval: 15m
       patrol_kline_limit: 80
       take_profit_ladder:
         enabled: true
         levels:
-          - {pnl_pct: 6, close_pct: 40}
-          - {pnl_pct: 12, close_pct: 30}
+        - pnl_pct: 6
+          close_pct: 40
+        - pnl_pct: 12
+          close_pct: 30
       keep_core_pct: 30
       core_exit_require_ma_and_pattern: true
       core_exit_min_pnl_pct: -1
@@ -472,17 +428,11 @@ trading:
       min_avg_change_pct: 3
       score_bonus: 8
       size_mult: 1.15
-    hedge:
-      enabled: false
-      min_spot_score: 58
-      max_spot_score: 72
-      futures_margin_usdt: 50
-      hedge_side: SHORT
   futures_paper:
     enabled: true
     initial_balance_usdt: 0
     default_leverage: 5
-    margin_type: "ISOLATED"
+    margin_type: ISOLATED
     fixed_margin_usdt: 200
     max_open_positions: 5
     fee_rate: 0.0004
@@ -492,28 +442,35 @@ trading:
     funding_enabled: true
     funding_check_seconds: 60
     open_triggers:
-      # 多空同时启用，不设方向偏好；由市场信号决定
       long:
         enabled: true
-        modes: [alert_follow, technical]
-        alert_types: [PUMP_USDT_M, RESONANCE]
-        alert_levels: [A, S]
+        modes:
+        - alert_follow
+        - technical
+        alert_types:
+        - PUMP_USDT_M
+        - RESONANCE
+        alert_levels:
+        - A
+        - S
         min_score: 72
       short:
         enabled: true
-        # 开空只走技术：4h 确认下跌趋势 + 1h 技术形态（不再用泵后 N 小时回撤）
-        modes: [technical]
+        modes:
+        - technical
         mode: technical
-        # 以下泵后衰竭参数保留但默认不启用（modes 不含 exhaustion）
-        pump_alert_types: [PUMP_USDT_M, RESONANCE]
+        pump_alert_types:
+        - PUMP_USDT_M
+        - RESONANCE
         pump_lookback_hours: 0
         min_pump_score: 55
         pullback_pct: 8
-    # 技术共振开仓：必须均线结构 + K 线形态同时满足
     technical:
       enabled: true
-      interval: "1h"
-      intervals: ["1h", "4h"]
+      interval: 1h
+      intervals:
+      - 1h
+      - 4h
       kline_limit: 140
       cooldown_minutes: 45
       require_ma_and_pattern: true
@@ -525,10 +482,13 @@ trading:
         enabled: true
       ma:
         enabled: true
-        kind: "sma"
+        kind: sma
         key_period: 25
         slow_key_period: 99
-        triple_periods: [7, 25, 99]
+        triple_periods:
+        - 7
+        - 25
+        - 99
         pullback_long: true
         pullback_touch_tol_pct: 1.2
         pullback_break_tol_pct: 0.15
@@ -551,7 +511,10 @@ trading:
       fibonacci:
         enabled: true
         lookback_bars: 48
-        levels: [0.382, 0.5, 0.618]
+        levels:
+        - 0.382
+        - 0.5
+        - 0.618
         tolerance_pct: 0.4
       rsi:
         enabled: true
@@ -566,7 +529,6 @@ trading:
         shrink_decline_long: true
         dry_up_rise_short: true
     risk:
-      # 开仓即止损；细档位见 profit_management.futures
       stop_loss_pct: 4
       take_profit_pct: 9000
       trailing_stop_pct: 10
@@ -575,54 +537,50 @@ trading:
       hard_rules_override: true
       ma_invalidation:
         enabled: true
-        interval: "1h"
+        interval: 1h
         period: 25
-        kind: "sma"
+        kind: sma
         break_tol_pct: 0.3
         kline_limit: 80
   live:
     enabled: false
-    api_key: ""
-    api_secret: ""
-    spot_enabled: false
+    api_key: ''
+    api_secret: ''
     usdt_m_enabled: true
-    require_env_confirm: "LIVE_TRADING_CONFIRM=YES"
-
+    require_env_confirm: LIVE_TRADING_CONFIRM=YES
+  exchange_baseline_usdt: 5000
 onchain:
   enabled: false
-  provider: "the_graph"
+  provider: the_graph
   timeout_seconds: 10
   cache_ttl_seconds: 3600
   the_graph:
-    endpoint: ""
-    api_key: ""
+    endpoint: ''
+    api_key: ''
   custom:
-    base_url: ""
+    base_url: ''
   scoring:
     top100_pct_above_90: -15
     top100_pct_above_95: -25
-
 telegram:
   enabled: true
-  # bot_token / chat_id 请用环境变量 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
-  notify_levels: [S, A, B]
-  # 默认只推开仓/平仓；设 notify_alerts: true 可恢复评分信号推送
+  notify_levels:
+  - S
+  - A
+  - B
   notify_alerts: false
   notify_trades: true
-
 websocket:
   reconnect_delay_seconds: 5
-  spot_url: "wss://stream.binance.com:9443/ws/!miniTicker@arr"
-  futures_url: "wss://fstream.binance.com/ws/!ticker@arr"
-
+  futures_url: wss://fstream.binance.com/ws/!ticker@arr
 runtime:
-  db_path: "data/trades.db"
-  log_dir: "logs"
+  db_path: data/trades.db
+  log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  buy_alert_kline_interval: "4h"
-  sell_alert_kline_interval: "1h"
-  position_patrol_kline_interval: "1h"
+  buy_alert_kline_interval: 4h
+  sell_alert_kline_interval: 1h
+  position_patrol_kline_interval: 1h
   market_quotes_refresh_seconds: 15
   market_stats_seconds: 600
   market_stats_top_symbols: 150
@@ -658,44 +616,20 @@ runtime:
   internal_api_port: 8081
   monitor_internal_url: http://monitor:8081
   event_forward_url: http://api:8000/internal/events
-  # internal_api_secret 请用环境变量 INTERNAL_API_SECRET
-
 dashboard:
   enabled: true
-  api_host: "0.0.0.0"
+  api_host: 0.0.0.0
   api_port: 8000
   cors_origins:
-  - "*"
+  - '*'
   auth:
     enabled: true
-    # username / password 请用环境变量 DASHBOARD_USERNAME / DASHBOARD_PASSWORD
-
 analysis:
-  db_path: "data/trades.db"
+  db_path: data/trades.db
   alert_log_enabled: true
   alert_log_include_c_level: false
-
 aggressive_mode:
   enabled: false
-  pump:
-    spot:
-      rolling_1m:
-        min_price_change_pct: 1.5
-        min_volume_ratio: 1.5
-      rolling_5m:
-        min_price_change_pct: 3.0
-        min_volume_ratio: 1.5
-      kline_15m:
-        min_price_change_pct: 6.0
-        min_volume_ratio: 1.3
-      kline_1h:
-        min_price_change_pct: 12.0
-        min_volume_ratio: 1.3
-      kline_4h:
-        min_price_change_pct: 18.0
-        min_volume_ratio: 1.2
-      kline_24h:
-        min_price_change_pct: 200.0
   scoring:
     alert_min_score: 42
     strong_alert_min_score: 52
@@ -708,10 +642,13 @@ aggressive_mode:
       strong_alert_min_score: 55
   trading:
     buy_triggers:
-      alert_levels: [A]
-      alert_types: [PUMP_USDT_M]
+      alert_levels:
+      - A
+      alert_types:
+      - PUMP_USDT_M
       min_score: 72
-      force_open_alert_types: [UPBIT_LISTING]
+      force_open_alert_types:
+      - UPBIT_LISTING
       require_1h_confirm: true
       min_change_1h_pct: 5.0
       max_rsi: 80
@@ -747,7 +684,7 @@ aggressive_mode:
       max_pnl_pct: 1.0
     ema_death_cross:
       enabled: true
-      interval: "1d"
+      interval: 1d
       fast_period: 20
       slow_period: 50
   alerts:

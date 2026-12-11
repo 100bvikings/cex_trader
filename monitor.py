@@ -2475,16 +2475,19 @@ class LiveMonitor:
                 "spot_alts": 0.0,
                 "usdt_m": round(fut_equity, 2),
                 "includes_stables": False,
-                "version": 3,
+                "version": 4,
             }
 
         fut_equity = float(snap.get("usdt_m") or snap.get("equity") or 0)
-        total = fut_equity
+        # 配置优先：合约初始本金（如 Demo 5000），不再用含现货的旧 15000
+        total = cfg_baseline_f if cfg_baseline_f > 0 else fut_equity
 
-        need_write = force_reset or existing_eq <= 0 or existing_ver < 3
-        if cfg_baseline_f > 0 and (force_reset or existing_eq <= 0 or existing_ver < 3):
-            total = cfg_baseline_f
-            need_write = True
+        need_write = (
+            force_reset
+            or existing_eq <= 0
+            or existing_ver < 4
+            or (cfg_baseline_f > 0 and abs(existing_eq - cfg_baseline_f) > 0.5)
+        )
 
         if need_write:
             payload = {
@@ -2493,9 +2496,9 @@ class LiveMonitor:
                 "spot_usdt": 0.0,
                 "spot_stables_ex_usdt": 0.0,
                 "spot_alts": 0.0,
-                "usdt_m": round(fut_equity, 2),
+                "usdt_m": round(fut_equity if fut_equity > 0 else total, 2),
                 "includes_stables": False,
-                "version": 3,
+                "version": 4,
                 "mode": trading_mode(self.config),
                 "forced_reset": force_reset,
                 "config_override": cfg_baseline_f if cfg_baseline_f > 0 else None,
@@ -2508,7 +2511,7 @@ class LiveMonitor:
                 exchange="binance",
             )
             logger.info(
-                "Exchange equity baseline set to %.2f U (futures-only)",
+                "Exchange equity baseline set to %.2f U (futures-only v4)",
                 total,
             )
 

@@ -750,15 +750,15 @@ class Database:
         *,
         run_id: str = "live",
         since: str | None = None,
-        wallet: str = "spot",
+        wallet: str = "usdt_m",
         exchange: str = "binance",
     ) -> float:
         sql = """SELECT COALESCE(SUM(delta_usdt), 0) AS total
                  FROM account_snapshots
                  WHERE run_id=? AND event IN ('deposit', 'withdraw')
-                   AND COALESCE(wallet, 'spot')=?
+                   AND COALESCE(wallet, 'usdt_m')=?
                    AND LOWER(COALESCE(exchange, 'binance'))=?"""
-        params: list[Any] = [run_id, wallet or "spot", (exchange or "binance").lower()]
+        params: list[Any] = [run_id, wallet or "usdt_m", (exchange or "binance").lower()]
         if since:
             sql += " AND timestamp >= ?"
             params.append(since)

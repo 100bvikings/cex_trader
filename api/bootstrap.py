@@ -97,7 +97,10 @@ def build_dashboard_summary(
             config=config,
             monitor_ref=monitor_ref,
         )
-        net_cash_adj = db.sum_cash_adjustments(conn, run_id="live")
+        # 仅统计合约钱包出入金，避免旧现货 deposit/withdraw 扭曲总盈亏
+        net_cash_adj = db.sum_cash_adjustments(
+            conn, run_id="live", wallet="usdt_m"
+        )
 
     health = monitor_ref.health() if monitor_ref else {}
     aggressive = bool(monitor_ref and getattr(monitor_ref, "aggressive", False))
