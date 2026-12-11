@@ -20,11 +20,8 @@ DB_CANDIDATES = [
     Path("data/trading.db"),
 ]
 
-# 价格%阈值（与旧/新阶梯对照）
 TP1_OLD = 4.0
 TP1_NEW = 2.0
-TP2 = 6.0
-SPIKE_MIN = 2.0
 
 
 def _parse_ts(v: Any) -> datetime | None:
@@ -48,7 +45,6 @@ def _parse_ts(v: Any) -> datetime | None:
 
 
 def _fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int) -> list[list[Any]]:
-    """公共合约 K 线（不依赖 Demo 权限）。"""
     out: list[list[Any]] = []
     cursor = start_ms
     while cursor < end_ms and len(out) < 1500:
@@ -61,9 +57,6 @@ def _fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int) -> lis
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 batch = json.loads(resp.read().decode())
-        except urllib.error.HTTPError as exc:
-            print(f"  kline HTTP {exc.code} {symbol} {interval}")
-            break
         except Exception as exc:
             print(f"  kline fail {symbol}: {exc}")
             break
@@ -81,11 +74,7 @@ def _fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int) -> lis
     return out
 
 
-def _mfe_mae(
-    side: str,
-    entry: float,
-    klines: list[list[Any]],
-) -> dict[str, float]:
+def _mfe_mae(side: str, entry: float, klines: list[list[Any]]) -> dict[str, float]:
     if entry <= 0 or not klines:
         return {"mfe_pct": 0.0, "mae_pct": 0.0, "peak": entry, "trough": entry}
     highs = [float(k[2]) for k in klines]
@@ -98,34 +87,7 @@ def _mfe_mae(
     else:
         mfe = (peak - entry) / entry * 100
         mae = (entry - trough) / entry * 100
-    return {
-        "mfe_pct": round(mfe, 2),
-        "mae_pct": round(mae, 2),
-        "peak": peak,
-        "trough": trough,
-    }
-
-
-def _path_after_first_partial(
-    side: str,
-    entry: float,
-    first_partial_ts: datetime | None,
-    exit_ts: datetime | None,
-    klines: list[list[Any]],
-) -> dict[str, float]:
-    """第一笔分批后到完全平仓之间，价格还能走多远（放盈利空间）。"""
-    if not first_partial_ts or not klines or entry <= 0:
-        return {"post_partial_mfe_pct": 0.0, "post_partial_bars": 0}
-    t0 = int(first_partial_ts.timestamp() * 1000)
-    t1 = int(exit_ts.timestamp() * 1000) if exit_ts else 10**15
-    slice_k = [k for k in klines if t0 <= int(k[0]) <= t1]
-    if not slice_k:
-        return {"post_partial_mfe_pct": 0.0, "post_partial_bars": 0}
-    stats = _mfe_mae(side, entry, slice_k)
-    return {
-        "post_partial_mfe_pct": stats["mfe_pct"],
-        "post_partial_bars": len(slice_k),
-    }
+    return {"mfe_pct": round(mfe, 2), "mae_pct": round(mae, 2), "peak": peak, "trough": trough}
 
 
 def main() -> None:
@@ -139,122 +101,184 @@ def main() -> None:
     def rows(sql: str, args=()):
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 合约平仓流水（有真实成交 id）
+    # 调试：成交侧分布
+    print("\n=== debug close aggregates")
+    for r in rows(
+        """
+        SELECT side, COUNT(*) n,
+               SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+               SUM(CASE WHEN pnl_usdt<=0 THEN 1 ELSE 0 END) losses,
+               ROUND(SUM(COALESCE(pnl_usdt,0)),2) net
+        FROM trade_records
+        WHERE market='usdt_m'
+          AND side IN ('close_long','close_short','sell')
+          AND mode IN ('binance_demo','live','live_futures','venue','paper')
+        GROUP BY side
+        """
+    ):
+        print(" ", r)
+
+    print("\n=== debug modes on usdt_m closes")
+    for r in rows(
+        """
+        SELECT mode, COUNT(*) n,
+               SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) pos_legs,
+               ROUND(SUM(COALESCE(pnl_usdt,0)),2) net
+        FROM trade_records
+        WHERE market='usdt_m' AND side LIKE 'close%'
+        GROUP BY mode ORDER BY n DESC
+        """
+    ):
+        print(" ", r)
+
     closes = rows(
         """
         SELECT id, symbol, side, alert_type, alert_level, score, price, quantity,
                cost_usdt, fee_usdt, pnl_usdt, pnl_pct, position_id, signal_time,
                exchange_order_id, mode, exchange
         FROM trade_records
-        WHERE mode IN ('binance_demo','live','live_futures','venue')
-          AND market='usdt_m'
+        WHERE market='usdt_m'
           AND side IN ('close_long','close_short')
           AND pnl_usdt IS NOT NULL
-          AND exchange_order_id IS NOT NULL
-          AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
-        ORDER BY signal_time DESC, id DESC
-        LIMIT 800
+          AND mode IN ('binance_demo','live','live_futures','venue')
+        ORDER BY signal_time ASC, id ASC
         """
     )
-    print(f"=== futures closes scanned={len(closes)}")
+    print(f"\n=== futures closes={len(closes)}")
+    pos_legs = [c for c in closes if float(c.get("pnl_usdt") or 0) > 0]
+    print(f"=== profitable close legs={len(pos_legs)} sum={sum(float(c['pnl_usdt']) for c in pos_legs):+.1f}U")
 
-    by_pos: dict[Any, list[dict]] = defaultdict(list)
+    # 全部相关开仓（不要求 exchange_order_id）
+    opens = rows(
+        """
+        SELECT id, symbol, side, alert_type, alert_level, score, price, quantity,
+               cost_usdt, fee_usdt, position_id, signal_time, exchange_order_id,
+               score_breakdown, mode
+        FROM trade_records
+        WHERE market='usdt_m'
+          AND side IN ('buy','open_long','open_short')
+        ORDER BY signal_time ASC, id ASC
+        """
+    )
+    opens_by_pos: dict[Any, list] = defaultdict(list)
+    for o in opens:
+        opens_by_pos[o.get("position_id")].append(o)
+    print(f"=== opens={len(opens)} distinct_pos={len(opens_by_pos)}")
+
+    pos_meta: dict[Any, dict] = {}
+    try:
+        for p in rows(
+            """
+            SELECT id, symbol, status, entry_price, peak_price, trough_price,
+                   entry_time, exit_time, position_side, margin_usdt, leverage,
+                   quantity
+            FROM positions WHERE market='usdt_m'
+            """
+        ):
+            pos_meta[p["id"]] = p
+        print(f"=== positions usdt_m={len(pos_meta)}")
+    except Exception as exc:
+        print("positions skip:", exc)
+
+    by_pos: dict[Any, list] = defaultdict(list)
     for c in closes:
         by_pos[c.get("position_id")].append(c)
 
-    # 配对开仓
-    opens_by_pos: dict[Any, list[dict]] = {}
-    pos_ids = [p for p in by_pos.keys() if p is not None]
-    if pos_ids:
-        qmarks = ",".join("?" * len(pos_ids))
-        opens = rows(
-            f"""
-            SELECT id, symbol, side, alert_type, alert_level, score, price, quantity,
-                   cost_usdt, fee_usdt, position_id, signal_time, exchange_order_id,
-                   score_breakdown
-            FROM trade_records
-            WHERE position_id IN ({qmarks})
-              AND side IN ('buy','open_long','open_short')
-            ORDER BY signal_time ASC, id ASC
-            """,
-            tuple(pos_ids),
-        )
-        for o in opens:
-            opens_by_pos.setdefault(o["position_id"], []).append(o)
+    null_pos = sum(1 for c in closes if c.get("position_id") is None)
+    print(f"=== closes missing position_id={null_pos}")
 
-    # positions 表极值
-    pos_meta: dict[Any, dict] = {}
-    try:
-        if pos_ids:
-            qmarks = ",".join("?" * len(pos_ids))
-            for p in rows(
-                f"""
-                SELECT id, symbol, status, entry_price, peak_price, trough_price,
-                       entry_time, exit_time, position_side, margin_usdt, leverage,
-                       quantity
-                FROM positions WHERE id IN ({qmarks})
-                """,
-                tuple(pos_ids),
-            ):
-                pos_meta[p["id"]] = p
-    except Exception as exc:
-        print("positions meta skip:", exc)
-
-    # 聚合每仓净盈亏
     roundtrips: list[dict[str, Any]] = []
     for pid, cs in by_pos.items():
+        if pid is None:
+            continue
         net = sum(float(x.get("pnl_usdt") or 0) for x in cs)
-        if net <= 0:
-            continue
         os_ = opens_by_pos.get(pid) or []
-        if not os_:
-            continue
-        o0 = os_[0]
-        side = "SHORT" if "short" in str(o0.get("side") or "").lower() else "LONG"
-        if str(cs[0].get("side") or "").endswith("short"):
+        meta = pos_meta.get(pid) or {}
+
+        # 入场价：开仓成交 > positions 表
+        entry = 0.0
+        entry_ts = None
+        side = "LONG"
+        score = None
+        open_type = None
+        if os_:
+            o0 = os_[0]
+            entry = float(o0.get("price") or 0)
+            entry_ts = _parse_ts(o0.get("signal_time"))
+            score = o0.get("score")
+            open_type = o0.get("alert_type")
+            if "short" in str(o0.get("side") or "").lower():
+                side = "SHORT"
+        if entry <= 0 and meta:
+            entry = float(meta.get("entry_price") or 0)
+            entry_ts = entry_ts or _parse_ts(meta.get("entry_time"))
+            side = str(meta.get("position_side") or side).upper()
+            if side not in ("LONG", "SHORT"):
+                side = "LONG"
+        if entry <= 0:
+            # 从首笔平仓反推不可靠，跳过 MFE 但仍记结构
+            entry = 0.0
+        if str(cs[-1].get("side") or "").endswith("short"):
             side = "SHORT"
-        entry = float(o0.get("price") or 0)
-        entry_ts = _parse_ts(o0.get("signal_time"))
+
         exit_ts = max((_parse_ts(c.get("signal_time")) for c in cs), default=None)
         hold_h = None
         if entry_ts and exit_ts:
             hold_h = round((exit_ts - entry_ts).total_seconds() / 3600, 2)
-        types = [str(c.get("alert_type") or "") for c in sorted(cs, key=lambda x: x["id"])]
-        has_partial = any("PARTIAL" in t or "SPIKE" in t for t in types)
-        first_partial = None
-        for c in sorted(cs, key=lambda x: x["id"]):
+        types = [str(c.get("alert_type") or "") for c in cs]
+        has_partial = any(("PARTIAL" in t) or ("SPIKE" in t) for t in types)
+        first_partial_ts = None
+        first_partial_px = None
+        for c in cs:
             t = str(c.get("alert_type") or "")
             if "PARTIAL" in t or "SPIKE" in t:
-                first_partial = _parse_ts(c.get("signal_time"))
+                first_partial_ts = _parse_ts(c.get("signal_time"))
+                first_partial_px = float(c.get("price") or 0)
                 break
-        meta = pos_meta.get(pid) or {}
-        peak = float(meta.get("peak_price") or 0) or None
-        trough = float(meta.get("trough_price") or 0) or None
-        db_peak_pnl = None
-        if peak and entry > 0:
-            if side == "SHORT" and trough:
-                db_peak_pnl = (entry - trough) / entry * 100
-            elif side == "LONG":
-                db_peak_pnl = (peak - entry) / entry * 100
-        # 加权均出场价
         qty_sum = sum(float(c.get("quantity") or 0) for c in cs)
-        if qty_sum > 0:
-            exit_px = sum(float(c.get("price") or 0) * float(c.get("quantity") or 0) for c in cs) / qty_sum
-        else:
-            exit_px = float(cs[0].get("price") or 0)
-        if entry > 0:
+        exit_px = (
+            sum(float(c.get("price") or 0) * float(c.get("quantity") or 0) for c in cs) / qty_sum
+            if qty_sum > 0
+            else float(cs[-1].get("price") or 0)
+        )
+        realized_price_pct = 0.0
+        if entry > 0 and exit_px > 0:
             realized_price_pct = (
                 (entry - exit_px) / entry * 100 if side == "SHORT" else (exit_px - entry) / entry * 100
             )
-        else:
-            realized_price_pct = 0.0
+        peak = float(meta.get("peak_price") or 0) or None
+        trough = float(meta.get("trough_price") or 0) or None
+        db_peak_pnl = None
+        if entry > 0:
+            if side == "SHORT" and trough:
+                db_peak_pnl = (entry - trough) / entry * 100
+            elif side == "LONG" and peak:
+                db_peak_pnl = (peak - entry) / entry * 100
+
+        # 分批腿盈利 vs 最终腿
+        leg_pnls = [float(c.get("pnl_usdt") or 0) for c in cs]
+        trim_pnl = sum(
+            float(c.get("pnl_usdt") or 0)
+            for c in cs
+            if ("PARTIAL" in str(c.get("alert_type") or ""))
+            or ("SPIKE" in str(c.get("alert_type") or ""))
+        )
+        final_pnl = sum(
+            float(c.get("pnl_usdt") or 0)
+            for c in cs
+            if ("PARTIAL" not in str(c.get("alert_type") or ""))
+            and ("SPIKE" not in str(c.get("alert_type") or ""))
+        )
+
         roundtrips.append(
             {
                 "position_id": pid,
-                "symbol": o0.get("symbol"),
+                "symbol": (os_[0].get("symbol") if os_ else None)
+                or meta.get("symbol")
+                or cs[0].get("symbol"),
                 "side": side,
-                "score": o0.get("score"),
-                "open_type": o0.get("alert_type"),
+                "score": score,
+                "open_type": open_type,
                 "entry": entry,
                 "entry_ts": entry_ts,
                 "exit_ts": exit_ts,
@@ -263,107 +287,152 @@ def main() -> None:
                 "net_pnl": round(net, 2),
                 "close_types": types,
                 "has_partial": has_partial,
-                "first_partial_ts": first_partial,
+                "first_partial_ts": first_partial_ts,
+                "first_partial_px": first_partial_px,
                 "db_peak_pnl": round(db_peak_pnl, 2) if db_peak_pnl is not None else None,
                 "realized_price_pct": round(realized_price_pct, 2),
                 "n_closes": len(cs),
-                "margin": float(o0.get("cost_usdt") or meta.get("margin_usdt") or 0),
+                "has_open": bool(os_),
+                "trim_pnl": round(trim_pnl, 2),
+                "final_pnl": round(final_pnl, 2),
+                "max_leg": round(max(leg_pnls), 2) if leg_pnls else 0.0,
             }
         )
 
-    roundtrips.sort(key=lambda r: r["net_pnl"], reverse=True)
-    print(f"=== profitable roundtrips={len(roundtrips)}")
-
-    # 结构统计（K 线前）
-    n = len(roundtrips)
-    n_partial = sum(1 for r in roundtrips if r["has_partial"])
+    wins = [r for r in roundtrips if r["net_pnl"] > 0]
+    losses = [r for r in roundtrips if r["net_pnl"] <= 0]
+    wins.sort(key=lambda r: r["net_pnl"], reverse=True)
+    print(f"\n=== roundtrips={len(roundtrips)} wins={len(wins)} losses={len(losses)}")
     print(
-        f"\n=== structure: with PARTIAL/SPIKE={n_partial}/{n} "
-        f"({(100*n_partial/n if n else 0):.0f}%)"
+        f"=== win sum={sum(r['net_pnl'] for r in wins):+.1f}U "
+        f"loss sum={sum(r['net_pnl'] for r in losses):+.1f}U"
+    )
+
+    n = len(wins)
+    n_partial = sum(1 for r in wins if r["has_partial"])
+    print(
+        f"\n=== WIN structure: PARTIAL/SPIKE={n_partial}/{n} "
+        f"({(100 * n_partial / n) if n else 0:.0f}%)"
     )
     type_counts: dict[str, int] = defaultdict(int)
-    for r in roundtrips:
+    for r in wins:
         for t in set(r["close_types"]):
             type_counts[t] += 1
-    print("close alert_type coverage (positions containing type):")
+    print("win positions containing alert_type:")
     for t, c in sorted(type_counts.items(), key=lambda kv: -kv[1]):
         print(f"  {t}: {c}")
 
-    # 取盈利 TOP + 中位样本做 K 线 MFE
-    sample = roundtrips[:18]
-    if len(roundtrips) > 25:
-        mid = len(roundtrips) // 2
-        for r in roundtrips[mid - 2 : mid + 3]:
-            if r not in sample:
-                sample.append(r)
+    # 有分批但最终腿亏回去（赢家变小）
+    giveback_wins = [
+        r
+        for r in wins
+        if r["has_partial"] and r["final_pnl"] < 0 and r["trim_pnl"] > 0
+    ]
+    print(
+        f"\n=== wins where trim>0 but final leg <0 (gave back on remainder): "
+        f"{len(giveback_wins)}/{n}"
+    )
+    for r in sorted(giveback_wins, key=lambda x: x["final_pnl"])[:12]:
+        print(
+            f"  {r['symbol']} net={r['net_pnl']:+.1f} trim={r['trim_pnl']:+.1f} "
+            f"final={r['final_pnl']:+.1f} types={r['close_types']}"
+        )
+
+    # 纯利润腿级别：PARTIAL/SPIKE 单独看是否过早
+    print("\n=== TOP profitable close legs (not full roundtrip)")
+    legs = sorted(pos_legs, key=lambda c: float(c["pnl_usdt"]), reverse=True)[:20]
+    for c in legs:
+        print(
+            f"  #{c['id']} {c['signal_time']} {c['symbol']} {c['alert_type']} "
+            f"pnl={float(c['pnl_usdt']):+.1f}U pct={c['pnl_pct']} "
+            f"px={c['price']} pos={c['position_id']}"
+        )
+
+    # K 线深挖：净盈利 TOP + 分批后回吐样本
+    sample = wins[:15]
+    for r in giveback_wins[:8]:
+        if r not in sample:
+            sample.append(r)
+    # 再加几笔「大分批腿」对应仓位
+    for c in legs[:8]:
+        pid = c.get("position_id")
+        match = next((r for r in roundtrips if r["position_id"] == pid), None)
+        if match and match not in sample:
+            sample.append(match)
 
     print(f"\n=== kline MFE/giveback deep-dive n={len(sample)} (15m)")
     analyses: list[dict[str, Any]] = []
     for r in sample:
-        if not r["entry_ts"] or not r["exit_ts"] or r["entry"] <= 0:
+        if not r["entry_ts"] or not r["exit_ts"] or r["entry"] <= 0 or not r["symbol"]:
+            print(f"  skip {r.get('symbol')} pid={r['position_id']} missing entry/exit")
             continue
-        # 入场前 1 根到出场后 4h，看是否过早
         start_ms = int(r["entry_ts"].timestamp() * 1000) - 15 * 60_000
-        end_ms = int(r["exit_ts"].timestamp() * 1000) + 4 * 60 * 60_000
         hold_ms = int(r["exit_ts"].timestamp() * 1000)
+        end_ms = hold_ms + 4 * 60 * 60_000
         kl_hold = _fetch_klines(r["symbol"], "15m", start_ms, hold_ms + 15 * 60_000)
         kl_ext = _fetch_klines(r["symbol"], "15m", hold_ms, end_ms)
         hold_stats = _mfe_mae(r["side"], r["entry"], kl_hold)
-        # 出场后继续能走的 MFE（相对入场）
         post = _mfe_mae(r["side"], r["entry"], kl_ext) if kl_ext else {"mfe_pct": 0.0}
-        post_partial = _path_after_first_partial(
-            r["side"], r["entry"], r["first_partial_ts"], r["exit_ts"], kl_hold
-        )
-        # 相对持仓期峰值的「落袋率」
         mfe = hold_stats["mfe_pct"]
         realized = float(r["realized_price_pct"] or 0)
         capture = (realized / mfe * 100) if mfe > 0.2 else None
-        # 出场后 4h 是否还有更大空间（过早）
-        early = False
-        leave_on_table = 0.0
-        if post["mfe_pct"] > mfe + 1.0 and post["mfe_pct"] >= realized + 2.0:
-            early = True
-            leave_on_table = round(post["mfe_pct"] - realized, 2)
-        # 分类
+
+        # 第一笔分批后到完全平仓：价格相对入场还能冲多高
+        post_partial_mfe = 0.0
+        if r["first_partial_ts"] and kl_hold:
+            t0 = int(r["first_partial_ts"].timestamp() * 1000)
+            t1 = hold_ms
+            slice_k = [k for k in kl_hold if t0 <= int(k[0]) <= t1]
+            if slice_k:
+                post_partial_mfe = _mfe_mae(r["side"], r["entry"], slice_k)["mfe_pct"]
+
+        early = post["mfe_pct"] >= max(realized + 3.0, mfe + 1.5)
+        leave = round(post["mfe_pct"] - realized, 2) if early else 0.0
+
         bucket = "ok_capture"
-        if mfe >= TP1_OLD and realized < TP1_NEW and not r["has_partial"]:
-            bucket = "missed_lock_despite_win"  # 罕见：盈利但几乎没锁
-        elif capture is not None and capture < 35 and mfe >= 4:
+        if capture is not None and capture < 35 and mfe >= 5:
             bucket = "low_capture_high_mfe"
-        elif early and leave_on_table >= 3:
+        elif early and leave >= 3:
             bucket = "early_exit_left_run"
-        elif r["has_partial"] and post_partial["post_partial_mfe_pct"] >= realized + 3:
-            bucket = "trimmed_then_ran"
+        elif r["has_partial"] and post_partial_mfe >= realized + 4 and r["final_pnl"] < 0:
+            bucket = "trimmed_then_remainder_stopped"
+        elif r["has_partial"] and post_partial_mfe >= mfe * 0.9 and mfe >= 8:
+            bucket = "trimmed_but_trend_continued"
         elif mfe < 3 and realized > 0:
             bucket = "small_scalp"
 
         row = {
-            **{k: v for k, v in r.items() if k not in ("entry_ts", "exit_ts", "first_partial_ts")},
-            "entry_ts": r["entry_ts"].isoformat() if r["entry_ts"] else None,
-            "exit_ts": r["exit_ts"].isoformat() if r["exit_ts"] else None,
+            "symbol": r["symbol"],
+            "side": r["side"],
+            "net_pnl": r["net_pnl"],
+            "trim_pnl": r["trim_pnl"],
+            "final_pnl": r["final_pnl"],
+            "hold_h": r["hold_h"],
+            "score": r["score"],
+            "realized_price_pct": realized,
             "mfe_pct": mfe,
             "mae_pct": hold_stats["mae_pct"],
             "capture_pct_of_mfe": round(capture, 1) if capture is not None else None,
             "post_exit_4h_mfe_pct": post["mfe_pct"],
-            "leave_on_table_pct": leave_on_table if early else 0.0,
+            "post_partial_mfe_pct": post_partial_mfe,
+            "leave_on_table_pct": leave,
             "early_exit": early,
-            "post_partial_mfe_pct": post_partial["post_partial_mfe_pct"],
             "bucket": bucket,
-            "kl_hold_bars": len(kl_hold),
-            "kl_post_bars": len(kl_ext),
+            "types": r["close_types"],
+            "db_peak_pnl": r["db_peak_pnl"],
+            "entry_ts": r["entry_ts"].isoformat(),
+            "exit_ts": r["exit_ts"].isoformat(),
         }
         analyses.append(row)
         print(
             f"  {r['symbol']} {r['side']} net={r['net_pnl']:+.1f}U "
+            f"(trim={r['trim_pnl']:+.1f}/final={r['final_pnl']:+.1f}) "
             f"hold={r['hold_h']}h score={r['score']} "
-            f"realized_px={realized:+.2f}% mfe={mfe:+.2f}% "
-            f"capture={row['capture_pct_of_mfe']}% "
-            f"post4h_mfe={post['mfe_pct']:+.2f}% "
-            f"types={','.join(r['close_types'][:4])} "
-            f"bucket={bucket}"
+            f"px%={realized:+.2f} mfe={mfe:+.2f} cap={row['capture_pct_of_mfe']}% "
+            f"post4h={post['mfe_pct']:+.2f} postPartialMFE={post_partial_mfe:+.2f} "
+            f"bucket={bucket} types={','.join(r['close_types'][:5])}"
         )
 
-    # 汇总桶
     print("\n=== bucket counts (sample)")
     bc: dict[str, int] = defaultdict(int)
     for a in analyses:
@@ -384,46 +453,42 @@ def main() -> None:
             f"avg capture={sum(caps)/len(caps) if caps else 0:.1f}% of MFE"
         )
         print(
-            f"  early_exit(left>=~2-3% run in 4h)={early_n}/{len(analyses)} "
+            f"  early_exit={early_n}/{len(analyses)} "
             f"avg post4h_mfe={sum(posts)/len(posts):+.2f}%"
         )
-        # 对照新旧 TP1
-        hit_old = sum(1 for a in analyses if a["mfe_pct"] >= TP1_OLD)
-        hit_new = sum(1 for a in analyses if a["mfe_pct"] >= TP1_NEW)
         print(
-            f"  MFE≥TP1_old({TP1_OLD:g}%)={hit_old}/{len(analyses)} "
-            f"MFE≥TP1_new({TP1_NEW:g}%)={hit_new}/{len(analyses)}"
+            f"  MFE≥{TP1_OLD:g}%={sum(1 for a in analyses if a['mfe_pct']>=TP1_OLD)}/{len(analyses)} "
+            f"MFE≥{TP1_NEW:g}%={sum(1 for a in analyses if a['mfe_pct']>=TP1_NEW)}/{len(analyses)}"
         )
 
-    # 全量盈利结构（无 K 线）：净利分布 + 出场类型
-    print("\n=== all wins net_pnl distribution")
-    pnls = [r["net_pnl"] for r in roundtrips]
-    if pnls:
-        pnls_s = sorted(pnls)
-        def pct(p):
-            i = min(len(pnls_s) - 1, max(0, int(round((p / 100) * (len(pnls_s) - 1)))))
-            return pnls_s[i]
-        print(
-            f"  n={len(pnls)} sum={sum(pnls):+.1f} avg={sum(pnls)/len(pnls):+.1f} "
-            f"p50={pct(50):+.1f} p90={pct(90):+.1f} max={max(pnls):+.1f}"
-        )
-
-    print("\n=== TOP 12 wins (db only)")
-    for r in roundtrips[:12]:
+    print("\n=== TOP 15 net wins")
+    for r in wins[:15]:
         print(
             f"  {r['symbol']} {r['side']} {r['net_pnl']:+.1f}U "
             f"px%={r['realized_price_pct']:+.2f} hold={r['hold_h']}h "
             f"score={r['score']} open={r['open_type']} "
-            f"closes={r['close_types']} db_peak%={r['db_peak_pnl']}"
+            f"trim={r['trim_pnl']:+.1f} final={r['final_pnl']:+.1f} "
+            f"closes={r['close_types']} db_peak%={r['db_peak_pnl']} has_open={r['has_open']}"
         )
 
-    # 纯利润但无分批（异常）
-    pure = [r for r in roundtrips if not r["has_partial"]]
-    print(f"\n=== wins WITHOUT partial/spike: {len(pure)}/{len(roundtrips)}")
-    for r in pure[:10]:
+    pure = [r for r in wins if not r["has_partial"]]
+    print(f"\n=== net wins WITHOUT partial/spike: {len(pure)}/{len(wins)}")
+    for r in pure[:12]:
         print(
             f"  {r['symbol']} {r['net_pnl']:+.1f}U types={r['close_types']} "
             f"px%={r['realized_price_pct']:+.2f} hold={r['hold_h']}h"
+        )
+
+    # 开仓分数分布（盈利 vs 亏损）
+    def _scores(xs):
+        vals = [float(x["score"]) for x in xs if x.get("score") is not None]
+        return vals
+
+    ws, ls = _scores(wins), _scores(losses)
+    if ws and ls:
+        print(
+            f"\n=== entry score avg win={sum(ws)/len(ws):.1f} "
+            f"loss={sum(ls)/len(ls):.1f} (n_w={len(ws)} n_l={len(ls)})"
         )
 
     print("\n=== done")
