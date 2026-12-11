@@ -41,6 +41,42 @@ def _pnl_pct(side: str, entry: float, mark: float) -> float:
     return (mark - entry) / entry * 100
 
 
+def _raise_extremes_from_candles(
+    *,
+    side: str,
+    entry: float,
+    peak: float,
+    trough: float,
+    candles: list[Candle],
+    entry_dt: datetime,
+) -> tuple[float, float]:
+    """用 K 线 high/low 抬峰值/压谷值，避免仅靠 mark 漏记 MFE。"""
+    entry_ms = int(entry_dt.timestamp() * 1000)
+    highs: list[float] = []
+    lows: list[float] = []
+    for c in candles:
+        # open_time 可能是 ms 或已是秒级；Candle 通常是 ms
+        t = int(c.open_time or 0)
+        if t > 0 and t < 10_000_000_000:
+            t *= 1000
+        if t and t + 1 < entry_ms:
+            continue
+        if c.high and c.high > 0:
+            highs.append(float(c.high))
+        if c.low and c.low > 0:
+            lows.append(float(c.low))
+    if side == "LONG" and highs:
+        peak = max(peak, entry, max(highs))
+    if side == "SHORT" and lows:
+        trough = min(trough, entry, min(lows))
+    # 对称：多头也记 trough、空头也记 peak，供回撤参考
+    if highs:
+        peak = max(peak, max(highs))
+    if lows:
+        trough = min(trough, min(lows))
+    return peak, trough
+
+
 def evaluate_futures_positions(
     *,
     positions: list[dict[str, Any]],
@@ -97,6 +133,7 @@ def evaluate_futures_positions(
             pos["trough_price"] = trough
 
         entry_dt = _parse_entry(pos.get("entry_time"))
+        hold_minutes = max(0.0, (now - entry_dt).total_seconds() / 60.0)
         reason: str | None = None
         alert_type = "SELL_SOFT"
         close_pct = 100.0
@@ -108,6 +145,34 @@ def evaluate_futures_positions(
             pos_hold = float(meta["max_hold_hours"])
         elif isinstance(meta, dict) and meta.get("style") == "scalp":
             pos_hold = scalp_default_hold
+
+        # 巡检 K 线：抬峰值 + 盈利动作共用，减少漏锁利
+        patrol_candles: list[Candle] = []
+        if hard and cfg:
+            try:
+                patrol_candles = fetch_futures_candles(
+                    rest,
+                    symbol,
+                    interval=str(fut_style.get("patrol_interval", "15m")),
+                    limit=int(fut_style.get("patrol_kline_limit", 80)),
+                )
+                peak, trough = _raise_extremes_from_candles(
+                    side=side,
+                    entry=entry,
+                    peak=peak,
+                    trough=trough,
+                    candles=patrol_candles,
+                    entry_dt=entry_dt,
+                )
+                pos["peak_price"] = peak
+                pos["trough_price"] = trough
+            except Exception as exc:
+                logger.debug("Futures patrol candles %s failed: %s", symbol, exc)
+
+        if side == "SHORT":
+            peak_pnl = (entry - trough) / entry * 100 if entry > 0 else 0.0
+        else:
+            peak_pnl = (peak - entry) / entry * 100 if entry > 0 else 0.0
 
         if hard:
             if ma_inv_enabled and reason is None:
@@ -140,18 +205,37 @@ def evaluate_futures_positions(
                 # 价格相对开仓的浮盈% ≤ buffer 即视为失守成本区
                 effective_sl = min(sl, max(0.0, be_buffer))
 
+            # 未分批：峰值曾达标后失守成本 → 收紧止损到 buffer（与 profit 动作双保险）
+            be_peak_cfg = fut_style.get("breakeven_after_peak") or {}
+            if (
+                reason is None
+                and be_peak_cfg.get("enabled", False)
+                and not taken_early
+                and peak_pnl >= float(be_peak_cfg.get("arm_peak_pnl_pct", 1.5))
+            ):
+                peak_buf = float(be_peak_cfg.get("buffer_pct", 0.2))
+                effective_sl = min(effective_sl, max(0.0, peak_buf))
+
             if reason is None and pnl <= -effective_sl:
                 if be_enabled and taken_early and effective_sl < sl:
                     reason = f"合约保本止损 {pnl:+.1f}%（已分批）"
+                    alert_type = "FUT_BREAKEVEN_STOP"
+                elif (
+                    be_peak_cfg.get("enabled", False)
+                    and not taken_early
+                    and peak_pnl >= float(be_peak_cfg.get("arm_peak_pnl_pct", 1.5))
+                    and effective_sl < sl
+                ):
+                    reason = f"合约峰值保本止损 {pnl:+.1f}%（峰值{peak_pnl:+.1f}%）"
                     alert_type = "FUT_BREAKEVEN_STOP"
                 else:
                     reason = f"合约止损 {pnl:+.1f}%"
                     alert_type = "FUT_STOP_LOSS"
 
-            # 分批/脉冲/底仓（开仓即进入可止盈状态）
+            # 分批/脉冲/底仓/时间止损（开仓即进入可止盈状态）
             if reason is None and cfg:
                 try:
-                    candles = fetch_futures_candles(
+                    candles = patrol_candles or fetch_futures_candles(
                         rest,
                         symbol,
                         interval=str(fut_style.get("patrol_interval", "15m")),
@@ -164,11 +248,17 @@ def evaluate_futures_positions(
                         pnl_pct=pnl,
                         config=cfg,
                         taken=taken,
+                        peak_pnl_pct=peak_pnl,
+                        hold_minutes=hold_minutes,
                     )
                     if actions:
                         act = actions[0]
                         reason = act.reason
-                        alert_type = act.alert_type if act.alert_type.startswith("FUT_") else f"FUT_{act.alert_type}"
+                        alert_type = (
+                            act.alert_type
+                            if act.alert_type.startswith("FUT_")
+                            else f"FUT_{act.alert_type}"
+                        )
                         close_pct = float(act.close_pct)
                         level_key = act.level_key
                 except Exception as exc:
@@ -179,8 +269,8 @@ def evaluate_futures_positions(
                 alert_type = "FUT_TAKE_PROFIT"
             elif reason is None:
                 if side == "LONG" and peak > entry:
-                    peak_pnl = (peak - entry) / entry * 100
-                    if peak_pnl >= min_peak_arm:
+                    trail_peak_pnl = (peak - entry) / entry * 100
+                    if trail_peak_pnl >= min_peak_arm:
                         dd = (peak - mark) / peak * 100
                         if trail < 9000 and dd >= trail:
                             reason = f"合约移动止盈 峰值回撤{dd:.1f}%"
@@ -210,6 +300,7 @@ def evaluate_futures_positions(
                 details={
                     "hard_rule": True,
                     "pnl_pct": round(pnl, 2),
+                    "peak_pnl_pct": round(peak_pnl, 2),
                     "side": side,
                     "close_pct": close_pct,
                     "level_key": level_key,

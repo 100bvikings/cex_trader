@@ -90,7 +90,11 @@ from core.futures_signals import (
     update_pump_peak,
 )
 from core.futures_strategy import intents_from_technical
-from core.profit_management import hedge_intent_for_spot_buy, sector_of_symbol
+from core.profit_management import (
+    chase_entry_adjustment,
+    hedge_intent_for_spot_buy,
+    sector_of_symbol,
+)
 from core.scalp_reversal import detect_rebound_long
 from core.trend_context import allow_long
 from trading.funding import parse_premium_index, should_settle_slot
@@ -999,6 +1003,7 @@ class LiveMonitor:
             alert_type = "PUMP_SPOT" if market == Market.SPOT else "PUMP_USDT_M"
             score = self.scoring.score_buy(candles, metrics, market, alert_type=alert_type)
             score.details["kline_interval"] = interval
+            score.details["change_1h_pct"] = float(getattr(metrics, "change_1h_pct", 0) or 0)
             # 板块轮动：更新板块热度，热点板块加分
             sec = sector_of_symbol(symbol)
             chg24 = float(metrics.change_24h_pct or 0)
@@ -1137,17 +1142,47 @@ class LiveMonitor:
             alert_level=level.value,
             score=score.total,
         ):
+            rsi_raw = score.details.get("rsi") if isinstance(score.details, dict) else None
+            try:
+                rsi_v = float(rsi_raw) if rsi_raw is not None else None
+            except (TypeError, ValueError):
+                rsi_v = None
+            chg_raw = (
+                score.details.get("change_1h_pct") if isinstance(score.details, dict) else None
+            )
+            try:
+                chg_v = float(chg_raw) if chg_raw is not None else None
+            except (TypeError, ValueError):
+                chg_v = None
+            size_mult, chase_note = chase_entry_adjustment(
+                side="LONG",
+                rsi=rsi_v,
+                change_1h_pct=chg_v,
+                config=self.config,
+            )
+            if size_mult <= 0:
+                logger.info(
+                    "Skip chase LONG %s score=%.1f (%s)",
+                    symbol,
+                    score.total,
+                    chase_note or "chase_entry",
+                )
+                return
+            reason = f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}"
+            if chase_note:
+                reason = f"{reason} | {chase_note}"
             await self._open_futures_intent(
                 symbol=symbol,
                 side="LONG",
                 price=price,
                 alert_type=alert_type,
-                reason=f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}",
+                reason=reason,
                 signal_time=signal_time,
                 alert_level=level.value,
                 score=score.total,
                 alert_id=alert_id,
                 preferred_exchange=exchange,
+                size_mult=float(size_mult),
             )
 
     def _futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
@@ -1707,6 +1742,25 @@ class LiveMonitor:
                 db=self.db,
                 config=self.config,
             )
+            # 巡逻可能用 K 线 high/low 抬高 peak/压低 trough，落库防漏锁利
+            for pos in opens:
+                tip_peak = float(pos.get("peak_price") or 0)
+                tip_trough = float(pos.get("trough_price") or 0)
+                mark = float(marks.get(pos["symbol"]) or 0)
+                side = str(pos.get("position_side") or "LONG").upper()
+                tip = tip_peak if side != "SHORT" else (tip_trough or mark)
+                if tip > 0:
+                    self.futures_paper.update_extremes(
+                        conn, int(pos["id"]), mark_price=tip
+                    )
+                if tip_peak > 0 and tip_peak != tip:
+                    self.futures_paper.update_extremes(
+                        conn, int(pos["id"]), mark_price=tip_peak
+                    )
+                if tip_trough > 0 and tip_trough != tip:
+                    self.futures_paper.update_extremes(
+                        conn, int(pos["id"]), mark_price=tip_trough
+                    )
             for hit in hits:
                 pos = hit.position
                 close_pct = float(getattr(hit.sell, "close_pct", 100) or 100)

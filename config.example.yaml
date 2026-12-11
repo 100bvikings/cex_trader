@@ -383,13 +383,18 @@ trading:
       breakeven_after_partial:
         enabled: true
         buffer_pct: 0.2
+      breakeven_after_peak:
+        enabled: true
+        arm_peak_pnl_pct: 1.5
+        buffer_pct: 0.2
       take_profit_ladder:
         enabled: true
         levels:
-        - pnl_pct: 4
+        - pnl_pct: 2
           close_pct: 40
-        - pnl_pct: 10
+        - pnl_pct: 6
           close_pct: 30
+        peak_arm_min_mark_pnl_pct: 0.5
       keep_core_pct: 30
       core_exit_require_ma_and_pattern: true
       core_exit_min_pnl_pct: -1
@@ -397,12 +402,24 @@ trading:
       core_ma_kind: sma
       spike_scalp:
         enabled: true
-        min_pnl_pct: 3
+        min_pnl_pct: 2
         lookback_bars: 3
-        long_spike_pct: 5
-        short_dump_pct: 5
+        long_spike_pct: 4
+        short_dump_pct: 4
         rsi_oversold: 30
         close_pct: 40
+      stale_entry_exit:
+        enabled: true
+        max_minutes: 45
+        min_peak_pnl_pct: 0.4
+        close_pct: 100
+      chase_entry:
+        enabled: true
+        rsi_reduce: 80
+        size_mult_hot: 0.5
+        rsi_skip: 85
+        change_1h_reduce: 12
+        change_1h_skip: 22
     sector_rotation:
       enabled: true
       top_n_sectors: 2

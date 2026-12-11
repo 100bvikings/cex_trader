@@ -125,12 +125,20 @@ def evaluate_ladder_take_profit(
     pnl_pct: float,
     style_cfg: dict[str, Any],
     taken: set[str] | None = None,
+    peak_pnl_pct: float | None = None,
 ) -> ProfitAction | None:
+    """分批止盈。
+
+    现价达标直接触发；若峰值曾达标但现价回落，只要现价仍 ≥ peak_arm_min_mark_pnl_pct
+    也补锁该档（防 mark 漏扫导致整仓止损）。
+    """
     ladder = style_cfg.get("take_profit_ladder") or {}
     if not ladder.get("enabled", True):
         return None
     levels = list(ladder.get("levels") or [])
     taken_keys = _taken_keys(taken)
+    peak = float(peak_pnl_pct) if peak_pnl_pct is not None else float(pnl_pct)
+    arm_floor = float(ladder.get("peak_arm_min_mark_pnl_pct", 0.5))
     # 由低到高找第一个未触发且 pnl 达标的档
     ranked = sorted(
         enumerate(levels),
@@ -142,14 +150,125 @@ def evaluate_ladder_take_profit(
             continue
         need = float(lvl.get("pnl_pct", 0))
         close_pct = float(lvl.get("close_pct", 30))
-        if pnl_pct >= need and close_pct > 0:
+        if close_pct <= 0:
+            continue
+        if pnl_pct >= need:
             return ProfitAction(
                 alert_type="PARTIAL_TAKE_PROFIT",
                 reason=f"分批止盈 浮盈{pnl_pct:+.1f}%≥{need:g}% 平{close_pct:g}%",
                 close_pct=min(100.0, close_pct),
                 level_key=key,
             )
+        # 峰值曾过档、现价仍有一点浮盈 → 补锁（漏锁利修复）
+        if peak >= need and pnl_pct >= arm_floor:
+            return ProfitAction(
+                alert_type="PARTIAL_TAKE_PROFIT",
+                reason=(
+                    f"分批止盈(峰值补锁) 峰值{peak:+.1f}%≥{need:g}% "
+                    f"现价{pnl_pct:+.1f}%≥{arm_floor:g}% 平{close_pct:g}%"
+                ),
+                close_pct=min(100.0, close_pct),
+                level_key=key,
+            )
     return None
+
+
+def evaluate_breakeven_after_peak(
+    *,
+    side: Side,
+    pnl_pct: float,
+    peak_pnl_pct: float,
+    style_cfg: dict[str, Any],
+    taken: set[str] | None = None,
+) -> ProfitAction | None:
+    """未分批前：峰值曾达 arm 后回到成本附近 → 保本平仓。"""
+    be = style_cfg.get("breakeven_after_peak") or {}
+    if not be.get("enabled", False):
+        return None
+    # 已分批走 breakeven_after_partial，避免重复
+    if _taken_keys(taken):
+        return None
+    arm = float(be.get("arm_peak_pnl_pct", 1.5))
+    buffer = float(be.get("buffer_pct", 0.2))
+    if peak_pnl_pct < arm:
+        return None
+    if pnl_pct > buffer:
+        return None
+    return ProfitAction(
+        alert_type="BREAKEVEN_STOP",
+        reason=(
+            f"峰值保本 峰值{peak_pnl_pct:+.1f}%≥{arm:g}% "
+            f"现价{pnl_pct:+.1f}%≤{buffer:g}%"
+        ),
+        close_pct=100.0,
+        level_key="breakeven_peak",
+    )
+
+
+def evaluate_stale_entry_exit(
+    *,
+    hold_minutes: float,
+    peak_pnl_pct: float,
+    style_cfg: dict[str, Any],
+) -> ProfitAction | None:
+    """开仓后一段时间几乎未红 → 时间止损（打一路亏）。"""
+    stale = style_cfg.get("stale_entry_exit") or {}
+    if not stale.get("enabled", False):
+        return None
+    max_min = float(stale.get("max_minutes", 45))
+    min_peak = float(stale.get("min_peak_pnl_pct", 0.4))
+    close_pct = float(stale.get("close_pct", 100))
+    if hold_minutes < max_min:
+        return None
+    if peak_pnl_pct >= min_peak:
+        return None
+    return ProfitAction(
+        alert_type="STALE_ENTRY_EXIT",
+        reason=(
+            f"时间止损 持仓{hold_minutes:.0f}m≥{max_min:g}m "
+            f"峰值{peak_pnl_pct:+.1f}%<{min_peak:g}% 平{close_pct:g}%"
+        ),
+        close_pct=min(100.0, close_pct),
+        level_key="stale_entry",
+    )
+
+
+def chase_entry_adjustment(
+    *,
+    side: str,
+    rsi: float | None,
+    change_1h_pct: float | None,
+    config: dict[str, Any],
+) -> tuple[float, str | None]:
+    """泵跟多追高过滤。返回 (size_mult, skip_reason)；skip_reason 非空则跳过开仓。"""
+    style = market_style_cfg(config, "futures")
+    chase = style.get("chase_entry") or {}
+    if not chase.get("enabled", False):
+        return 1.0, None
+    if str(side).upper() != "LONG":
+        return 1.0, None
+    rsi_v = float(rsi) if rsi is not None else None
+    chg = float(change_1h_pct) if change_1h_pct is not None else None
+    rsi_skip = float(chase.get("rsi_skip", 85))
+    rsi_reduce = float(chase.get("rsi_reduce", 80))
+    chg_skip = float(chase.get("change_1h_skip", 22))
+    chg_reduce = float(chase.get("change_1h_reduce", 12))
+    hot_mult = float(chase.get("size_mult_hot", 0.5))
+    if rsi_v is not None and rsi_v >= rsi_skip:
+        return 0.0, f"追高跳过 RSI{rsi_v:.0f}≥{rsi_skip:g}"
+    if chg is not None and chg >= chg_skip:
+        return 0.0, f"追高跳过 1h延伸{chg:+.1f}%≥{chg_skip:g}%"
+    mult = 1.0
+    reasons: list[str] = []
+    if rsi_v is not None and rsi_v >= rsi_reduce:
+        mult = min(mult, hot_mult)
+        reasons.append(f"RSI{rsi_v:.0f}")
+    if chg is not None and chg >= chg_reduce:
+        mult = min(mult, hot_mult)
+        reasons.append(f"1h{chg:+.1f}%")
+    if mult < 1.0:
+        return mult, f"追高降仓{'/'.join(reasons)} ×{mult:g}"
+    return 1.0, None
 
 
 def evaluate_spike_scalp(
@@ -255,16 +374,42 @@ def evaluate_profit_actions(
     pnl_pct: float,
     config: dict[str, Any],
     taken: set[str] | None = None,
+    peak_pnl_pct: float | None = None,
+    hold_minutes: float | None = None,
 ) -> list[ProfitAction]:
     """按优先级返回可执行动作（调用方取第一个）。"""
     style = market_style_cfg(config, "spot" if side == "spot" else "futures")
     actions: list[ProfitAction] = []
+    peak = float(peak_pnl_pct) if peak_pnl_pct is not None else float(pnl_pct)
+    if side != "spot":
+        be_peak = evaluate_breakeven_after_peak(
+            side=side,
+            pnl_pct=pnl_pct,
+            peak_pnl_pct=peak,
+            style_cfg=style,
+            taken=taken,
+        )
+        if be_peak:
+            actions.append(be_peak)
+        if hold_minutes is not None:
+            stale = evaluate_stale_entry_exit(
+                hold_minutes=float(hold_minutes),
+                peak_pnl_pct=peak,
+                style_cfg=style,
+            )
+            if stale:
+                actions.append(stale)
     spike = evaluate_spike_scalp(
         candles, side=side, pnl_pct=pnl_pct, config=config, taken=taken
     )
     if spike:
         actions.append(spike)
-    ladder = evaluate_ladder_take_profit(pnl_pct=pnl_pct, style_cfg=style, taken=taken)
+    ladder = evaluate_ladder_take_profit(
+        pnl_pct=pnl_pct,
+        style_cfg=style,
+        taken=taken,
+        peak_pnl_pct=peak if side != "spot" else None,
+    )
     if ladder:
         actions.append(ladder)
     core = evaluate_core_trend_exit(
