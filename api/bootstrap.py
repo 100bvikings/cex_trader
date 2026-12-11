@@ -46,17 +46,24 @@ def build_dashboard_summary(
         )
         today = shanghai_today()
         date_expr = sqlite_shanghai_date("signal_time")
+        # 与 /api/alerts 一致：排除现货 / PUMP_SPOT，避免总数与今日口径漂移
+        spot_excl = (
+            " AND LOWER(COALESCE(market,''))!='spot'"
+            " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
+        )
         if exch:
             alerts_today = conn.execute(
                 f"""SELECT COUNT(*) as n FROM alert_log
                    WHERE {date_expr} = ?
-                     AND LOWER(COALESCE(exchange, 'binance')) = ?""",
+                     AND LOWER(COALESCE(exchange, 'binance')) = ?
+                     {spot_excl}""",
                 (today, exch),
             ).fetchone()["n"]
         else:
             alerts_today = conn.execute(
                 f"""SELECT COUNT(*) as n FROM alert_log
-                   WHERE {date_expr} = ?""",
+                   WHERE {date_expr} = ?
+                     {spot_excl}""",
                 (today,),
             ).fetchone()["n"]
         # 胜率按仓位净盈亏（避免分批止盈把一仓拆成多笔「赢」）
@@ -155,10 +162,16 @@ def build_dashboard_bootstrap(
         db, config, rest=rest, monitor_ref=monitor_ref, exchange=exchange
     )
     with db.session() as conn:
-        alerts_total = db.count_alerts(conn)
-        alert_rows = db.get_recent_alerts(conn, limit=alerts_limit, offset=0)
-        trades_total = db.count_trades(conn)
-        trade_rows = db.get_trades(conn, limit=trades_limit, offset=0)
+        alerts_total = db.count_alerts(conn, exchange=exchange)
+        alert_rows = db.get_recent_alerts(
+            conn, limit=alerts_limit, offset=0, exchange=exchange
+        )
+        trades_total = db.count_trades(conn, exchange=exchange)
+        trade_rows = db.get_trades(
+            conn, limit=trades_limit, offset=0, exchange=exchange
+        )
+    # 便于总览卡片一次取齐：总数 + 今日
+    summary = {**summary, "alerts_total": alerts_total}
     return {
         "summary": summary,
         "alerts": {
