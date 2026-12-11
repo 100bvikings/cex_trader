@@ -185,10 +185,20 @@ export function wsAlertsUrl(): string {
   const token = auth?.replace(/^Basic /, "") || "";
   if (typeof window === "undefined") return "";
 
-  // WebSocket 仍直连 API 端口（与 Dashboard 同 hostname）
+  // HTTPS 标准端口：同源 wss（nginx 反代 /ws/ → api:8000）
+  // 直连 :3000 开发时：仍可用 NEXT_PUBLIC_WS_PORT（默认 8000）
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const port = process.env.NEXT_PUBLIC_WS_PORT || "8000";
-  const host = `${window.location.hostname}:${port}`;
+  const pagePort = window.location.port;
+  const configuredPort = (process.env.NEXT_PUBLIC_WS_PORT || "").trim();
+  const sameOrigin =
+    configuredPort === "" ||
+    configuredPort === "same" ||
+    !pagePort ||
+    pagePort === "443" ||
+    pagePort === "80";
+  const host = sameOrigin
+    ? window.location.host
+    : `${window.location.hostname}:${configuredPort || "8000"}`;
   return `${proto}//${host}/ws/alerts?auth=${encodeURIComponent(token)}`;
 }
 

@@ -47,7 +47,7 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
     ports:
-      - "${HEALTH_PORT:-8080}:8080"
+      - "${HEALTH_BIND:-127.0.0.1}:${HEALTH_PORT:-8080}:8080"
     expose:
       - "8081"
     command: ["monitor"]
@@ -78,7 +78,7 @@ services:
       - ./config.yaml:/app/config.yaml
       - ./data:/app/data
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:8000"
     command: ["api"]
     depends_on:
       - monitor
@@ -96,6 +96,6 @@ services:
     environment:
       API_INTERNAL_URL: http://api:8000
     ports:
-      - "${WEB_PORT:-3000}:3000"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-3000}:3000"
     depends_on:
       - api
