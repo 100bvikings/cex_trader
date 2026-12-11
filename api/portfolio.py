@@ -13,6 +13,7 @@ from core.timezone_util import (
     shanghai_month_start_utc_iso,
 )
 from trading.futures_fees import unrealized_pnl_futures
+from trading.mark_prices import resolve_mark_prices, snapshot_prices as _snapshot_prices
 from trading.mode_util import is_binance_demo, is_exchange_execution, trading_mode
 
 
@@ -155,43 +156,6 @@ def resolve_equity_baseline(
         return live
 
     return paper_initial
-
-
-def _snapshot_prices(
-    conn: sqlite3.Connection, symbols: list[str], *, market: str = "spot"
-) -> dict[str, float]:
-    prices: dict[str, float] = {}
-    for symbol in symbols:
-        row = conn.execute(
-            "SELECT price FROM market_snapshots WHERE symbol=? AND market=? AND exchange='binance' LIMIT 1",
-            (symbol, market),
-        ).fetchone()
-        if row:
-            prices[symbol] = float(row["price"])
-    return prices
-
-
-def resolve_mark_prices(
-    conn: sqlite3.Connection,
-    symbols: list[str],
-    rest: BinanceRestClient | None,
-    fallbacks: dict[str, float],
-    *,
-    market: str = "spot",
-) -> dict[str, float]:
-    prices = _snapshot_prices(conn, symbols, market=market)
-    missing = [s for s in symbols if s not in prices]
-    if missing and rest:
-        if market == "usdt_m":
-            for symbol, price in rest.get_futures_prices(missing).items():
-                prices[symbol] = price
-        else:
-            for symbol, price in rest.get_spot_prices(missing).items():
-                prices[symbol] = price
-    for symbol in symbols:
-        if symbol not in prices and symbol in fallbacks:
-            prices[symbol] = fallbacks[symbol]
-    return prices
 
 
 def _wallet_balance(

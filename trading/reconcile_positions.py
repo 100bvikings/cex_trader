@@ -32,7 +32,7 @@ def reconcile_local_positions_from_exchange(
     if not is_exchange_execution(cfg):
         return {"ok": False, "skipped": True, "reason": "not_exchange_mode"}
 
-    from api.portfolio import resolve_mark_prices
+    from trading.mark_prices import resolve_mark_prices
     from trading.exchange_balances import (
         fetch_futures_position_risk,
         fetch_spot_asset_balances,
