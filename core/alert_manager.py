@@ -75,6 +75,11 @@ class AlertManager:
     def log_alert(self, conn: Any, signal: AlertSignal, run_id: str | None = None) -> int:
         if not self.db:
             return 0
+        from core.signal_sources import infer_signal_source
+
+        source = str(getattr(signal, "signal_source", "") or "").strip()
+        if not source:
+            source = infer_signal_source(signal.alert_type)
         return self.db.insert_alert(
             conn,
             {
@@ -90,5 +95,6 @@ class AlertManager:
                 "run_id": run_id,
                 "exchange": getattr(signal, "exchange", None) or "binance",
                 "venues_seen": getattr(signal, "venues_seen", None) or [],
+                "signal_source": source,
             },
         )

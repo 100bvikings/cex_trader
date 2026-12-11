@@ -119,6 +119,36 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "signal_sources",
+        "title": "信号源",
+        "hint": "各信号源健康状态见总览；此处编辑开仓策略",
+        "fields": [
+            _f(
+                "upbit.enabled",
+                "Upbit 上币监控",
+                type="boolean",
+                hint="关闭后不再轮询官网/TG",
+            ),
+            _f(
+                "upbit.open_futures",
+                "Upbit · 强制开合约",
+                type="boolean",
+                hint="开启=上币告警强制开多（跳过打分）；关闭=只告警不开仓",
+            ),
+            _f(
+                "upbit.telegram_alert",
+                "Upbit · Telegram 推送",
+                type="boolean",
+            ),
+            _f(
+                "upbit.x.enabled",
+                "Upbit · TG/X 兜底通道",
+                type="boolean",
+                hint="官网 CF 403 时靠此通道维持信号",
+            ),
+        ],
+    },
+    {
         "id": "sell_risk",
         "title": "卖出风控",
         "fields": [

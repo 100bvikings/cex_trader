@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { AlertItem } from "@/components/AlertCard";
 import { ScoreHoverTrigger } from "@/components/AlertScoreBreakdown";
+import SignalSourceBadge from "@/components/SignalSourceBadge";
 import { alertAnchor, displaySymbol, fmtTime, levelClass, orderAnchor } from "@/lib/format";
+import { inferSignalSource } from "@/lib/signalSources";
 
 function alertRowClass(alert: AlertItem) {
-  if (alert.alert_type === "UPBIT_LISTING") {
+  const src = alert.signal_source || inferSignalSource(alert.alert_type);
+  if (src === "upbit_listing" || alert.alert_type === "UPBIT_LISTING") {
     return "bg-sky-500/10 hover:bg-sky-500/15";
   }
   const orderNo = alert.trade_order_no;
@@ -14,17 +17,6 @@ function alertRowClass(alert: AlertItem) {
   if (orderNo.startsWith("BUY")) return "bg-bn-green/10 hover:bg-bn-green/15";
   if (orderNo.startsWith("SELL")) return "bg-bn-red/10 hover:bg-bn-red/15";
   return "hover:bg-bn-bg/50";
-}
-
-function alertTypeLabel(alertType: string) {
-  if (alertType === "UPBIT_LISTING") {
-    return (
-      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
-        🇰🇷 UPBIT
-      </span>
-    );
-  }
-  return <span className="font-mono text-xs">{alertType}</span>;
 }
 
 function AlertMobileCard({ a }: { a: AlertItem }) {
@@ -43,8 +35,9 @@ function AlertMobileCard({ a }: { a: AlertItem }) {
               {displaySymbol(a.symbol)}
             </Link>
             <span className="rounded bg-bn-bg px-1.5 py-0.5 text-[10px] text-bn-muted">{a.market}</span>
+            <SignalSourceBadge source={a.signal_source} alertType={a.alert_type} compact />
           </div>
-          <div className="mt-1">{alertTypeLabel(a.alert_type)}</div>
+          <div className="mt-1 font-mono text-xs text-bn-muted">{a.alert_type}</div>
           {a.alert_no && <div className="mt-1 truncate font-mono text-[11px] text-bn-yellow">{a.alert_no}</div>}
         </div>
         <div className="shrink-0 text-right">
@@ -93,6 +86,7 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
               <th className="px-4 py-3 font-medium">等级</th>
               <th className="px-4 py-3 font-medium">币种</th>
               <th className="px-4 py-3 font-medium">市场</th>
+              <th className="px-4 py-3 font-medium">信号源</th>
               <th className="px-4 py-3 font-medium">类型</th>
               <th className="px-4 py-3 font-medium">分数</th>
               <th className="px-4 py-3 font-medium">价格</th>
@@ -121,7 +115,10 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
                   </Link>
                 </td>
                 <td className="px-4 py-2.5 text-xs text-bn-muted">{a.market}</td>
-                <td className="px-4 py-2.5">{alertTypeLabel(a.alert_type)}</td>
+                <td className="px-4 py-2.5">
+                  <SignalSourceBadge source={a.signal_source} alertType={a.alert_type} compact />
+                </td>
+                <td className="px-4 py-2.5 font-mono text-xs">{a.alert_type}</td>
                 <td className="px-4 py-2.5 font-mono text-bn-yellow">
                   <ScoreHoverTrigger alert={a}>{a.score?.toFixed(0) ?? "—"}</ScoreHoverTrigger>
                 </td>

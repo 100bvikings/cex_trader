@@ -4,6 +4,7 @@ import { levelBg, levelClass, fmtTime, displaySymbol } from "@/lib/format";
 import Link from "next/link";
 import { useState } from "react";
 import { AlertScoreBreakdownPanel } from "@/components/AlertScoreBreakdown";
+import SignalSourceBadge from "@/components/SignalSourceBadge";
 
 export type AlertItem = {
   id?: number;
@@ -20,6 +21,8 @@ export type AlertItem = {
   trade_order_no?: string | null;
   exchange?: string;
   venues_seen?: string[];
+  signal_source?: string | null;
+  signal_source_label?: string | null;
 };
 
 export default function AlertCard({
@@ -41,6 +44,7 @@ export default function AlertCard({
             {alert.alert_level}
           </span>
           <span className="font-mono font-semibold">{displaySymbol(alert.symbol)}</span>
+          <SignalSourceBadge source={alert.signal_source} alertType={alert.alert_type} />
           {alert.exchange && (
             <span className="rounded bg-bn-yellow/10 px-1.5 py-0.5 text-xs text-bn-yellow">
               {alert.exchange}

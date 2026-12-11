@@ -110,6 +110,8 @@ class AlertSignal:
     exchange: str = "binance"
     """同段时间观察到有交易对的所列表（供告警中心展示）。"""
     venues_seen: list[str] = field(default_factory=list)
+    """信号源 id：binance_market / upbit_listing / …（见 core.signal_sources）。"""
+    signal_source: str = ""
 
     def should_notify(self, levels: list[str]) -> bool:
         return self.level.value in levels

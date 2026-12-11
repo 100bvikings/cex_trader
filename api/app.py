@@ -182,6 +182,7 @@ def create_app(
             "trading_mode": tmode,
             "trading_mode_label": label,
             "venues": venues["items"],
+            "signal_sources": [],
         }
 
     @app.get("/api/venues")

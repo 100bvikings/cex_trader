@@ -97,6 +97,11 @@ from core.profit_management import (
 )
 from core.strategy_log import log_strategy_event
 from core.scalp_reversal import detect_rebound_long
+from core.signal_sources import (
+    BinanceMarketSource,
+    SignalSourceRegistry,
+    UpbitListingSource,
+)
 from core.trend_context import allow_long
 from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
@@ -149,6 +154,12 @@ class LiveMonitor:
         self.listing = ListingDetector(config)
         self.upbit = UpbitListingDetector(config)
         self.upbit_x = UpbitXListingDetector(config)
+        self.signal_sources = SignalSourceRegistry()
+        self.binance_market_source = BinanceMarketSource()
+        self.upbit_listing_source = UpbitListingSource()
+        self.signal_sources.register(self.binance_market_source)
+        self.signal_sources.register(self.upbit_listing_source)
+        self._sync_upbit_source_flags(config)
         self._init_exchange_router(config)
         self.windows = RollingWindowStore()
         self.resonance = ResonanceTracker.from_config(config)
@@ -470,7 +481,19 @@ class LiveMonitor:
             return {"spot": round(spot, 2), "usdt_m": round(fut, 2)}
         return self.wallets.snapshot()
 
+    def _sync_upbit_source_flags(self, config: dict | None = None) -> None:
+        cfg = (config or self.config).get("upbit") or {}
+        xcfg = (cfg.get("x") or {}) if isinstance(cfg.get("x"), dict) else {}
+        # open_futures=true → 信号源 force_open（强制开多）
+        self.upbit_listing_source.set_policy(
+            enabled=bool(cfg.get("enabled", True)),
+            social_enabled=bool(xcfg.get("enabled", True)),
+            force_open=bool(cfg.get("open_futures", True)),
+            force_open_side="LONG",
+        )
+
     def health(self) -> dict:
+        self._sync_upbit_source_flags()
         return {
             "status": "ok",
             "tickers_processed": self._stats["tickers"],
@@ -483,6 +506,7 @@ class LiveMonitor:
             "live_futures_enabled": self.live_futures.enabled,
             "config_last_reload": self.config_manager.last_reload_at,
             "aggressive_mode": self.aggressive,
+            "signal_sources": self.signal_sources.statuses(),
         }
 
     async def poll_listings(self) -> None:
@@ -534,6 +558,7 @@ class LiveMonitor:
             try:
                 events = self.upbit.poll()
                 fail_streak = 0
+                self.upbit_listing_source.note_cms_ok()
                 if events:
                     by_notice: dict[str, list[UpbitListingEvent]] = {}
                     for ev in events:
@@ -542,6 +567,7 @@ class LiveMonitor:
                         await self._emit_upbit_notice(notice_events)
             except Exception as exc:
                 fail_streak += 1
+                self.upbit_listing_source.note_cms_error(str(exc))
                 backoff = min(
                     float(cfg.get("error_backoff_max_seconds", 300)),
                     interval * (2 ** min(fail_streak, 6)),
@@ -574,6 +600,7 @@ class LiveMonitor:
                 continue
             try:
                 events = self.upbit_x.poll()
+                self.upbit_listing_source.note_social_ok()
                 if events:
                     by_notice: dict[str, list[UpbitListingEvent]] = {}
                     for ev in events:
@@ -581,6 +608,7 @@ class LiveMonitor:
                     for notice_events in by_notice.values():
                         await self._emit_upbit_notice(notice_events)
             except Exception as exc:
+                self.upbit_listing_source.note_social_error(str(exc))
                 logger.warning("Upbit X listing poll error: %s", exc)
             await asyncio.sleep(max(interval, 5.0))
 
@@ -642,10 +670,10 @@ class LiveMonitor:
         """同一 notice：TG 推一次；多所择优/回退开仓（币安没有则 OKX/Bitget）。"""
         if not events:
             return
-        cfg = self.config.get("upbit") or {}
-        # 现货已全局关闭；Upbit 仅允许合约跟开
+        self._sync_upbit_source_flags()
+        # 现货已全局关闭；是否强制开合约以信号源 force_open 为准（同步 upbit.open_futures）
         open_spot = False
-        open_fut = bool(cfg.get("open_futures", True))
+        open_fut = bool(self.signal_sources.wants_force_open("upbit_listing"))
         head = events[0]
 
         venue_lines: list[str] = []
@@ -698,6 +726,7 @@ class LiveMonitor:
                         + "\n".join(venue_lines)
                         + f"\n{ev.url}"
                     ),
+                    signal_source="upbit_listing",
                 )
                 self._stats["alerts"] += 1
                 self.alert_manager.should_emit(signal)
@@ -861,6 +890,7 @@ class LiveMonitor:
             metrics=compute_pump_metrics([], mkt, self.config.get("pump", {})),
             signal_time=ev.detected_at,
             message=f"{ev.title}\n{ev.url}",
+            signal_source="binance_market",
         )
         if self.alert_manager.should_emit(signal):
             attach_venue_to_signal(signal, self.exchange_router)
@@ -916,6 +946,7 @@ class LiveMonitor:
 
     async def on_ticker(self, ticker: dict, market: str) -> None:
         self._stats["tickers"] += 1
+        self.binance_market_source.note_ticker()
         # 现货 WS 已关闭；若仍收到 spot 推送则直接丢弃
         if market == "spot":
             return
@@ -1054,6 +1085,7 @@ class LiveMonitor:
             signal = AlertSignal(
                 symbol=symbol, market=market, alert_type=alert_type, level=level,
                 score=score, price=price, metrics=metrics, signal_time=signal_time,
+                signal_source="binance_market",
             )
             if not self.alert_manager.should_emit(signal):
                 return
@@ -1735,6 +1767,7 @@ class LiveMonitor:
             metrics=metrics,
             signal_time=sell.signal_time,
             message=sell.reason,
+            signal_source="binance_market",
         )
         if not self.alert_manager.should_emit(signal):
             return

@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS alert_log (
     trade_order_no TEXT,
     alert_no TEXT,
     exchange TEXT NOT NULL DEFAULT 'binance',
-    venues_seen TEXT
+    venues_seen TEXT,
+    signal_source TEXT
 );
 
 CREATE TABLE IF NOT EXISTS backtest_runs (
@@ -276,6 +277,12 @@ class Database:
             )
         if "venues_seen" not in alert_cols:
             conn.execute("ALTER TABLE alert_log ADD COLUMN venues_seen TEXT")
+        if "signal_source" not in alert_cols:
+            conn.execute("ALTER TABLE alert_log ADD COLUMN signal_source TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alert_log_signal_source "
+                "ON alert_log(signal_source)"
+            )
         snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(market_snapshots)")}
         if "market_cap_usdt" not in snap_cols:
             conn.execute("ALTER TABLE market_snapshots ADD COLUMN market_cap_usdt REAL")
@@ -1067,12 +1074,17 @@ class Database:
             venues_seen_s = json.dumps(venues_seen)
         else:
             venues_seen_s = str(venues_seen)
+        from core.signal_sources import infer_signal_source
+
+        signal_source = str(alert.get("signal_source") or "").strip() or infer_signal_source(
+            str(alert.get("alert_type") or "")
+        )
         cur = conn.execute(
             """INSERT INTO alert_log
                (symbol, market, alert_type, alert_level, score, price,
                 signal_time, message, score_breakdown, run_id, trade_order_no, alert_no,
-                exchange, venues_seen)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                exchange, venues_seen, signal_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 alert["symbol"],
                 alert["market"],
@@ -1088,6 +1100,7 @@ class Database:
                 alert_no,
                 str(alert.get("exchange") or "binance").lower(),
                 venues_seen_s,
+                signal_source,
             ),
         )
         return int(cur.lastrowid)
