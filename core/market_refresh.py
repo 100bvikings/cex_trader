@@ -20,13 +20,16 @@ def attach_market_caps(
             row["market_cap_usdt"] = cap
 
 
-def build_spot_snapshot_rows(
+def build_market_snapshot_rows(
     tickers_24hr: list[dict[str, Any]],
     windows: RollingWindowStore,
     *,
     updated_at: datetime,
+    market: str = "usdt_m",
     trading_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Build snapshot rows for spot or usdt_m from 24h ticker payloads."""
+    market_s = (market or "usdt_m").lower()
     rows: list[dict[str, Any]] = []
     for t in tickers_24hr:
         sym = str(t.get("symbol", ""))
@@ -54,7 +57,7 @@ def build_spot_snapshot_rows(
         rows.append(
             {
                 "symbol": sym,
-                "market": "spot",
+                "market": market_s,
                 "price": price,
                 "change_1m_pct": round(chg_1m, 4),
                 "change_5m_pct": round(chg_5m, 4),
@@ -65,3 +68,20 @@ def build_spot_snapshot_rows(
             }
         )
     return rows
+
+
+def build_spot_snapshot_rows(
+    tickers_24hr: list[dict[str, Any]],
+    windows: RollingWindowStore,
+    *,
+    updated_at: datetime,
+    trading_symbols: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Deprecated alias — prefer build_market_snapshot_rows(..., market='usdt_m')."""
+    return build_market_snapshot_rows(
+        tickers_24hr,
+        windows,
+        updated_at=updated_at,
+        market="spot",
+        trading_symbols=trading_symbols,
+    )

@@ -1,0 +1,46 @@
+# 切合约-only：清掉币安现货持仓并 purge 本地现货行
+name: Liquidate Binance spot + purge
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/binance-futures-only-6735]
+
+jobs:
+  liquidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Liquidate spot on VPS and purge local spot rows
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" \
+            scripts/liquidate_binance_spot_and_purge.py \
+            "$SSH_USER@$HOST:/tmp/"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=20 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             docker cp /tmp/liquidate_binance_spot_and_purge.py binance-pump-monitor:/tmp/liquidate_binance_spot_and_purge.py
+             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/liquidate_binance_spot_and_purge.py
+            "

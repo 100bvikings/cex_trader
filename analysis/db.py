@@ -332,8 +332,53 @@ class Database:
             )"""
         )
         self._migrate_exchange_isolation(conn)
+        self._purge_legacy_spot_and_alt_venues(conn)
         self._backfill_order_numbers(conn)
         self._backfill_alert_numbers(conn)
+
+    def _purge_legacy_spot_and_alt_venues(self, conn: sqlite3.Connection) -> None:
+        """币安合约-only：清理本地现货行与 OKX/Bitget 行情残留。"""
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "positions" in tables:
+            conn.execute(
+                "DELETE FROM positions WHERE LOWER(COALESCE(market,''))='spot'"
+            )
+            conn.execute(
+                "DELETE FROM positions WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
+            )
+        if "market_snapshots" in tables:
+            conn.execute(
+                "DELETE FROM market_snapshots WHERE LOWER(COALESCE(market,''))='spot'"
+            )
+            conn.execute(
+                "DELETE FROM market_snapshots WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
+            )
+        if "account_snapshots" in tables:
+            conn.execute(
+                "DELETE FROM account_snapshots WHERE LOWER(COALESCE(wallet,''))='spot'"
+            )
+            conn.execute(
+                "DELETE FROM account_snapshots WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
+            )
+        if "runtime_state" in tables:
+            conn.execute(
+                "DELETE FROM runtime_state WHERE key LIKE 'venue_spot_basis:%'"
+            )
+        if "trade_records" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(trade_records)")}
+            if "market" in cols:
+                conn.execute(
+                    "DELETE FROM trade_records WHERE LOWER(COALESCE(market,''))='spot'"
+                )
+            if "exchange" in cols:
+                conn.execute(
+                    "DELETE FROM trade_records WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
+                )
 
     @staticmethod
     def _pk_cols(conn: sqlite3.Connection, table: str) -> list[str]:

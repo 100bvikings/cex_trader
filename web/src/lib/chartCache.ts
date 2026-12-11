@@ -7,7 +7,7 @@ const inflight = new Map<string, Promise<ChartPayload>>();
 export function chartCacheKey(
   symbol: string,
   interval: string,
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ) {
   return `${symbol}:${interval}:${market}:${venue}`;
@@ -16,7 +16,7 @@ export function chartCacheKey(
 export function prefetchChart(
   symbol: string,
   interval = "5m",
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ) {
   fetchChartProgressive(symbol, interval, undefined, undefined, market, venue).catch(
@@ -28,7 +28,7 @@ function chartPath(
   symbol: string,
   interval: string,
   phase: "klines" | "full",
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ) {
   return `/api/chart/${symbol}?interval=${interval}&limit=200&phase=${phase}&market=${market}&venue=${encodeURIComponent(venue)}`;
@@ -39,7 +39,7 @@ export async function fetchChartProgressive(
   interval: string,
   onPartial?: (data: ChartPayload) => void,
   signal?: AbortSignal,
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ): Promise<ChartPayload> {
   const key = chartCacheKey(symbol, interval, market, venue);
@@ -78,7 +78,7 @@ export function fetchChart(
   symbol: string,
   interval: string,
   signal?: AbortSignal,
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ): Promise<ChartPayload> {
   return fetchChartProgressive(symbol, interval, undefined, signal, market, venue);
@@ -87,7 +87,7 @@ export function fetchChart(
 export function getCachedChart(
   symbol: string,
   interval: string,
-  market = "spot",
+  market = "usdt_m",
   venue = "binance",
 ): ChartPayload | undefined {
   return chartCache.get(chartCacheKey(symbol, interval, market, venue));

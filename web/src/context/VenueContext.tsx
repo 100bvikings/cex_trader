@@ -10,7 +10,6 @@ import {
 } from "react";
 import { apiFetchSafe, hydrateAuthFromStorage, isAuthed } from "@/lib/api";
 import {
-  VENUE_ALL,
   VENUE_STORAGE_KEY,
   VenueDescriptor,
   VenuesListResponse,
@@ -28,25 +27,31 @@ type VenueContextValue = {
 };
 
 const VenueContext = createContext<VenueContextValue | null>(null);
+const BINANCE_ONLY = "binance";
 
-function readStoredVenue(): string {
-  if (typeof window === "undefined") return VENUE_ALL;
-  try {
-    return localStorage.getItem(VENUE_STORAGE_KEY) || VENUE_ALL;
-  } catch {
-    return VENUE_ALL;
-  }
-}
+const FALLBACK_BINANCE: VenueDescriptor = {
+  id: BINANCE_ONLY,
+  name: "Binance",
+  name_zh: "币安",
+  enabled: true,
+  demo: false,
+  primary: true,
+  supports_spot: false,
+  supports_futures: true,
+};
 
 export function VenueProvider({ children }: { children: React.ReactNode }) {
-  const [venue, setVenueState] = useState<string>(VENUE_ALL);
-  const [venues, setVenues] = useState<VenueDescriptor[]>([]);
+  const [venue, setVenueState] = useState<string>(BINANCE_ONLY);
+  const [venues, setVenues] = useState<VenueDescriptor[]>([FALLBACK_BINANCE]);
   const [loading, setLoading] = useState(true);
-  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    setVenueState(readStoredVenue());
-    setHydrated(true);
+    setVenueState(BINANCE_ONLY);
+    try {
+      localStorage.setItem(VENUE_STORAGE_KEY, BINANCE_ONLY);
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   useEffect(() => {
@@ -60,9 +65,12 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
       apiFetchSafe<VenuesListResponse>("/api/venues")
         .then((res) => {
           if (cancelled) return;
-          setVenues(res.items || []);
+          const items = (res.items || []).filter((v) => v.id === BINANCE_ONLY);
+          setVenues(items.length ? items : [FALLBACK_BINANCE]);
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!cancelled) setVenues([FALLBACK_BINANCE]);
+        })
         .finally(() => {
           if (!cancelled) setLoading(false);
         });
@@ -75,27 +83,17 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const setVenue = useCallback((id: string) => {
-    const next = id || VENUE_ALL;
-    setVenueState(next);
+  const setVenue = useCallback((_id: string) => {
+    setVenueState(BINANCE_ONLY);
     try {
-      localStorage.setItem(VENUE_STORAGE_KEY, next);
+      localStorage.setItem(VENUE_STORAGE_KEY, BINANCE_ONLY);
     } catch {
       /* ignore */
     }
   }, []);
 
-  // 若选中的所已从配置移除，回退到全部
-  useEffect(() => {
-    if (!hydrated || loading || venues.length === 0) return;
-    if (venue === VENUE_ALL) return;
-    if (!venues.some((v) => v.id === venue)) {
-      setVenue(VENUE_ALL);
-    }
-  }, [hydrated, loading, venues, venue, setVenue]);
-
   const current = useMemo(
-    () => venues.find((v) => v.id === venue) || null,
+    () => venues.find((v) => v.id === venue) || FALLBACK_BINANCE,
     [venues, venue],
   );
 
@@ -106,8 +104,8 @@ export function VenueProvider({ children }: { children: React.ReactNode }) {
       venues,
       loading,
       current,
-      isAll: venue === VENUE_ALL,
-      venueQuery: venue === VENUE_ALL ? "all" : venue,
+      isAll: false,
+      venueQuery: BINANCE_ONLY,
     }),
     [venue, setVenue, venues, loading, current],
   );
@@ -131,6 +129,5 @@ export function useVenueOptional(): VenueContextValue | null {
 export function useVenueTitle(): string {
   const ctx = useVenueOptional();
   if (!ctx) return "";
-  if (ctx.isAll) return "全部交易所";
-  return venueLabel(ctx.current) || ctx.venue;
+  return venueLabel(ctx.current) || "币安";
 }

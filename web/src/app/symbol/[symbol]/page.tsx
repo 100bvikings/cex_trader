@@ -69,7 +69,7 @@ export default function SymbolPage() {
   const [chartLoading, setChartLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(true);
   const [interval, setInterval_] = useState("5m");
-  const [market, setMarket] = useState<"spot" | "usdt_m">("spot");
+  const [market, setMarket] = useState<"spot" | "usdt_m">("usdt_m");
   const [focusTime, setFocusTime] = useState<number | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -201,23 +201,12 @@ export default function SymbolPage() {
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
           <div className="flex gap-2">
-            {(
-              [
-                ["spot", "现货"],
-                ["usdt_m", "永续"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setMarket(id)}
-                className={`min-h-9 flex-1 rounded px-3 py-1.5 text-sm sm:flex-none ${
-                  market === id ? "bg-bn-yellow text-bn-bg" : "bg-bn-panel text-bn-muted"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            <button
+              type="button"
+              className="min-h-9 flex-1 rounded bg-bn-yellow px-3 py-1.5 text-sm text-bn-bg sm:flex-none"
+            >
+              永续
+            </button>
           </div>
           <div className="mobile-nav-scroll flex gap-2 overflow-x-auto pb-0.5">
             {CHART_INTERVALS.map((iv) => (

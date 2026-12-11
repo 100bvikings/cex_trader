@@ -11,28 +11,23 @@ binance:
   request_delay: 0.05
 
 exchanges:
-  best_price: true
-  preference: [binance, okx, bitget]
-  # true：告警/技术信号在「有密钥的所」都尝试开仓（现货+合约），避免只落在币安
-  open_on_all: true
+  best_price: false
+  preference: [binance]
+  open_on_all: false
   binance:
     enabled: true
   okx:
-    enabled: true
+    enabled: false
     demo: true
     base_url: "https://www.okx.com"
-    # Demo: OKX_DEMO_API_KEY / OKX_DEMO_API_SECRET / OKX_DEMO_PASSPHRASE
-    # Live: OKX_API_KEY / OKX_API_SECRET / OKX_PASSPHRASE（demo: false）
   bitget:
-    enabled: true
+    enabled: false
     demo: true
     base_url: "https://api.bitget.com"
-    # Demo: BITGET_DEMO_API_KEY / BITGET_DEMO_API_SECRET / BITGET_DEMO_PASSPHRASE
-    # Live: BITGET_API_KEY / BITGET_API_SECRET / BITGET_PASSPHRASE（demo: false）
 
 markets:
   spot:
-    enabled: true
+    enabled: false
   usdt_m:
     enabled: true
 
@@ -98,7 +93,7 @@ upbit:
   per_page: 20
   # false：只盯上币 ticker（如 JOE），不关心 Upbit 是 KRW/BTC/USDT；再去各所查可用性择优开仓
   require_krw_market: false
-  open_spot: true
+  open_spot: false
   open_futures: true
   telegram_alert: true
   fetch_retries: 2
@@ -371,7 +366,7 @@ trading:
   # exchange_baseline_usdt: 15000
   buy_triggers:
     alert_levels: [A]
-    alert_types: [PUMP_SPOT, RESONANCE]
+    alert_types: [PUMP_USDT_M]
     min_score: 72
     s_grade_always_buy: false
     s_grade_buy_types: []
@@ -589,7 +584,7 @@ trading:
     enabled: false
     api_key: ""
     api_secret: ""
-    spot_enabled: true
+    spot_enabled: false
     usdt_m_enabled: true
     require_env_confirm: "LIVE_TRADING_CONFIRM=YES"
 
@@ -714,7 +709,7 @@ aggressive_mode:
   trading:
     buy_triggers:
       alert_levels: [A]
-      alert_types: [PUMP_SPOT, RESONANCE]
+      alert_types: [PUMP_USDT_M]
       min_score: 72
       force_open_alert_types: [UPBIT_LISTING]
       require_1h_confirm: true

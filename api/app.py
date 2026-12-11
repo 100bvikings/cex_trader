@@ -943,35 +943,23 @@ def create_app(
                     conn,
                     limit=limit,
                     order_by="change_24h_pct",
-                    market="spot",
+                    market="usdt_m",
                     min_quote_volume_24h=min_vol,
-                    exchange=ex,
+                    exchange="binance",
                 )
             if rows:
                 out = [dict(r) for r in rows]
                 for r in out:
-                    r.setdefault("exchange", ex)
+                    r.setdefault("exchange", "binance")
+                    r.setdefault("market", "usdt_m")
                 return out
-            # 落库尚空：非币安回退 live REST
-            if ex != "binance":
-                page = list_venue_quotes(
-                    _config,
-                    venue=ex,
-                    market="spot",
-                    order_by="change_24h_pct",
-                    order_dir="desc",
-                    limit=limit,
-                    offset=0,
-                    min_quote_volume_24h=min_vol,
-                )
-                return page["items"]
             return []
 
         return await asyncio.to_thread(_load)
 
     @app.get("/api/market/quotes")
     async def market_quotes(
-        market: str = Query("spot"),
+        market: str = Query("usdt_m"),
         order_by: str = Query("change_5m_pct"),
         order_dir: str = Query("desc"),
         tab: str = Query("all"),
@@ -987,8 +975,9 @@ def create_app(
             min_vol = None
 
         def _load() -> Any:
-            ex = "binance" if venue_id in ("all", "") else venue_id
-            mkt = market if market in ("spot", "usdt_m") else "spot"
+            # 仅币安合约行情
+            ex = "binance"
+            mkt = "usdt_m"
             if limit is not None:
                 page = fetch_market_quotes_paged(
                     _db,
