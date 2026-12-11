@@ -455,14 +455,18 @@ trading:
       short:
         enabled: true
         modes:
+        - alert_follow
         - technical
+        - exhaustion
         mode: technical
         pump_alert_types:
         - PUMP_USDT_M
         - RESONANCE
-        pump_lookback_hours: 0
-        min_pump_score: 55
-        pullback_pct: 8
+        pump_lookback_hours: 12
+        min_pump_score: 60
+        min_score: 70
+        pullback_pct: 6
+        exhaustion_require_min_score: false
     technical:
       enabled: true
       interval: 1h
