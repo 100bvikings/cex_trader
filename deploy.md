@@ -521,12 +521,23 @@ docker compose run --rm monitor analysis summary --mode paper
 
 ---
 
-## 八、可选加固（建议后续做）
+## 八、HTTPS（Let's Encrypt + nginx）
 
-1. **Nginx / Caddy 反代 + HTTPS**：只对外 443，后端反代 `3000`（必须用前缀 `location /`，不要用 `location = /`，也不要在同块加 `try_files`），参考 `deploy/nginx/dashboard.conf.example`。
-2. **不要把 8080 暴露公网**：仅本机或 VPN 健康检查。
-3. **EC2 IAM / 密钥**：SSH 限制来源 IP；定期轮换 Telegram token 与 Dashboard 密码。
-4. **CloudWatch / 磁盘告警**：关注 `data/` 增长与实例磁盘。
+推荐入口：`https://realmanyu.com/`（443）。Docker 端口默认只绑 `127.0.0.1`，由 nginx 反代。
+
+```bash
+# 在 VPS 项目根（需 sudo；域名 DNS 已指向本机）
+sudo DOMAIN=realmanyu.com ./deploy/setup_https.sh
+# 或 GitHub Actions → Setup HTTPS → Run workflow
+```
+
+要点：
+1. 证书目录：`/etc/letsencrypt/live/<DOMAIN>/`；`certbot.timer` 自动续期并 reload nginx。
+2. 站点配置：`deploy/nginx/realmanyu.com.conf`（`/ws/` → `:8000`，`/` → `:3000`）。
+3. 云安全组放行 **80/443**；收回公网 **3000/8000/8080**。
+4. 浏览器请改用 `https://域名/`，勿再依赖 `http://域名:3000`。
+
+其它加固：SSH 限制来源 IP；轮换 Dashboard/Telegram 密钥；磁盘告警。
 
 ---
 

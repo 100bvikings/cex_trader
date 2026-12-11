@@ -1,0 +1,93 @@
+# 在 VPS 上申请 Let's Encrypt 证书并启用 nginx HTTPS（realmanyu.com）
+name: Setup HTTPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Primary domain"
+        required: true
+        default: "realmanyu.com"
+      extra_domains:
+        description: "Extra domains (space-separated, optional)"
+        required: false
+        default: ""
+      email:
+        description: "Let's Encrypt email (optional)"
+        required: false
+        default: ""
+  push:
+    branches: [cursor/https-nginx-letsencrypt-6735]
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run setup_https.sh on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+          DOMAIN: ${{ inputs.domain || 'realmanyu.com' }}
+          EXTRA_DOMAINS: ${{ inputs.extra_domains || '' }}
+          LETSENCRYPT_EMAIL: ${{ inputs.email || '' }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+          DOMAIN="${DOMAIN:-realmanyu.com}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             git fetch origin
+             # 优先用当前 PR 分支内容（Actions checkout 的 SHA 已在 runner；这里拉 remote 同分支或 main 后靠 scp）
+             git rev-parse --short HEAD || true
+            "
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" "$SSH_USER@$HOST" "rm -rf /tmp/cex-https-setup && mkdir -p /tmp/cex-https-setup/nginx"
+          scp -i ~/.ssh/deploy_key -P "$PORT" \
+            deploy/setup_https.sh \
+            docker-compose.yml \
+            docker-compose.prod.yml \
+            web/src/lib/api.ts \
+            "$SSH_USER@$HOST:/tmp/cex-https-setup/"
+          scp -i ~/.ssh/deploy_key -P "$PORT" \
+            deploy/nginx/realmanyu.com.conf \
+            "$SSH_USER@$HOST:/tmp/cex-https-setup/nginx/"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             mkdir -p deploy/nginx web/src/lib
+             cp /tmp/cex-https-setup/setup_https.sh deploy/setup_https.sh
+             cp /tmp/cex-https-setup/nginx/realmanyu.com.conf deploy/nginx/realmanyu.com.conf
+             cp /tmp/cex-https-setup/docker-compose.yml docker-compose.yml
+             cp /tmp/cex-https-setup/docker-compose.prod.yml docker-compose.prod.yml
+             cp /tmp/cex-https-setup/api.ts web/src/lib/api.ts
+             chmod +x deploy/setup_https.sh
+             export DOMAIN='$DOMAIN'
+             export EXTRA_DOMAINS='${EXTRA_DOMAINS:-}'
+             export LETSENCRYPT_EMAIL='${LETSENCRYPT_EMAIL:-}'
+             sudo -E ./deploy/setup_https.sh
+             echo '=== public verify ==='
+             curl -sI -m 10 \"https://\${DOMAIN}/login\" | head -12 || true
+             echo | openssl s_client -connect \"\${DOMAIN}:443\" -servername \"\${DOMAIN}\" 2>/dev/null | openssl x509 -noout -subject -issuer -dates || true
+             echo '=== ports after bind ==='
+             sudo ss -tlnp | grep -E ':(80|443|3000|8000|8080)\\b' || true
+             echo '=== done ==='
+            "

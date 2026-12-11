@@ -68,11 +68,13 @@ if wait_healthy 18; then
   log "monitor/api 健康检查通过"
 
   # 轻量提示：本机 :3000 正常但 443 /login 异常时，对外 HTTPS 仍可能挂
-  # （常见：nginx location / 里 proxy_pass 与 try_files 并存；见 deploy/nginx/dashboard.conf.example）
+  # （见 deploy/nginx/realmanyu.com.conf 与 deploy/setup_https.sh）
   if curl -sf -m 5 "http://127.0.0.1:${WEB_PORT:-3000}/login" >/dev/null 2>&1; then
-    login443="$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/login" 2>/dev/null || echo 000)"
+    login443="$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/login" -H "Host: ${HTTPS_DOMAIN:-realmanyu.com}" 2>/dev/null || echo 000)"
     if [[ "$login443" != "200" && "$login443" != "000" ]]; then
-      log "WARN: :3000/login OK 但 https://127.0.0.1/login → $login443（检查 nginx 反代，参考 deploy/nginx/dashboard.conf.example）"
+      log "WARN: :3000/login OK 但 https://127.0.0.1/login → $login443（sudo ./deploy/setup_https.sh）"
+    elif [[ "$login443" == "200" ]]; then
+      log "HTTPS /login OK (Host=${HTTPS_DOMAIN:-realmanyu.com})"
     fi
   fi
 
