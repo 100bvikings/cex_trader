@@ -1,0 +1,55 @@
+# 诊断：总览 alerts_today 为何为 0
+name: Diagnose alerts today
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/fix-alerts-today-count-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inspect alert_log on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_alerts_today.py \
+            "$SSH_USER@$HOST:/tmp/diag_alerts_today.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD || true
+             git log -1 --oneline || true
+             CTR=''
+             for c in binance-pump-api binance-pump-monitor; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             done
+             echo \"=== container \$CTR ===\"
+             if [ -z \"\$CTR\" ]; then echo 'no container'; exit 1; fi
+             docker cp /tmp/diag_alerts_today.py \"\$CTR\":/tmp/diag_alerts_today.py
+             docker exec \"\$CTR\" python /tmp/diag_alerts_today.py
+             echo '=== done ==='
+            "
