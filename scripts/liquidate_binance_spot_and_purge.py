@@ -12,6 +12,38 @@ for p in (Path("/app"), Path(__file__).resolve().parents[1], Path.cwd()):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+STABLES = {"USDT", "USDC", "BUSD", "FDUSD", "TUSD", "DAI"}
+
+
+def _non_stable_balances(client) -> list[dict]:
+    bals = client.request("GET", "/api/v3/account", signed=True)
+    out = []
+    for b in bals.get("balances") or []:
+        asset = str(b.get("asset") or "").upper()
+        free = float(b.get("free") or 0)
+        locked = float(b.get("locked") or 0)
+        if not asset or asset in STABLES:
+            continue
+        if free + locked > 0:
+            out.append({"asset": asset, "free": free, "locked": locked})
+    return out
+
+
+def _try_dust_convert(client, assets: list[str]) -> dict:
+    """Convert unsellable dust to BNB via Binance Convert Dust API."""
+    if not assets:
+        return {"skipped": True, "reason": "no assets"}
+    # Demo trading often lacks /sapi; still attempt and report.
+    try:
+        return client.request(
+            "POST",
+            "/sapi/v1/asset/dust",
+            {"asset": assets},
+            signed=True,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "assets_n": len(assets)}
+
 
 def main() -> int:
     import yaml
@@ -67,6 +99,49 @@ def main() -> int:
         )
     )
 
+    # Dust left after market sells → Convert Dust to BNB, then sell BNB
+    dust_assets = sorted(
+        {
+            str(row.get("symbol") or "").upper().removesuffix("USDT")
+            for row in failed
+            if "lot size" in str(row.get("error") or "")
+            or "dust notional" in str(row.get("error") or "")
+        }
+        | {
+            row["asset"]
+            for row in _non_stable_balances(spot.client)
+            if row["asset"] != "BNB"
+        }
+    )
+    print("=== convert dust to BNB ===")
+    print(json.dumps({"dust_assets_n": len(dust_assets), "sample": dust_assets[:20]}, ensure_ascii=False))
+    dust_result = _try_dust_convert(spot.client, dust_assets)
+    print(json.dumps(dust_result, ensure_ascii=False, indent=2, default=str))
+
+    print("=== sell residual BNB (if any) ===")
+    with db.session() as conn:
+        closed2, failed2 = spot.liquidate_exchange_free_assets(conn, skip_symbols=set())
+    print(
+        json.dumps(
+            {
+                "closed_n": len(closed2),
+                "failed_n": len(failed2),
+                "closed": [
+                    {
+                        "symbol": getattr(r, "symbol", None),
+                        "cost_usdt": getattr(r, "cost_usdt", None),
+                        "order_no": getattr(r, "order_no", None),
+                    }
+                    for r in closed2[:20]
+                ],
+                "failed": failed2[:20],
+            },
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+    )
+
     print("=== purge local spot tables/rows ===")
     conn = sqlite3.connect(str(db_path))
     cur = conn.cursor()
@@ -85,7 +160,6 @@ def main() -> int:
     ):
         cur.execute(sql)
         counts[key] = cur.rowcount
-    # Drop empty OKX/Bitget non-futures noise from snapshots
     cur.execute(
         "DELETE FROM market_snapshots WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
     )
@@ -93,21 +167,11 @@ def main() -> int:
     conn.commit()
     print(json.dumps(counts, ensure_ascii=False, indent=2))
 
-    # Verify remaining spot free non-USDT
     try:
-        bals = spot.client.request("GET", "/api/v3/account", signed=True)
-        non_usdt = []
-        for b in bals.get("balances") or []:
-            asset = str(b.get("asset") or "")
-            free = float(b.get("free") or 0)
-            locked = float(b.get("locked") or 0)
-            if asset in ("USDT", "USDC", "BUSD", "FDUSD", "TUSD", "DAI"):
-                continue
-            if free + locked > 0:
-                non_usdt.append({"asset": asset, "free": free, "locked": locked})
+        non_usdt = _non_stable_balances(spot.client)
         print("=== remaining non-stable spot balances ===")
         print(f"n={len(non_usdt)}")
-        for row in non_usdt[:30]:
+        for row in non_usdt[:40]:
             print(row)
     except Exception as exc:
         print("verify balances failed:", exc)
