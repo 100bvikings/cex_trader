@@ -1,0 +1,218 @@
+# 诊断：涨幅榜高分币（EVAA/BLUAI 等）开仓失败原因 + 评分拆解（只读，不下单）
+name: Diagnose gainer open fail
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-gainer-open-fail-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: VPS monitor logs + Demo symbol/qty probe
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          cat > /tmp/diag_gainer_open.py <<'PY'
+          import json
+          import os
+          import traceback
+          from pathlib import Path
+
+          TARGETS = [
+              ("EVAAUSDT", 0.7286),
+              ("BLUAIUSDT", 0.006615),
+              ("PHAROSUSDT", 0.9782),
+              ("ATUSDT", 0.14772),
+              ("MINIMAXUSDT", 27.656),
+              ("HEMIUSDT", 0.002573),
+              ("BTWUSDT", 4.0565),
+          ]
+
+          print("=== env ===")
+          for k in (
+              "TRADING_MODE",
+              "BINANCE_DEMO_API_KEY",
+              "BINANCE_DEMO_API_SECRET",
+              "BINANCE_API_KEY",
+              "BINANCE_API_SECRET",
+          ):
+              v = os.environ.get(k, "")
+              print(k, "SET" if v.strip() else "MISSING", "len", len(v.strip()))
+
+          try:
+              import yaml
+              from trading.live_futures import LiveFuturesExecutor
+              from trading.mode_util import trading_mode, is_binance_demo
+              from core.futures_signals import should_open_long_on_alert
+
+              cfg_path = Path("/app/config.yaml")
+              if not cfg_path.exists():
+                  cfg_path = Path("config.yaml")
+              cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+              print("trading.mode", trading_mode(cfg), "demo", is_binance_demo(cfg))
+              long_trig = (
+                  (cfg.get("trading") or {})
+                  .get("futures_paper", {})
+                  .get("open_triggers", {})
+                  .get("long", {})
+              )
+              print("long_triggers", json.dumps(long_trig, ensure_ascii=False))
+              print(
+                  "should_open EVAA 88.6 A",
+                  should_open_long_on_alert(
+                      cfg, alert_type="PUMP_USDT_M", alert_level="A", score=88.6
+                  ),
+              )
+              print(
+                  "should_open BLUAI 82.1 A",
+                  should_open_long_on_alert(
+                      cfg, alert_type="PUMP_USDT_M", alert_level="A", score=82.1
+                  ),
+              )
+              print(
+                  "should_open AT 56.4 A",
+                  should_open_long_on_alert(
+                      cfg, alert_type="PUMP_USDT_M", alert_level="A", score=56.4
+                  ),
+              )
+
+              fut = LiveFuturesExecutor(cfg)
+              print(
+                  "executor.enabled",
+                  fut.enabled,
+                  "base_url",
+                  fut.client.base_url,
+                  "margin",
+                  fut.fixed_margin_usdt,
+                  "lev",
+                  fut.default_leverage,
+                  "max_open",
+                  fut.max_open,
+              )
+              print("wallet_avail", fut.get_wallet_balance(), "equity", fut.get_wallet_equity())
+
+              # Demo exchangeInfo presence
+              print("=== exchangeInfo symbol status (Demo) ===")
+              try:
+                  info = fut.client.request("GET", "/fapi/v1/exchangeInfo", signed=False)
+                  by = {s["symbol"]: s for s in (info.get("symbols") or [])}
+                  for sym, _ in TARGETS:
+                      s = by.get(sym)
+                      if not s:
+                          print(sym, "MISSING_ON_DEMO")
+                          continue
+                      print(
+                          sym,
+                          "status",
+                          s.get("status"),
+                          "qp",
+                          s.get("quantityPrecision"),
+                          "pp",
+                          s.get("pricePrecision"),
+                      )
+              except Exception as e:
+                  print("exchangeInfo_FAIL", type(e).__name__, e)
+                  traceback.print_exc()
+
+              print("=== dry _market_qty (no order) ===")
+              margin = float(fut.fixed_margin_usdt)
+              lev = int(fut.default_leverage)
+              for sym, px in TARGETS:
+                  raw = (margin * lev) / float(px)
+                  try:
+                      filt = fut._futures_lot_filters(sym)
+                      q = fut._market_qty(sym, raw, price=float(px))
+                      print(
+                          sym,
+                          "px",
+                          px,
+                          "raw",
+                          round(raw, 6),
+                          "qty",
+                          q,
+                          "notional",
+                          round(q * px, 4),
+                          "filt",
+                          {k: filt[k] for k in ("step", "min_qty", "min_notional", "quantity_precision")},
+                      )
+                  except Exception as e:
+                      print(sym, "QTY_REJECT", type(e).__name__, e)
+
+              print("=== leverage/marginType soft probe (no market order) ===")
+              for sym, _ in TARGETS[:3]:
+                  try:
+                      fut.set_margin_type(sym)
+                      print(sym, "set_margin_type OK")
+                  except Exception as e:
+                      print(sym, "set_margin_type", type(e).__name__, e)
+                  try:
+                      fut.set_leverage(sym, lev)
+                      print(sym, "set_leverage OK")
+                  except Exception as e:
+                      print(sym, "set_leverage", type(e).__name__, e)
+
+          except Exception as e:
+              print("BOOT_FAIL", type(e).__name__, e)
+              traceback.print_exc()
+          PY
+
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_gainer_open.py")
+          lines = p.read_text().splitlines()
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              m = min(indents) if indents else 0
+              lines = [l[m:] if len(l) >= m else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_gainer_open.py "$SSH_USER@$HOST:/tmp/diag_gainer_open.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=20 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo
+             echo '=== compose ps ==='
+             docker compose ps || docker ps --format 'table {{.Names}}\t{{.Status}}' | head -20
+             echo
+             echo '=== probe inside monitor ==='
+             docker cp /tmp/diag_gainer_open.py binance-pump-monitor:/tmp/diag_gainer_open.py
+             docker exec -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_gainer_open.py
+             echo
+             echo '=== monitor logs: EVAA/BLUAI/OPEN (48h) ==='
+             docker logs binance-pump-monitor --since 48h 2>&1 | grep -iE 'EVAA|BLUAI|PHAROS|ATUSDT|MINIMAX|Skip futures|Live futures OPEN|Demo futures MARKET|OPEN qty|insufficient futures|FUT OPEN|max open|already open|LOT_SIZE|PRECISION| -4[0-9]{3}|Invalid symbol|does not exist' | tail -n 250 || true
+             echo
+             echo '=== host logs/monitor.log fallback ==='
+             if [ -f logs/monitor.log ]; then
+               grep -iE 'EVAA|BLUAI|Live futures OPEN|OPEN qty|Skip futures|Demo futures MARKET' logs/monitor.log | tail -n 120 || true
+             else
+               echo 'no logs/monitor.log'
+             fi
+             echo
+             echo '=== done ==='
+            "
