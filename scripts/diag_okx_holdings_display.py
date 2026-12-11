@@ -139,4 +139,3 @@ def main() -> int:
 if __name__ == "__main__":
     sys.exit(main())
 
-# appended by agent — also verify via api process path if imported under /app

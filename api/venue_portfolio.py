@@ -203,13 +203,25 @@ def enrich_balance_rows(
             symbol = asset
         else:
             symbol = _base_symbol(asset)
-            # 即使有 eqUsd，也拉 ticker，拿 open24h/high24h 做无成本时的盈亏回退
-            ticker = get_venue_ticker(
-                config, venue=venue, symbol=symbol, market="spot"
-            )
-            open_24h = float((ticker or {}).get("open_24h") or 0)
-            high_24h = float((ticker or {}).get("high_24h") or 0)
-            ticker_px = float((ticker or {}).get("price") or 0)
+            avg_entry = _opt_float(raw.get("avg_entry_price"))
+            # 已有交易所估值（OKX eqUsd / Bitget usdValue）时不要逐币打 ticker：
+            # 否则 N 次全市场 tickers 易 429，拖垮 /api/portfolio 与持仓页。
+            # 仅在「无估值」或「无成本且名义足够进持仓」时补行情。
+            need_ticker = preset_v is None or preset_v <= 0
+            if (
+                not need_ticker
+                and (avg_entry is None or avg_entry <= 0)
+                and float(preset_v or 0) >= _MIN_SPOT_NOTIONAL
+            ):
+                need_ticker = True
+            ticker_px = 0.0
+            if need_ticker:
+                ticker = get_venue_ticker(
+                    config, venue=venue, symbol=symbol, market="spot"
+                )
+                open_24h = float((ticker or {}).get("open_24h") or 0)
+                high_24h = float((ticker or {}).get("high_24h") or 0)
+                ticker_px = float((ticker or {}).get("price") or 0)
             if preset_v is not None and preset_v > 0 and qty > 0:
                 value = preset_v
                 price = value / qty
@@ -304,11 +316,18 @@ def build_venue_holdings(
     except (TypeError, ValueError):
         fut_v = 0.0
 
+    open_n = sum(
+        1
+        for h in holdings
+        if not is_cash_asset(str(h.get("symbol") or ""))
+        and float(h.get("value_usdt") or 0) >= _MIN_SPOT_NOTIONAL
+    )
     return {
         "venue": venue,
         "cash_usdt": round(cash, 2),
         "total_usdt": round(total, 2),
         "positions_value_usdt": round(positions_value, 2),
+        "open_positions": open_n,
         "wallets": {"spot": round(cash, 2), "usdt_m": round(fut_v, 2)},
         "spot_equity_usdt": round(cash + positions_value, 2),
         "futures_equity_usdt": round(fut_v, 2),

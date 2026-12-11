@@ -278,10 +278,22 @@ def create_app(
                 data["summary"]["futures_equity_usdt"] = float(
                     row.get("futures_usdt") or 0
                 )
-                # 非币安：总盈亏% 仍按币安权益基准，卡片侧用所持仓覆盖；这里清空避免误导
+                # 非币安：总盈亏% 仍按币安权益基准；持仓数用所内余额合成，避免总览一直显示 0/—
                 data["summary"]["total_pnl_pct"] = None
-                data["summary"]["open_positions"] = None
-                data["summary"]["open_futures_positions"] = None
+                try:
+                    hold = build_venue_holdings(
+                        _config, venue=venue_id, account_row=row
+                    )
+                    data["summary"]["open_positions"] = int(
+                        hold.get("open_positions") or 0
+                    )
+                    data["summary"]["positions_value_usdt"] = hold.get(
+                        "positions_value_usdt"
+                    )
+                except Exception as exc:
+                    logger.info("venue open_positions summary skipped: %s", exc)
+                    data["summary"]["open_positions"] = 0
+                data["summary"]["open_futures_positions"] = 0
                 data["summary"]["remaining_slots"] = None
             data["summary"]["venue"] = venue_id
             return data
@@ -359,6 +371,40 @@ def create_app(
             )
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 
+    def _venue_spot_positions(venue_id: str) -> list[dict[str, Any]]:
+        """OKX/Bitget：用账户非稳定币余额合成现货持仓（不含现金）。"""
+        bal = build_venues_balances(_config, venue=venue_id)
+        items = bal.get("items") or []
+        row = items[0] if items else {}
+        with _db.session() as conn:
+            trade_basis = load_venue_spot_trade_basis(conn, venue=venue_id)
+            persisted = load_persisted_venue_spot_basis(conn, venue_id)
+        if venue_id == "okx":
+            try:
+                from exchanges.factory import build_trading_clients
+                from exchanges.okx_costs import fetch_okx_spot_fill_basis
+                from exchanges.types import ExchangeId
+
+                okx = build_trading_clients(_config).get(ExchangeId.OKX)
+                if okx is not None:
+                    fill_basis = fetch_okx_spot_fill_basis(okx)
+                    trade_basis = {**trade_basis, **fill_basis}
+            except Exception as exc:
+                logger.info("OKX fill basis skipped: %s", exc)
+        positions = build_venue_open_positions(
+            _config,
+            venue=venue_id,
+            account_row=row,
+            trade_basis=trade_basis,
+            persisted_basis=persisted,
+        )
+        try:
+            with _db.session() as conn:
+                save_persisted_venue_spot_basis(conn, venue_id, persisted)
+        except Exception as exc:
+            logger.info("persist venue spot basis skipped: %s", exc)
+        return positions
+
     @app.get("/api/positions/open")
     async def open_positions(
         market: str | None = Query(None),
@@ -371,38 +417,15 @@ def create_app(
         def _load() -> list[dict[str, Any]]:
             # 非币安：用账户非稳定币余额合成持仓视图（不含 USD/USDT 等现金）
             if venue_id and venue_id not in ("all", "binance", ""):
-                bal = build_venues_balances(_config, venue=venue_id)
-                items = bal.get("items") or []
-                row = items[0] if items else {}
-                with _db.session() as conn:
-                    trade_basis = load_venue_spot_trade_basis(conn, venue=venue_id)
-                    persisted = load_persisted_venue_spot_basis(conn, venue_id)
-                # OKX 余额 openAvgPx 经常为空：用 fills-history 重建成本
-                if venue_id == "okx":
-                    try:
-                        from exchanges.factory import build_trading_clients
-                        from exchanges.okx_costs import fetch_okx_spot_fill_basis
-                        from exchanges.types import ExchangeId
-
-                        okx = build_trading_clients(_config).get(ExchangeId.OKX)
-                        if okx is not None:
-                            fill_basis = fetch_okx_spot_fill_basis(okx)
-                            # 交易所成交优先覆盖本地流水（含卖出减仓后的真实均价）
-                            trade_basis = {**trade_basis, **fill_basis}
-                    except Exception as exc:
-                        logger.info("OKX fill basis skipped: %s", exc)
-                positions = build_venue_open_positions(
-                    _config,
-                    venue=venue_id,
-                    account_row=row,
-                    trade_basis=trade_basis,
-                    persisted_basis=persisted,
-                )
-                try:
-                    with _db.session() as conn:
-                        save_persisted_venue_spot_basis(conn, venue_id, persisted)
-                except Exception as exc:
-                    logger.info("persist venue spot basis skipped: %s", exc)
+                positions = _venue_spot_positions(venue_id)
+                if market_filter == "usdt_m":
+                    return [p for p in positions if str(p.get("market") or "") == "usdt_m"]
+                if market_filter == "spot":
+                    return [
+                        p
+                        for p in positions
+                        if str(p.get("market") or "spot") == "spot"
+                    ]
                 return positions
             with _db.session() as conn:
                 exchange_filter = None if venue_id in ("all", "") else venue_id
@@ -424,6 +447,21 @@ def create_app(
                             for p in positions
                             if str(p.get("exchange") or "binance").lower() == "binance"
                         ]
+                    # 「全部」：附带 OKX/Bitget 所内现货持仓，避免只看见币安
+                    if venue_id in ("all", "") and market_filter != "usdt_m":
+                        for vid in ("okx", "bitget"):
+                            try:
+                                extra = _venue_spot_positions(vid)
+                            except Exception as exc:
+                                logger.info("venue positions %s skipped: %s", vid, exc)
+                                continue
+                            if market_filter == "spot":
+                                extra = [
+                                    p
+                                    for p in extra
+                                    if str(p.get("market") or "spot") == "spot"
+                                ]
+                            positions.extend(extra)
                     return positions
                 rows = _db.get_open_positions(
                     conn,
@@ -474,6 +512,20 @@ def create_app(
                         p["value_usdt"] = round(value, 2)
                         p["pnl_usdt"] = round(pnl_usdt, 2)
                         p["pnl_pct"] = round(pnl_pct, 2)
+                if venue_id in ("all", "") and market_filter != "usdt_m":
+                    for vid in ("okx", "bitget"):
+                        try:
+                            extra = _venue_spot_positions(vid)
+                        except Exception as exc:
+                            logger.info("venue positions %s skipped: %s", vid, exc)
+                            continue
+                        if market_filter == "spot":
+                            extra = [
+                                p
+                                for p in extra
+                                if str(p.get("market") or "spot") == "spot"
+                            ]
+                        positions.extend(extra)
                 return positions
 
         return await asyncio.to_thread(_load)
