@@ -1,0 +1,49 @@
+# 诊断：OKX 有余额但总览/持仓显示为 0
+name: Diagnose OKX holdings display
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/okx-holdings-display-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Probe OKX holdings pipeline on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" \
+            scripts/diag_okx_holdings_display.py \
+            "$SSH_USER@$HOST:/tmp/"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             docker cp /tmp/diag_okx_holdings_display.py binance-pump-monitor:/tmp/diag_okx_holdings_display.py
+             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_okx_holdings_display.py
+             echo '=== recent okx quotes/holdings warnings ==='
+             docker logs binance-pump-api --since 6h 2>&1 | grep -Ei 'okx quotes|enrich|portfolio|429|holdings|positions' | tail -40 || true
+             docker logs binance-pump-monitor --since 2h 2>&1 | grep -Ei 'okx quotes failed|429' | tail -20 || true
+            "
