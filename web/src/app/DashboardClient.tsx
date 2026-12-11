@@ -29,6 +29,7 @@ export type DashboardSummary = {
   max_open_positions: number;
   remaining_slots: number | null;
   alerts_today: number;
+  alerts_total?: number;
   win_rate: number | null;
   closed_wins?: number | null;
   avg_pnl_pct: number | null;
@@ -66,6 +67,7 @@ export default function DashboardClient({
   const venueTitle = useVenueTitle();
   const [summary, setSummary] = useState<DashboardSummary | null>(initialBootstrap?.summary ?? null);
   const [alerts, setAlerts] = useState<AlertItem[]>(initialBootstrap?.alerts.items ?? []);
+  const [alertsTotal, setAlertsTotal] = useState<number>(initialBootstrap?.alerts.total ?? 0);
   const [trades, setTrades] = useState<TradePreview[]>(initialBootstrap?.trades.items ?? []);
 
   const [loading, setLoading] = useState(!initialBootstrap);
@@ -78,7 +80,7 @@ export default function DashboardClient({
       const boot = apiFetch<DashboardBootstrap>(
         `/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20&venue=${encodeURIComponent(venueQuery)}`,
       );
-      const al = apiFetch<{ items: AlertItem[] }>(
+      const al = apiFetch<{ items: AlertItem[]; total: number }>(
         `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
       );
       const tr = apiFetch<{ items: TradePreview[] }>(
@@ -89,6 +91,11 @@ export default function DashboardClient({
           if (cancelled) return;
           setSummary(data.summary);
           setAlerts(alertRes.items || []);
+          setAlertsTotal(
+            typeof alertRes.total === "number"
+              ? alertRes.total
+              : data.alerts?.total ?? 0,
+          );
           setTrades(tradeRes.items || []);
         })
         .catch(() => {})
@@ -124,7 +131,7 @@ export default function DashboardClient({
         <PortfolioAssetsPanel tradingModeLabel={summary?.trading_mode_label} />
         <AlertPreviewCard
           alertsToday={summary?.alerts_today ?? 0}
-          totalAlerts={summary?.monitor?.alerts ?? 0}
+          totalAlerts={alertsTotal}
           alerts={alerts}
         />
         <TradePreviewCard trades={trades} />
