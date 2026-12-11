@@ -32,7 +32,6 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
     sell_risk = scoring.get("sell_risk", {})
     sell_scoring = scoring.get("sell", {})
     resonance = alerts.get("resonance", {})
-    weights_spot = scoring.get("weights", {}).get("spot", {})
     weights_fut = scoring.get("weights", {}).get("usdt_m", {})
     dim = scoring.get("dimensions", {})
     bonuses = scoring.get("bonuses", {})
@@ -62,17 +61,6 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             "约 100 的过热追高压到约 60；再用 RSI / 短时延伸轻量微调。"
                             "入场门槛应对齐校准后的高分档（默认 min_score 72）。"
                         ),
-                    },
-                    {
-                        "title": "Spot 现货权重",
-                        "items": [
-                            {"label": "动量 momentum", "value": f"{weights_spot.get('momentum', 0) * 100:.0f}%"},
-                            {"label": "量价 volume_price", "value": f"{weights_spot.get('volume_price', 0) * 100:.0f}%"},
-                            {"label": "技术 technical", "value": f"{weights_spot.get('technical', 0) * 100:.0f}%"},
-                            {"label": "筹码 chip_leverage", "value": f"{weights_spot.get('chip_leverage', 0) * 100:.0f}%"},
-                            {"label": "催化剂 catalyst", "value": f"{weights_spot.get('catalyst', 0) * 100:.0f}%"},
-                            {"label": "资金 flow", "value": f"{weights_spot.get('flow', 0) * 100:.0f}%"},
-                        ],
                     },
                     {
                         "title": "USDT-M 合约权重",
@@ -594,7 +582,7 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
 
 def _pump_threshold_items(pump: dict[str, Any]) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
-    for market, label in (("spot", "Spot"), ("usdt_m", "USDT-M")):
+    for market, label in (("usdt_m", "USDT-M"),):
         m = pump.get(market, {})
         for key, title in (
             ("rolling_1m", "1m 滚动"),

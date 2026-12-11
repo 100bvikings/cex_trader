@@ -105,8 +105,8 @@ def build_dashboard_summary(
     trading = cfg.get("trading", {})
     paper_cfg = trading.get("paper", {})
     max_open = PaperTradingExecutor._resolve_max_open(paper_cfg, trading)
-    open_count = portfolio["open_positions"]
-    total = portfolio["total_usdt"]
+    open_fut = int(portfolio.get("open_futures_positions") or 0)
+    total = float(portfolio.get("futures_equity_usdt") or portfolio["total_usdt"])
     trading_pnl_usdt = total - initial - net_cash_adj
     total_pnl_pct = (trading_pnl_usdt / initial * 100) if initial > 0 else 0.0
     mode = resolve_trading_mode(config)
@@ -115,16 +115,16 @@ def build_dashboard_summary(
     venues = build_venues_list(config)
     return {
         "balance": total,
-        "cash_usdt": portfolio["cash_usdt"],
+        "cash_usdt": 0.0,
         "positions_value_usdt": portfolio["positions_value_usdt"],
         "holdings": portfolio["holdings"],
-        "wallets": portfolio.get("wallets", {"spot": portfolio["cash_usdt"], "usdt_m": 0.0}),
-        "spot_equity_usdt": portfolio.get("spot_equity_usdt", total),
-        "futures_equity_usdt": portfolio.get("futures_equity_usdt", 0.0),
-        "open_positions": open_count,
-        "open_futures_positions": portfolio.get("open_futures_positions", 0),
+        "wallets": {"spot": 0.0, "usdt_m": float(portfolio.get("wallets", {}).get("usdt_m") or 0)},
+        "spot_equity_usdt": 0.0,
+        "futures_equity_usdt": total,
+        "open_positions": 0,
+        "open_futures_positions": open_fut,
         "max_open_positions": max_open,
-        "remaining_slots": max(0, max_open - open_count),
+        "remaining_slots": max(0, max_open - open_fut),
         "alerts_today": alerts_today,
         "win_rate": round(win_rate, 1) if sells else None,
         "closed_wins": wins if sells else None,

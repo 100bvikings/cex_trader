@@ -182,24 +182,21 @@ def fetch_venue_accounts(
 
 
 def venues_aggregate(accounts: list[dict[str, Any]]) -> dict[str, Any]:
-    """全部交易所合计（用于总览）。"""
-    equity = 0.0
-    spot = 0.0
+    """全部交易所合计（仅合约权益）。"""
     futures = 0.0
     connected_n = 0
     for a in accounts:
         if a.get("connected"):
             connected_n += 1
-            if a.get("equity_usdt") is not None:
-                equity += float(a["equity_usdt"])
-            if a.get("spot_usdt") is not None:
-                spot += float(a["spot_usdt"])
             if a.get("futures_usdt") is not None:
                 futures += float(a["futures_usdt"])
+            elif a.get("equity_usdt") is not None:
+                # 兼容旧账户结构：若无 futures 字段则用 equity（调用方应已是合约）
+                futures += float(a["equity_usdt"])
     return {
         "venues": len(accounts),
         "connected": connected_n,
-        "equity_usdt": round(equity, 2),
-        "spot_usdt": round(spot, 2),
+        "equity_usdt": round(futures, 2),
+        "spot_usdt": 0.0,
         "futures_usdt": round(futures, 2),
     }

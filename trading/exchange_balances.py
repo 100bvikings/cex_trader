@@ -202,25 +202,24 @@ def fetch_exchange_total_equity(
     *,
     rest: Any | None = None,
 ) -> dict[str, Any] | None:
-    """现货全权益（含 USDC 等）+ 合约权益。"""
+    """仅合约权益（系统已收敛为币安 USDT-M）。"""
+    del rest  # 保留参数兼容旧调用
     cfg = config or {}
     if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
         return None
-    spot = fetch_spot_equity_breakdown(cfg, rest=rest)
     fut = fetch_futures_account_equity(cfg)
-    if spot is None and fut is None:
+    if fut is None:
         return None
-    spot_total = float((spot or {}).get("total") or 0)
     fut_total = float(fut or 0)
     return {
-        "equity": round(spot_total + fut_total, 2),
-        "spot": round(spot_total, 2),
-        "spot_usdt": float((spot or {}).get("usdt") or 0),
-        "spot_stables_ex_usdt": float((spot or {}).get("stables_ex_usdt") or 0),
-        "spot_alts": float((spot or {}).get("alts") or 0),
+        "equity": round(fut_total, 2),
+        "spot": 0.0,
+        "spot_usdt": 0.0,
+        "spot_stables_ex_usdt": 0.0,
+        "spot_alts": 0.0,
         "usdt_m": round(fut_total, 2),
-        "includes_stables": True,
-        "version": 2,
+        "includes_stables": False,
+        "version": 3,
     }
 
 
@@ -242,16 +241,15 @@ def fetch_futures_available_usdt(config: dict[str, Any]) -> float | None:
 
 
 def fetch_exchange_wallets(config: dict[str, Any] | None) -> dict[str, float] | None:
-    """binance_demo / live 下返回 {spot, usdt_m}；其它模式或失败返回 None。"""
+    """binance_demo / live 下返回 {spot:0, usdt_m}；其它模式或失败返回 None。"""
     cfg = config or {}
     if not (is_binance_demo(cfg) or trading_mode(cfg) == "live"):
         return None
-    spot = fetch_spot_free_usdt(cfg)
     fut = fetch_futures_available_usdt(cfg)
-    if spot is None and fut is None:
+    if fut is None:
         return None
     return {
-        "spot": round(float(spot or 0.0), 2),
+        "spot": 0.0,
         "usdt_m": round(float(fut or 0.0), 2),
     }
 
