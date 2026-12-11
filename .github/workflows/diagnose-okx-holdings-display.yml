@@ -36,14 +36,8 @@ jobs:
 
           scp -i ~/.ssh/deploy_key -P "$PORT" \
             scripts/diag_okx_holdings_display.py \
+            scripts/diag_okx_holdings_remote.sh \
             "$SSH_USER@$HOST:/tmp/"
 
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
-            "set -euo pipefail
-             cd $DEPLOY_DIR
-             docker cp /tmp/diag_okx_holdings_display.py binance-pump-monitor:/tmp/diag_okx_holdings_display.py
-             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_okx_holdings_display.py
-             echo '=== recent okx quotes/holdings warnings ==='
-             docker logs binance-pump-api --since 6h 2>&1 | grep -Ei 'okx quotes|enrich|portfolio|429|holdings|positions' | tail -40 || true
-             docker logs binance-pump-monitor --since 2h 2>&1 | grep -Ei 'okx quotes failed|429' | tail -20 || true
-            "
+            "chmod +x /tmp/diag_okx_holdings_remote.sh; cd $DEPLOY_DIR; bash /tmp/diag_okx_holdings_remote.sh"
