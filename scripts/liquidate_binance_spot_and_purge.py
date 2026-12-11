@@ -76,8 +76,11 @@ def main() -> int:
         print("FAIL: LiveSpotExecutor still disabled — check TRADING_MODE / keys")
         return 2
 
+    # 不额外抬高名义门槛；只按交易所 LOT/MIN_NOTIONAL 过滤
     with db.session() as conn:
-        closed, failed = spot.liquidate_exchange_free_assets(conn)
+        closed, failed = spot.liquidate_exchange_free_assets(
+            conn, min_notional_usdt=0.0
+        )
     print(
         json.dumps(
             {
@@ -100,12 +103,14 @@ def main() -> int:
     )
 
     # Dust left after market sells → Convert Dust to BNB, then sell BNB
+    # 注意：Binance Demo Trading（demo-api）不提供 /sapi/v1/asset/dust
     dust_assets = sorted(
         {
             str(row.get("symbol") or "").upper().removesuffix("USDT")
             for row in failed
             if "lot size" in str(row.get("error") or "")
             or "dust notional" in str(row.get("error") or "")
+            or "Filter failure" in str(row.get("error") or "")
         }
         | {
             row["asset"]
@@ -117,10 +122,20 @@ def main() -> int:
     print(json.dumps({"dust_assets_n": len(dust_assets), "sample": dust_assets[:20]}, ensure_ascii=False))
     dust_result = _try_dust_convert(spot.client, dust_assets)
     print(json.dumps(dust_result, ensure_ascii=False, indent=2, default=str))
+    if isinstance(dust_result, dict) and dust_result.get("ok") is False:
+        err = str(dust_result.get("error") or "")
+        if "404" in err or "Not Found" in err:
+            print(
+                "NOTE: Convert Dust unavailable on this host "
+                "(common on demo-api.binance.com). Sellable spot already cleared; "
+                "remaining balances are sub-lot dust."
+            )
 
     print("=== sell residual BNB (if any) ===")
     with db.session() as conn:
-        closed2, failed2 = spot.liquidate_exchange_free_assets(conn, skip_symbols=set())
+        closed2, failed2 = spot.liquidate_exchange_free_assets(
+            conn, min_notional_usdt=0.0
+        )
     print(
         json.dumps(
             {
