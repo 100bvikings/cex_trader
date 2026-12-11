@@ -1,0 +1,92 @@
+# 诊断：Upbit 上币是否仍作合约信号、近期是否正常
+name: Diagnose Upbit signal
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-upbit-signal-status-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect Upbit listing signal on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?}"
+          : "${SSH_USER:?}"
+          : "${SSH_KEY:?}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git log -1 --oneline || true
+             echo '=== config upbit ==='
+             python3 - <<'PY'
+             import yaml
+             c=yaml.safe_load(open('config.yaml'))
+             u=c.get('upbit') or {}
+             print({k:u.get(k) for k in ('enabled','open_futures','telegram_alert','require_krw_market','poll_interval_seconds','proxy')})
+             x=u.get('x') or {}
+             print('x:', {k:x.get(k) for k in ('enabled','poll_interval_seconds','telegram_channel')})
+             cat=((c.get('scoring') or {}).get('catalyst') or {})
+             print('s_grade_triggers', cat.get('s_grade_triggers'))
+             print('new_listing_bonus', cat.get('new_listing_bonus'))
+             PY
+             CTR=binance-pump-monitor
+             echo \"=== container \$CTR ===\"
+             docker ps --format '{{.Names}} {{.Status}}' | grep pump || true
+             echo '=== recent Upbit logs ==='
+             docker logs \"\$CTR\" --since 48h 2>&1 | grep -iE 'upbit|UPBIT_LISTING' | tail -n 60 || true
+             echo '=== alert_log UPBIT_LISTING ==='
+             docker exec binance-pump-api python - <<'PY'
+             import sqlite3
+             from pathlib import Path
+             p=Path('data/trades.db')
+             conn=sqlite3.connect(p)
+             conn.row_factory=sqlite3.Row
+             n=conn.execute(\"SELECT COUNT(*) n FROM alert_log WHERE alert_type='UPBIT_LISTING'\").fetchone()['n']
+             print('total_upbit_alerts', n)
+             rows=conn.execute(\"\"\"
+               SELECT id, symbol, alert_level, exchange, signal_time, substr(message,1,80) msg
+               FROM alert_log WHERE alert_type='UPBIT_LISTING'
+               ORDER BY id DESC LIMIT 8
+             \"\"\").fetchall()
+             for r in rows:
+               print(dict(r))
+             # linked trades
+             t=conn.execute(\"\"\"
+               SELECT COUNT(*) n FROM trade_records tr
+               JOIN alert_log a ON a.trade_order_no=tr.order_no
+               WHERE a.alert_type='UPBIT_LISTING'
+             \"\"\").fetchone()['n']
+             print('linked_trades', t)
+             recent=conn.execute(\"\"\"
+               SELECT tr.order_no, tr.symbol, tr.side, tr.mode, tr.signal_time, tr.exchange
+               FROM trade_records tr
+               JOIN alert_log a ON a.trade_order_no=tr.order_no
+               WHERE a.alert_type='UPBIT_LISTING'
+               ORDER BY tr.id DESC LIMIT 5
+             \"\"\").fetchall()
+             for r in recent:
+               print('trade', dict(r))
+             PY
+             echo '=== seen files ==='
+             docker exec \"\$CTR\" sh -c 'ls -la data/seen_upbit*.json 2>/dev/null; wc -c data/seen_upbit*.json 2>/dev/null; tail -c 400 data/seen_upbit_announcements.json 2>/dev/null; echo; tail -c 400 data/seen_upbit_x_posts.json 2>/dev/null' || true
+             echo '=== done ==='
+            "
