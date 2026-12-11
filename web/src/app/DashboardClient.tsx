@@ -32,6 +32,10 @@ export type DashboardSummary = {
   win_rate: number | null;
   closed_wins?: number | null;
   avg_pnl_pct: number | null;
+  avg_win_usdt?: number | null;
+  avg_loss_usdt?: number | null;
+  expectancy_usdt?: number | null;
+  win_rate_basis?: string;
   total_pnl_pct?: number | null;
   closed_trades: number;
   month?: MonthStats;

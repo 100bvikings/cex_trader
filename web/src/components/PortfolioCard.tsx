@@ -23,6 +23,9 @@ export default function PortfolioCard({
   winRate,
   closedWins,
   avgPnlPct,
+  avgWinUsdt,
+  avgLossUsdt,
+  expectancyUsdt,
   totalPnlPct,
   closedTrades,
   maxOpenPositions,
@@ -42,6 +45,9 @@ export default function PortfolioCard({
   winRate?: number | null;
   closedWins?: number | null;
   avgPnlPct?: number | null;
+  avgWinUsdt?: number | null;
+  avgLossUsdt?: number | null;
+  expectancyUsdt?: number | null;
   totalPnlPct?: number | null;
   closedTrades?: number;
   openPositions?: number | null;
@@ -91,16 +97,21 @@ export default function PortfolioCard({
       <div className={`mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-base font-semibold sm:text-lg ${winColor}`}>
         {hasClosed && winRate != null ? (
           <>
-            <span>胜率 {winRate.toFixed(1)}%</span>
+            <span>仓位胜率 {winRate.toFixed(1)}%</span>
             {hasClosed && (
               <span className="text-sm font-normal text-bn-muted">
                 （{wins}胜{losses}负）
               </span>
             )}
-            {avgPnlPct != null && (
+            {expectancyUsdt != null && (
               <span className="text-sm font-normal text-bn-muted">
-                · 均盈 {avgPnlPct >= 0 ? "+" : ""}
-                {avgPnlPct.toFixed(1)}%
+                · 期望 {expectancyUsdt >= 0 ? "+" : ""}
+                {fmtUsd(expectancyUsdt)}
+              </span>
+            )}
+            {avgWinUsdt != null && avgLossUsdt != null && (
+              <span className="text-sm font-normal text-bn-muted">
+                · 均赢 {fmtUsd(avgWinUsdt)} / 均亏 {fmtUsd(avgLossUsdt)}
               </span>
             )}
             {totalPnlPct != null && (

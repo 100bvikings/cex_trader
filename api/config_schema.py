@@ -153,6 +153,12 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         "fields": [
             _f("trading.futures_paper.max_open_positions", "合约最大持仓数", step=1, min=1, max=50),
             _f("trading.profit_management.futures.stop_loss_pct", "合约止损 %", step=0.5, min=1),
+            _f(
+                "trading.profit_management.futures.breakeven_after_partial.enabled",
+                "分批后保本止损",
+                type="boolean",
+                hint="已触发分批/脉冲后，价格回到成本附近即平剩余",
+            ),
             _f("trading.profit_management.futures.max_hold_hours", "合约最长持仓小时", step=1, min=1),
             _f("trading.profit_management.futures.take_profit_ladder.enabled", "启用分批止盈", type="boolean"),
             _f("trading.profit_management.futures.spike_scalp.enabled", "脉冲快盈", type="boolean"),

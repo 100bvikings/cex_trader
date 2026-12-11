@@ -59,24 +59,15 @@ def build_dashboard_summary(
                    WHERE {date_expr} = ?""",
                 (today,),
             ).fetchone()["n"]
-        # 胜率只统计交易所真实成交（有 exchange_order_id），不含旧本地 paper
-        trade_sql = """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
-                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-               FROM trade_records
-               WHERE mode IN ('binance_demo', 'live', 'live_futures', 'venue')
-                 AND side IN ('sell', 'close_long', 'close_short')
-                 AND pnl_usdt IS NOT NULL
-                 AND exchange_order_id IS NOT NULL
-                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''"""
-        trade_args: tuple[Any, ...] = ()
-        if exch:
-            trade_sql += " AND LOWER(COALESCE(exchange, 'binance')) = ?"
-            trade_args = (exch,)
-        cur = conn.execute(trade_sql, trade_args)
-        row = cur.fetchone()
-        sells = row["n"] or 0
-        wins = row["wins"] or 0
-        win_rate = wins / sells * 100 if sells else 0
+        # 胜率按仓位净盈亏（避免分批止盈把一仓拆成多笔「赢」）
+        from api.trade_stats import position_close_stats
+
+        stats = position_close_stats(
+            conn, exchange=exch or None, exchange_only=True
+        )
+        sells = int(stats["closed_positions"] or 0)
+        wins = int(stats["closed_wins"] or 0) if sells else 0
+        win_rate = float(stats["win_rate"] or 0) if sells else 0
         spot_ov, fut_ov = exchange_cash_overrides(monitor_ref, config)
         portfolio = build_portfolio(
             conn,
@@ -130,7 +121,12 @@ def build_dashboard_summary(
         "alerts_today": alerts_today,
         "win_rate": round(win_rate, 1) if sells else None,
         "closed_wins": wins if sells else None,
-        "avg_pnl_pct": round(row["avg_pnl"], 2) if sells and row["avg_pnl"] is not None else None,
+        "avg_pnl_pct": stats.get("avg_fill_pnl_pct"),
+        "avg_win_usdt": stats.get("avg_win_usdt"),
+        "avg_loss_usdt": stats.get("avg_loss_usdt"),
+        "expectancy_usdt": stats.get("expectancy_usdt"),
+        "closed_fills": stats.get("closed_fills"),
+        "win_rate_basis": "position",
         "total_pnl_pct": round(total_pnl_pct, 2),
         "net_cash_adjustments": round(net_cash_adj, 2),
         "trading_pnl_usdt": round(trading_pnl_usdt, 2),

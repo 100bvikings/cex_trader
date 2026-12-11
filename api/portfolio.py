@@ -470,29 +470,18 @@ def build_month_stats(
     if baseline > 0:
         initial_balance = baseline
 
+    from api.trade_stats import position_close_stats
+
     if is_exchange_execution(config):
-        row = conn.execute(
-            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
-                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-               FROM trade_records
-               WHERE mode IN ('binance_demo', 'live', 'live_futures')
-                 AND side IN ('sell', 'close_long', 'close_short')
-                 AND pnl_usdt IS NOT NULL
-                 AND exchange_order_id IS NOT NULL
-                 AND TRIM(CAST(exchange_order_id AS TEXT)) != ''
-                 AND signal_time >= ?""",
-            (start,),
-        ).fetchone()
+        month_stats = position_close_stats(
+            conn, since=start, exchange_only=True
+        )
     else:
-        row = conn.execute(
-            """SELECT COUNT(*) as n, AVG(pnl_pct) as avg_pnl,
-                      SUM(CASE WHEN pnl_usdt > 0 THEN 1 ELSE 0 END) as wins
-               FROM trade_records
-               WHERE mode='paper' AND side='sell' AND signal_time >= ?""",
-            (start,),
-        ).fetchone()
-    closed = int(row["n"] or 0)
-    wins = int(row["wins"] or 0)
+        month_stats = position_close_stats(
+            conn, since=start, exchange_only=False
+        )
+    closed = int(month_stats["closed_positions"] or 0)
+    wins = int(month_stats["closed_wins"] or 0) if closed else 0
 
     curve = build_balance_curve(
         conn,
@@ -526,8 +515,12 @@ def build_month_stats(
         "month_cash_adjustments": round(month_cash_adj, 2),
         "closed_trades": closed,
         "closed_wins": wins if closed else None,
-        "win_rate": round(wins / closed * 100, 1) if closed else None,
-        "avg_pnl_pct": round(float(row["avg_pnl"]), 2) if closed and row["avg_pnl"] is not None else None,
+        "win_rate": month_stats.get("win_rate"),
+        "avg_pnl_pct": month_stats.get("avg_fill_pnl_pct"),
+        "avg_win_usdt": month_stats.get("avg_win_usdt"),
+        "avg_loss_usdt": month_stats.get("avg_loss_usdt"),
+        "expectancy_usdt": month_stats.get("expectancy_usdt"),
+        "win_rate_basis": "position",
         "pnl_pct": round(month_pnl_pct, 2),
         "targets": [
             {"id": "conservative", "label": "保守", "pct": 8},
