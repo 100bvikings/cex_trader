@@ -1,4 +1,4 @@
-"""开空默认仅 technical；取消泵后 N 小时回撤时限。"""
+"""开空：默认含 technical；打分跟空 / 衰竭由 modes 控制；lookback=0 不限时。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,14 @@ from core.futures_signals import (
     check_short_exhaustion,
     note_pump_for_short,
     short_exhaustion_enabled,
+    short_score_follow_enabled,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_default_config_short_is_technical_only() -> None:
+def test_default_config_short_modes() -> None:
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     short = (
         cfg.get("trading", {})
@@ -27,8 +28,10 @@ def test_default_config_short_is_technical_only() -> None:
     )
     modes = set(short.get("modes") or [])
     assert "technical" in modes
-    assert "exhaustion" not in modes
-    assert short_exhaustion_enabled(cfg) is False
+    # 现默认启用打分跟空 + 衰竭跟踪
+    assert "alert_follow" in modes
+    assert short_score_follow_enabled(cfg) is True
+    assert short_exhaustion_enabled(cfg) is True
 
 
 def test_exhaustion_lookback_zero_no_time_limit() -> None:
@@ -66,9 +69,10 @@ def test_exhaustion_lookback_zero_no_time_limit() -> None:
         store, symbol="ABCUSDT", price=90, now=later, config=config
     )
     assert intent is not None and intent.side == "SHORT"
+    assert intent.alert_type == "SHORT_EXHAUSTION"
 
 
 if __name__ == "__main__":
-    test_default_config_short_is_technical_only()
+    test_default_config_short_modes()
     test_exhaustion_lookback_zero_no_time_limit()
     print("ok")

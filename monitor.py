@@ -1543,17 +1543,65 @@ class LiveMonitor:
                 )
         return opened_any
 
+    def _short_follow_confirm_hints(self, symbol: str) -> tuple[float | None, bool]:
+        """打分跟空确认：最近 K 线 RSI + 轻量看跌形态（失败则忽略，不影响主路径）。"""
+        try:
+            raw = self.rest.get_klines(symbol, "15m", market="usdt_m", limit=40)
+            candles = [Candle.from_kline(k) for k in raw]
+            if len(candles) < 20:
+                return None, False
+            import numpy as np
+            from core.indicators import rsi as rsi_fn
+            from core.patterns.builtin import detect_patterns
+
+            closes = np.array([c.close for c in candles], dtype=float)
+            period = int(self.config.get("indicators", {}).get("rsi_period", 14))
+            r = rsi_fn(closes, period)
+            rsi_v = float(r[-1]) if len(r) and not np.isnan(r[-1]) else None
+            bear_ids = [
+                "shooting_star",
+                "long_upper_shadow",
+                "dark_cloud_cover",
+                "evening_star",
+                "hanging_man",
+            ]
+            hits = detect_patterns(candles, bear_ids, {}, {})
+            bear = any(h.direction == "bear" for h in hits)
+            return rsi_v, bear
+        except Exception as exc:
+            logger.debug("short confirm hints %s failed: %s", symbol, exc)
+            return None, False
+
     async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
         if not self.futures_paper.enabled or price <= 0:
             return
         now = datetime.now(timezone.utc)
         update_pump_peak(self._futures_pump_store, symbol, price)
+        # 回撤接近阈值时再拉 K 线打分，避免每个 ticker 打 API
+        prev = self._futures_pump_store.get(symbol)
+        rsi_v: float | None = None
+        bear = False
+        if prev:
+            peak = float(prev.get("peak_price") or 0)
+            need = float(
+                (self.config.get("trading") or {})
+                .get("futures_paper", {})
+                .get("open_triggers", {})
+                .get("short", {})
+                .get("pullback_pct", 6)
+            )
+            if peak > 0 and price > 0:
+                pb = (peak - price) / peak * 100
+                if pb >= need * 0.85:
+                    rsi_v, bear = self._short_follow_confirm_hints(symbol)
         intent = check_short_exhaustion(
             self._futures_pump_store,
             symbol=symbol,
             price=price,
             now=now,
             config=self.config,
+            rsi=rsi_v,
+            bear_pattern=bear,
         )
         if not intent:
             return
@@ -1565,6 +1613,9 @@ class LiveMonitor:
             reason=intent.reason,
             signal_time=now,
             score=float(intent.score or 0),
+            size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
+            max_hold_hours=getattr(intent, "max_hold_hours", None),
+            entry_details=dict(intent.details or {}),
         )
 
     async def _maybe_open_futures_technical(
