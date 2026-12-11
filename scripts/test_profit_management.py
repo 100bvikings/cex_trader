@@ -11,11 +11,14 @@ sys.path.insert(0, str(ROOT))
 
 from core.models import Candle
 from core.profit_management import (
+    chase_entry_adjustment,
     compute_sector_bias,
+    evaluate_breakeven_after_peak,
     evaluate_core_trend_exit,
     evaluate_ladder_take_profit,
     evaluate_profit_actions,
     evaluate_spike_scalp,
+    evaluate_stale_entry_exit,
     hedge_intent_for_spot_buy,
     sector_of_symbol,
     sector_score_bonus,
@@ -66,12 +69,18 @@ CFG = {
             },
             "futures": {
                 "stop_loss_pct": 4,
+                "breakeven_after_peak": {
+                    "enabled": True,
+                    "arm_peak_pnl_pct": 1.5,
+                    "buffer_pct": 0.2,
+                },
                 "take_profit_ladder": {
                     "enabled": True,
                     "levels": [
-                        {"pnl_pct": 6, "close_pct": 40},
-                        {"pnl_pct": 12, "close_pct": 30},
+                        {"pnl_pct": 2, "close_pct": 40},
+                        {"pnl_pct": 6, "close_pct": 30},
                     ],
+                    "peak_arm_min_mark_pnl_pct": 0.5,
                 },
                 "core_exit_require_ma_and_pattern": True,
                 "core_exit_min_pnl_pct": -1,
@@ -79,13 +88,27 @@ CFG = {
                 "core_ma_kind": "sma",
                 "spike_scalp": {
                     "enabled": True,
-                    "min_pnl_pct": 3,
+                    "min_pnl_pct": 2,
                     "lookback_bars": 3,
-                    "long_spike_pct": 5,
-                    "short_dump_pct": 5,
+                    "long_spike_pct": 4,
+                    "short_dump_pct": 4,
                     "rsi_oversold": 30,
                     "allow_without_rsi": True,
                     "close_pct": 40,
+                },
+                "stale_entry_exit": {
+                    "enabled": True,
+                    "max_minutes": 45,
+                    "min_peak_pnl_pct": 0.4,
+                    "close_pct": 100,
+                },
+                "chase_entry": {
+                    "enabled": True,
+                    "rsi_reduce": 80,
+                    "size_mult_hot": 0.5,
+                    "rsi_skip": 85,
+                    "change_1h_reduce": 12,
+                    "change_1h_skip": 22,
                 },
             },
             "sector_rotation": {
@@ -194,6 +217,94 @@ def test_core_exit_requires_both() -> None:
     assert evaluate_core_trend_exit(up, side="spot", pnl_pct=5, config=CFG) is None
 
 
+def test_ladder_peak_arm() -> None:
+    style = CFG["trading"]["profit_management"]["futures"]
+    # 现价 1% < 2% 档，但峰值曾 3% → 补锁
+    act = evaluate_ladder_take_profit(
+        pnl_pct=1.0, style_cfg=style, taken=set(), peak_pnl_pct=3.0
+    )
+    assert act is not None and act.level_key == "ladder:0"
+    assert "峰值补锁" in act.reason
+    # 现价跌破补锁地板 → 不触发
+    assert (
+        evaluate_ladder_take_profit(
+            pnl_pct=0.2, style_cfg=style, taken=set(), peak_pnl_pct=3.0
+        )
+        is None
+    )
+
+
+def test_breakeven_after_peak() -> None:
+    style = CFG["trading"]["profit_management"]["futures"]
+    act = evaluate_breakeven_after_peak(
+        side="LONG", pnl_pct=0.1, peak_pnl_pct=2.0, style_cfg=style, taken=set()
+    )
+    assert act is not None and act.alert_type == "BREAKEVEN_STOP"
+    # 已分批不走峰值保本
+    assert (
+        evaluate_breakeven_after_peak(
+            side="LONG",
+            pnl_pct=0.1,
+            peak_pnl_pct=2.0,
+            style_cfg=style,
+            taken={"ladder:0"},
+        )
+        is None
+    )
+    # 峰值不够
+    assert (
+        evaluate_breakeven_after_peak(
+            side="LONG", pnl_pct=0.0, peak_pnl_pct=1.0, style_cfg=style, taken=set()
+        )
+        is None
+    )
+
+
+def test_stale_entry_exit() -> None:
+    style = CFG["trading"]["profit_management"]["futures"]
+    act = evaluate_stale_entry_exit(hold_minutes=50, peak_pnl_pct=0.1, style_cfg=style)
+    assert act is not None and act.alert_type == "STALE_ENTRY_EXIT"
+    assert evaluate_stale_entry_exit(hold_minutes=20, peak_pnl_pct=0.0, style_cfg=style) is None
+    assert evaluate_stale_entry_exit(hold_minutes=50, peak_pnl_pct=1.0, style_cfg=style) is None
+
+
+def test_chase_entry_adjustment() -> None:
+    mult, note = chase_entry_adjustment(
+        side="LONG", rsi=88, change_1h_pct=5, config=CFG
+    )
+    assert mult == 0.0 and note and "跳过" in note
+    mult2, note2 = chase_entry_adjustment(
+        side="LONG", rsi=82, change_1h_pct=5, config=CFG
+    )
+    assert mult2 == 0.5 and note2 and "降仓" in note2
+    mult3, note3 = chase_entry_adjustment(
+        side="LONG", rsi=60, change_1h_pct=15, config=CFG
+    )
+    assert mult3 == 0.5 and note3
+    mult4, note4 = chase_entry_adjustment(
+        side="LONG", rsi=60, change_1h_pct=5, config=CFG
+    )
+    assert mult4 == 1.0 and note4 is None
+    # 空头不做追高过滤
+    assert chase_entry_adjustment(side="SHORT", rsi=90, change_1h_pct=30, config=CFG) == (
+        1.0,
+        None,
+    )
+
+
+def test_futures_actions_include_peak_be() -> None:
+    candles = [_c(10, 10.2, 9.9, 10, t=i) for i in range(8)]
+    acts = evaluate_profit_actions(
+        candles,
+        side="LONG",
+        pnl_pct=0.1,
+        config=CFG,
+        peak_pnl_pct=2.0,
+        hold_minutes=10,
+    )
+    assert acts and acts[0].alert_type == "BREAKEVEN_STOP"
+
+
 def main() -> None:
     test_ladder()
     test_long_spike()
@@ -202,6 +313,11 @@ def main() -> None:
     test_sector_bias()
     test_hedge_default_off()
     test_core_exit_requires_both()
+    test_ladder_peak_arm()
+    test_breakeven_after_peak()
+    test_stale_entry_exit()
+    test_chase_entry_adjustment()
+    test_futures_actions_include_peak_be()
     print("test_profit_management: OK")
 
 
