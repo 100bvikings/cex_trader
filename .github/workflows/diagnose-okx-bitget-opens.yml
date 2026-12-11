@@ -1,0 +1,239 @@
+# 诊断：OKX / Bitget 为何从未开仓（只读，不打印密钥）
+name: Diagnose OKX Bitget opens
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-okx-bitget-opens-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Probe VPS env, clients, DB, logs
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          cat > /tmp/diag_okx_bitget_opens.py <<'PY'
+          import json
+          import os
+          import sqlite3
+          from pathlib import Path
+
+          import yaml
+
+          def present(name: str) -> str:
+              v = os.environ.get(name) or ""
+              if not v.strip():
+                  return "MISSING"
+              return f"set(len={len(v.strip())})"
+
+          print("=== env key presence (no values) ===")
+          for k in (
+              "TRADING_MODE",
+              "OKX_DEMO_API_KEY",
+              "OKX_DEMO_API_SECRET",
+              "OKX_DEMO_PASSPHRASE",
+              "OKX_API_KEY",
+              "OKX_API_SECRET",
+              "OKX_PASSPHRASE",
+              "BITGET_DEMO_API_KEY",
+              "BITGET_DEMO_API_SECRET",
+              "BITGET_DEMO_PASSPHRASE",
+              "BITGET_API_KEY",
+              "BITGET_API_SECRET",
+              "BITGET_PASSPHRASE",
+              "BINANCE_DEMO_API_KEY",
+          ):
+              print(f"  {k}={present(k)}")
+
+          cfg_path = Path("/app/config.yaml")
+          if not cfg_path.exists():
+              cfg_path = Path("config.yaml")
+          cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+          ex = cfg.get("exchanges") or {}
+          print("=== config exchanges ===")
+          print(json.dumps({
+              "best_price": ex.get("best_price"),
+              "open_on_all": ex.get("open_on_all"),
+              "preference": ex.get("preference"),
+              "okx": {k: (ex.get("okx") or {}).get(k) for k in ("enabled", "demo", "base_url")},
+              "bitget": {k: (ex.get("bitget") or {}).get(k) for k in ("enabled", "demo", "base_url")},
+              "futures_paper_enabled": ((cfg.get("trading") or {}).get("futures_paper") or {}).get("enabled"),
+              "trading_enabled": (cfg.get("trading") or {}).get("enabled"),
+              "trading_mode": (cfg.get("trading") or {}).get("mode"),
+          }, ensure_ascii=False, indent=2))
+
+          from exchanges.factory import build_market_clients, build_trading_clients
+          from exchanges.registry import fetch_venue_accounts
+          from exchanges.types import ExchangeId
+
+          markets = build_market_clients(cfg)
+          traders = build_trading_clients(cfg)
+          print("=== clients ===")
+          print("  markets=", [e.value for e in markets])
+          print("  traders=", [e.value for e in traders])
+          for vid, client in traders.items():
+              print(f"  trader {vid.value}: demo={getattr(client, 'demo', None)} class={type(client).__name__}")
+
+          print("=== venue accounts ===")
+          for venue in ("okx", "bitget", "binance"):
+              try:
+                  rows = fetch_venue_accounts(cfg, venue=venue)
+                  row = rows[0] if rows else {}
+                  print(json.dumps({
+                      "venue": venue,
+                      "connected": row.get("connected"),
+                      "demo": row.get("demo"),
+                      "error": row.get("error"),
+                      "equity_usdt": row.get("equity_usdt"),
+                      "spot_usdt": row.get("spot_usdt"),
+                      "futures_usdt": row.get("futures_usdt"),
+                      "balances_n": len(row.get("balances") or []),
+                  }, ensure_ascii=False))
+              except Exception as exc:
+                  print(f"  {venue} account fail: {exc}")
+
+          # Probe instrument lookup for a common symbol
+          print("=== instrument probe BTC ===")
+          for vid, client in traders.items():
+              try:
+                  if hasattr(client, "resolve_spot_inst"):
+                      inst = client.resolve_spot_inst("BTC")
+                      print(f"  {vid.value} spot BTC -> {inst}")
+                  elif hasattr(client, "get_spot_instrument"):
+                      print(f"  {vid.value} get_spot_instrument=", client.get_spot_instrument("BTC"))
+                  else:
+                      print(f"  {vid.value}: no resolve helper; attrs sample=", [a for a in dir(client) if "inst" in a.lower() or "symbol" in a.lower()][:12])
+              except Exception as exc:
+                  print(f"  {vid.value} instrument fail: {exc}")
+
+          db_path = Path("/app/data/trades.db")
+          if not db_path.exists():
+              db_path = Path("data/trades.db")
+          print("=== db", db_path)
+          if db_path.exists():
+              conn = sqlite3.connect(str(db_path))
+              conn.row_factory = sqlite3.Row
+              print("=== trade_records by exchange/mode (opens) ===")
+              for r in conn.execute(
+                  """
+                  SELECT LOWER(COALESCE(exchange,'binance')) AS exchange,
+                         mode, side, COUNT(*) AS n
+                  FROM trade_records
+                  WHERE side IN ('buy','open_long','open_short')
+                  GROUP BY 1,2,3
+                  ORDER BY n DESC
+                  """
+              ):
+                  print(dict(r))
+              print("=== venue mode trades (any side) ===")
+              for r in conn.execute(
+                  """
+                  SELECT exchange, side, alert_type, COUNT(*) n, MAX(signal_time) last_t
+                  FROM trade_records
+                  WHERE LOWER(COALESCE(mode,''))='venue'
+                     OR LOWER(COALESCE(exchange,'')) IN ('okx','bitget')
+                  GROUP BY 1,2,3
+                  ORDER BY last_t DESC
+                  LIMIT 40
+                  """
+              ):
+                  print(dict(r))
+              print("=== last 15 okx/bitget/venue trades ===")
+              for r in conn.execute(
+                  """
+                  SELECT id, signal_time, exchange, mode, side, symbol, alert_type,
+                         price, quantity, cost_usdt, exchange_order_id
+                  FROM trade_records
+                  WHERE LOWER(COALESCE(mode,''))='venue'
+                     OR LOWER(COALESCE(exchange,'')) IN ('okx','bitget')
+                  ORDER BY id DESC LIMIT 15
+                  """
+              ):
+                  print(dict(r))
+              print("=== recent binance opens (contrast) ===")
+              for r in conn.execute(
+                  """
+                  SELECT id, signal_time, exchange, mode, side, symbol, alert_type, cost_usdt
+                  FROM trade_records
+                  WHERE side IN ('buy','open_long','open_short')
+                    AND LOWER(COALESCE(exchange,'binance'))='binance'
+                  ORDER BY id DESC LIMIT 8
+                  """
+              ):
+                  print(dict(r))
+          else:
+              print("NO_DB")
+          print("=== done-py ===")
+          PY
+
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_okx_bitget_opens.py")
+          lines = p.read_text().splitlines()
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              m = min(indents) if indents else 0
+              lines = [l[m:] if len(l) >= m else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_okx_bitget_opens.py \
+            "$SSH_USER@$HOST:/tmp/diag_okx_bitget_opens.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo
+             echo '=== host .env key presence ==='
+             if [ -f .env ]; then
+               for k in OKX_DEMO_API_KEY OKX_DEMO_API_SECRET OKX_DEMO_PASSPHRASE BITGET_DEMO_API_KEY BITGET_DEMO_API_SECRET BITGET_DEMO_PASSPHRASE BINANCE_DEMO_API_KEY TRADING_MODE; do
+                 if grep -E \"^\${k}=.\" .env >/dev/null 2>&1; then
+                   # strip comments/empty
+                   val=\$(grep -E \"^\${k}=\" .env | tail -1 | cut -d= -f2-)
+                   if [ -n \"\$val\" ]; then echo \"  .env \$k=set(len=\${#val})\"; else echo \"  .env \$k=EMPTY\"; fi
+                 else
+                   echo \"  .env \$k=MISSING\"
+                 fi
+               done
+             else
+               echo '  NO .env file'
+             fi
+             echo
+             echo '=== monitor container env presence ==='
+             docker exec binance-pump-monitor sh -c 'for k in TRADING_MODE OKX_DEMO_API_KEY OKX_DEMO_API_SECRET OKX_DEMO_PASSPHRASE BITGET_DEMO_API_KEY BITGET_DEMO_API_SECRET BITGET_DEMO_PASSPHRASE BINANCE_DEMO_API_KEY; do
+               eval v=\$$k
+               if [ -n \"\$v\" ]; then echo \"  \$k=set(len=\${#v})\"; else echo \"  \$k=MISSING\"; fi
+             done'
+             echo
+             docker cp /tmp/diag_okx_bitget_opens.py binance-pump-monitor:/tmp/diag_okx_bitget_opens.py
+             echo '=== in-container probe ==='
+             docker exec -w /app binance-pump-monitor python /tmp/diag_okx_bitget_opens.py
+             echo
+             echo '=== recent monitor logs (router/venue/skip) ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Exchange router ready|OKX trading client ready|Bitget trading client ready|Trading executors:|Venue BUY|Venue FUT|Upbit route|no trading client|no venue|Skip spot BUY|Skip live spot buy|Skip futures|Alert venue' | tail -80 || true
+             echo '=== done ==='
+            "
