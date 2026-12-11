@@ -276,6 +276,67 @@ class LiveFuturesExecutor:
                 return {"msg": "ignored", "marginType": mt, "error": msg[:180]}
             raise
 
+    def _fetch_futures_symbol_row(self, symbol: str) -> dict[str, Any]:
+        """从当前执行端（Demo/实盘）exchangeInfo 取 symbol 行；缺失返回 {}。"""
+        sym = str(symbol).upper()
+        row_cache = getattr(self, "_symbol_row_cache", None)
+        if row_cache is None:
+            self._symbol_row_cache = {}
+            row_cache = self._symbol_row_cache
+        if sym in row_cache:
+            return row_cache[sym]
+
+        data = self.client.request(
+            "GET",
+            "/fapi/v1/exchangeInfo",
+            {"symbol": sym},
+            signed=False,
+        )
+        symbols = data.get("symbols") if isinstance(data, dict) else None
+        info: dict[str, Any] = {}
+        for row in symbols or []:
+            if str(row.get("symbol") or "").upper() == sym:
+                info = row if isinstance(row, dict) else {}
+                break
+        # 仅当唯一返回行就是目标 symbol 时才回退（避免误用其它合约）
+        if not info and symbols and len(symbols) == 1:
+            only = symbols[0] if isinstance(symbols[0], dict) else {}
+            if str(only.get("symbol") or "").upper() == sym:
+                info = only
+        row_cache[sym] = info
+        return info
+
+    def futures_contract_status(self, symbol: str) -> str:
+        """合约状态：TRADING / PENDING_TRADING / MISSING / …"""
+        info = self._fetch_futures_symbol_row(symbol)
+        if not info:
+            return "MISSING"
+        status = str(info.get("status") or info.get("contractStatus") or "").upper()
+        return status or "UNKNOWN"
+
+    def ensure_futures_tradable(self, symbol: str, *, side: str = "") -> bool:
+        """开仓前确认执行端可交易；Demo 常见 PENDING_TRADING / 缺失。"""
+        status = self.futures_contract_status(symbol)
+        if status == "TRADING":
+            return True
+        tag = f" {side}" if side else ""
+        if status == "MISSING":
+            logger.warning(
+                "Skip futures open%s %s: not on execution venue exchangeInfo "
+                "(Demo/实盘合约目录不同步)",
+                tag,
+                symbol,
+            )
+        else:
+            logger.warning(
+                "Skip futures open%s %s: contract status=%s (need TRADING; "
+                "Demo 常滞后于实盘行情)",
+                tag,
+                symbol,
+                status,
+            )
+        return False
+
     def _futures_lot_filters(self, symbol: str) -> dict[str, Any]:
         """LOT_SIZE / MARKET_LOT_SIZE / quantityPrecision。"""
         from decimal import Decimal
@@ -288,20 +349,7 @@ class LiveFuturesExecutor:
         if sym in cache:
             return cache[sym]
 
-        data = self.client.request(
-            "GET",
-            "/fapi/v1/exchangeInfo",
-            {"symbol": sym},
-            signed=False,
-        )
-        symbols = data.get("symbols") if isinstance(data, dict) else None
-        info: dict[str, Any] = {}
-        for row in symbols or []:
-            if str(row.get("symbol") or "").upper() == sym:
-                info = row
-                break
-        if not info and symbols and len(symbols) == 1:
-            info = symbols[0] if isinstance(symbols[0], dict) else {}
+        info = self._fetch_futures_symbol_row(sym)
 
         step = Decimal("0.001")
         market_step: Decimal | None = None
@@ -343,6 +391,8 @@ class LiveFuturesExecutor:
             "min_qty": min_qty,
             "min_notional": min_notional,
             "quantity_precision": qty_precision,
+            "status": str(info.get("status") or info.get("contractStatus") or "").upper()
+            or ("MISSING" if not info else "UNKNOWN"),
         }
         cache[sym] = out
         return out
@@ -534,6 +584,10 @@ class LiveFuturesExecutor:
         avail = self.get_wallet_balance()
         if avail < margin * 0.5:
             raise ValueError(f"insufficient futures wallet ({avail:.2f} < ~{margin:.2f})")
+
+        # Demo 合约目录常滞后实盘：PENDING_TRADING / 缺失会变成 -1121，先跳过并打日志
+        if not self.ensure_futures_tradable(symbol, side=side):
+            return None
 
         self._ensure_hedge_mode()
         # marginType 失败（尤其 Demo 400）不得阻断下单
