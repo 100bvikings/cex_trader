@@ -108,8 +108,10 @@ def test_open_positions_okx_avg_cost_and_upl() -> None:
 
     vp._VENUE_PEAK_MARK.clear()
     original = vm.get_venue_ticker
+    calls = {"n": 0}
 
     def fake_ticker(config, *, venue, symbol, market="spot"):
+        calls["n"] += 1
         return {
             "symbol": symbol,
             "price": 3500.0,
@@ -144,8 +146,46 @@ def test_open_positions_okx_avg_cost_and_upl() -> None:
         assert p["mark_price"] == 3500.0
         assert p["peak_price"] >= 3500.0
         assert p["entry_time"]
+        # 已有 eqUsd + openAvgPx：不再逐币打 ticker（避免 OKX 429）
+        assert calls["n"] == 0
     finally:
         vm.get_venue_ticker = original  # type: ignore[assignment]
+
+
+def test_holdings_open_positions_count_and_dust_filter() -> None:
+    """粉尘不计持仓数；有估值的非稳定币计入 open_positions。"""
+    account = {
+        "connected": True,
+        "demo": True,
+        "equity_usdt": 10_000.0,
+        "spot_usdt": 8_000.0,
+        "futures_usdt": 0,
+        "balances": [
+            {"asset": "USDT", "free": 8000.0, "locked": 0.0, "total": 8000.0, "value_usdt": 8000.0},
+            {
+                "asset": "ALGO",
+                "free": 1000.0,
+                "locked": 0.0,
+                "total": 1000.0,
+                "value_usdt": 1500.0,
+                "avg_entry_price": 1.2,
+            },
+            {
+                "asset": "PEPE",
+                "free": 1.0,
+                "locked": 0.0,
+                "total": 1.0,
+                "value_usdt": 0.004,
+            },
+        ],
+    }
+    out = build_venue_holdings({}, venue="okx", account_row=account)
+    assert out["positions_value_usdt"] == 1500.0
+    assert out["open_positions"] == 1
+    syms = {h["symbol"] for h in out["holdings"]}
+    assert "ALGOUSDT" in syms
+    assert "PEPEUSDT" not in syms  # round(0.004,2)=0 → 过滤
+
 
 
 def test_open_positions_open24h_fallback() -> None:
