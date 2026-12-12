@@ -1,0 +1,52 @@
+name: Diagnose Binance signal status
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull VPS signal / WS diagnostics
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_binance_signal_status.py \
+            "$SSH_USER@$HOST:/tmp/diag_binance_signal_status.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             python3 /tmp/diag_binance_signal_status.py
+             echo
+             echo '=== markets config ==='
+             python3 - <<'PY'
+          import yaml
+          c=yaml.safe_load(open('config.yaml'))
+          print('markets:', c.get('markets'))
+          print('api_mode:', (c.get('runtime') or {}).get('api_mode'))
+          PY
+             echo
+             echo '=== monitor grep WS ==='
+             docker logs binance-pump-monitor --tail 300 2>&1 \
+               | grep -Ein 'WS |websocket|ticker|fstream|connected|reconnect|signal|BinanceWS|ERROR|Traceback' \
+               | tail -n 80 || true
+            "
