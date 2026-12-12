@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Live 监控主程序 — Spot + USDT-M WebSocket。"""
+"""Live 监控主程序 — Spot + USDT-M WebSocket。
+
+LiveMonitor 现为组合根：装配 live.services.*，自身保留配置/状态/健康检查与 run()。
+服务间通信见 live/ports.py（进程内端口注入，非消息队列）。
+"""
 
 from __future__ import annotations
 
@@ -10,8 +14,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-import httpx
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -26,7 +28,18 @@ from core.alert_manager import AlertManager
 from core.config import load_config
 from core.config_manager import ConfigManager
 from core.listing_detector import ListingDetector
-from core.upbit_listing import UpbitListingDetector, UpbitListingEvent, format_upbit_telegram
+from core.models import AlertLevel, Market, ScoreBreakdown
+from core.resonance import ResonanceTracker
+from core.rolling_window import RollingWindowStore
+from core.scoring.engine import ScoringEngine
+from core.sell_detector import SellDetector
+from core.signal_sources import (
+    BinanceMarketSource,
+    SignalSourceRegistry,
+    UpbitListingSource,
+)
+from core.symbol_registry import SymbolRegistry
+from core.upbit_listing import UpbitListingDetector, UpbitListingEvent
 from core.upbit_x import UpbitXListingDetector
 from exchanges import (
     ExchangeId,
@@ -35,42 +48,13 @@ from exchanges import (
     build_market_clients,
     build_trading_clients,
 )
-from exchanges.alert_route import attach_venue_to_signal
-from exchanges.venue_exec import (
-    extract_venue_buy_fill,
-    list_venue_futures_positions,
-    place_venue_futures_market_close,
-    place_venue_futures_market_open,
-    place_venue_spot_market_buy,
-    place_venue_spot_market_sell,
-    record_venue_fill_trade,
-    record_venue_futures_trade,
-    spot_buy_size_usdt,
-)
-from core.market_refresh import attach_market_caps, build_market_snapshot_rows
-from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
-from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
-from core.position_patrol import PatrolHit, evaluate_open_positions
-from core.pump_detector import compute_pump_metrics, apply_gainer_scan_trigger, has_pump_trigger
-from core.alert_intervals import (
-    buy_alert_kline_interval,
-    interval_minutes_for,
-    sell_alert_kline_interval,
-    sell_patrol_kline_intervals,
-)
-from core.resonance import PendingPump, ResonanceTracker
-from core.rolling_window import RollingWindowStore
-from core.scoring.engine import ScoringEngine
-from core.sell_detector import SellDetector
-from core.venue_futures_patrol import evaluate_venue_futures_hard_stops
-from core.venue_spot_patrol import evaluate_venue_spot_hard_stops
-from core.symbol_registry import SymbolRegistry
-from notifier.telegram import notify_signal, notify_trade, send_telegram
+from live.api_embed import build_monitor_api_app
+from live.services.listing import ListingService
+from live.services.notify import NotifyService
+from live.services.open_flow import OpenFlowService
+from live.services.patrol import PatrolService
+from live.services.scan import ScanService
 from onchain.provider import create_onchain_provider
-from api.app import create_app, set_monitor
-from api.serializers import alert_signal_to_dict
-from runtime.event_bus import bus
-from runtime.event_forwarder import forward_event
 from runtime.health_server import run_health_server
 from runtime.persistence import GracefulShutdown
 from runtime.state_store import (
@@ -81,32 +65,9 @@ from runtime.state_store import (
     save_resonance,
     set_venue_runtime_state,
 )
-from core.futures_patrol import evaluate_futures_positions
-from core.futures_signals import (
-    check_short_exhaustion,
-    note_pump_for_short,
-    should_open_long_on_alert,
-    technical_opens_enabled,
-    update_pump_peak,
-)
-from core.futures_strategy import intents_from_technical
-from core.profit_management import (
-    chase_entry_adjustment,
-    hedge_intent_for_spot_buy,
-    sector_of_symbol,
-)
-from core.strategy_log import log_strategy_event
-from core.scalp_reversal import detect_rebound_long
-from core.signal_sources import (
-    BinanceMarketSource,
-    SignalSourceRegistry,
-    UpbitListingSource,
-)
-from core.trend_context import allow_long
-from trading.funding import parse_premium_index, should_settle_slot
 from trading.live_futures import LiveFuturesExecutor
 from trading.live_spot import LiveSpotExecutor
-from trading.models import TradeRecord, TradeSignal
+from trading.models import TradeRecord
 from trading.mode_util import is_binance_demo, trading_mode
 from trading.wallets import DualWalletLedger
 
@@ -116,7 +77,6 @@ logging.basicConfig(
     handlers=[logging.FileHandler("logs/monitor.log"), logging.StreamHandler()],
 )
 logger = logging.getLogger("monitor")
-
 
 class LiveMonitor:
     def __init__(self, config: dict, *, aggressive: bool = False, config_path: str | Path = "config.yaml") -> None:
@@ -174,6 +134,12 @@ class LiveMonitor:
         self._funding_last_slot: str | None = None
         self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
+        # 组合根：装配应用服务（进程内端口注入，见 live/ports.py）
+        self.notify = NotifyService(self)
+        self.open_flow = OpenFlowService(self)
+        self.patrol = PatrolService(self)
+        self.listings = ListingService(self)
+        self.scan = ScanService(self)
 
     def _init_exchange_router(self, config: dict) -> None:
         """多交易所行情客户端 + 择优路由（资金按所隔离在后续交易层）。"""
@@ -199,9 +165,6 @@ class LiveMonitor:
             ex_cfg.get("best_price", True),
         )
 
-    def _push_dashboard_event(self, payload: dict) -> None:
-        asyncio.create_task(bus.publish(payload))
-        forward_event(self.config, payload)
 
     def _restore_runtime_state(self) -> None:
         with self.db.session() as conn:
@@ -325,153 +288,6 @@ class LiveMonitor:
             "chg_4h": float(getattr(metrics, "change_4h_pct", 0) or 0),
         }
 
-    def _notify_trade(
-        self,
-        *,
-        action: str,
-        symbol: str,
-        market: str,
-        side: str,
-        price: float,
-        rec=None,
-        alert_type: str = "",
-        reason: str = "",
-        balance: float | None = None,
-    ) -> None:
-        """TG：只在真实开/平仓成功时推送（评分告警默认不推）。"""
-        bal = balance
-        if bal is None and rec is not None:
-            bal = getattr(rec, "balance_after", None)
-        notify_trade(
-            self.config,
-            action=action,
-            symbol=symbol,
-            market=market,
-            side=side,
-            price=price,
-            cost_usdt=getattr(rec, "cost_usdt", None) if rec is not None else None,
-            pnl_pct=getattr(rec, "pnl_pct", None) if rec is not None else None,
-            pnl_usdt=getattr(rec, "pnl_usdt", None) if rec is not None else None,
-            balance=bal,
-            alert_type=alert_type,
-            reason=reason,
-            order_no=getattr(rec, "order_no", None) if rec is not None else None,
-        )
-
-    async def _emit_buy_from_alert(
-        self,
-        conn,
-        *,
-        symbol: str,
-        market: Market,
-        alert_type: str,
-        level: AlertLevel,
-        score: ScoreBreakdown,
-        price: float,
-        metrics,
-        signal_time: datetime,
-        alert_id: int | None,
-        interval: str,
-        quote_volume_24h: float | None = None,
-        exchange: str = "binance",
-    ) -> None:
-        # 系统已收敛为仅币安合约：现货开仓路径永久关闭
-        logger.debug(
-            "Skip spot BUY path %s %s (futures-only mode)", symbol, alert_type
-        )
-        return
-
-    def _open_venue_spot_buy(
-        self,
-        conn,
-        *,
-        venue: str,
-        symbol: str,
-        price: float,
-        signal_time: datetime,
-        alert_type: str,
-        alert_level: str,
-        score: float,
-        score_breakdown: dict[str, Any] | None = None,
-        alert_id: int | None = None,
-    ) -> TradeRecord | None:
-        """已停用（仅币安合约）。"""
-        return None
-        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
-        quote = spot_buy_size_usdt(self.config)
-        try:
-            order = place_venue_spot_market_buy(
-                self.exchange_traders,
-                venue=venue,
-                base=base,
-                quote_usdt=quote,
-            )
-        except Exception as exc:
-            logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
-            return None
-        fill = extract_venue_buy_fill(
-            order if isinstance(order, dict) else None,
-            fallback_price=float(price or 0),
-            fallback_quote=quote,
-        )
-        oid = str(fill.get("order_id") or "") or None
-        px = float(fill.get("price") or 0)
-        qty = float(fill.get("quantity") or 0)
-        cost = float(fill.get("cost_usdt") or 0)
-        status = str(fill.get("status") or "")
-        if qty <= 0 or cost <= 0:
-            logger.warning(
-                "Venue BUY %s on %s not filled (status=%s oid=%s); skip trade log",
-                symbol,
-                venue,
-                status or "?",
-                oid,
-            )
-            return None
-        breakdown = dict(score_breakdown or {})
-        breakdown["venue"] = venue
-        breakdown["venue_order_status"] = status or "filled"
-        if oid:
-            breakdown["venue_order_id"] = oid
-        try:
-            trade_id, order_no = record_venue_fill_trade(
-                self.db,
-                conn,
-                venue=venue,
-                symbol=symbol,
-                price=px or float(price or 0),
-                cost_usdt=cost,
-                quantity=qty,
-                signal_time=signal_time,
-                alert_type=alert_type,
-                alert_level=alert_level,
-                score=score,
-                score_breakdown=breakdown,
-                exchange_order_id=oid,
-                mode="venue",
-            )
-        except Exception as exc:
-            logger.warning(
-                "Venue BUY %s on %s filled but trade log failed: %s", symbol, venue, exc
-            )
-            return None
-        if alert_id and order_no:
-            try:
-                self.db.link_alert_trade(conn, alert_id, order_no)
-            except Exception:
-                pass
-        return TradeRecord(
-            id=trade_id,
-            symbol=symbol.upper(),
-            side="buy",
-            price=px or float(price or 0),
-            quantity=qty,
-            cost_usdt=cost,
-            balance_after=0.0,
-            position_id=None,
-            order_no=order_no,
-            fee_usdt=0.0,
-        )
 
     def exchange_wallets(self) -> dict[str, float]:
         """Demo/实盘：从交易所读余额；本地 paper：读 DualWalletLedger。"""
@@ -509,2185 +325,6 @@ class LiveMonitor:
             "signal_sources": self.signal_sources.statuses(),
         }
 
-    async def poll_listings(self) -> None:
-        while True:
-            interval = self.config.get("listing", {}).get("poll_interval_seconds", 180)
-            try:
-                binance = self.config.get("binance") or {}
-                with httpx.Client(timeout=15) as client:
-                    spot = SymbolRegistry.fetch_spot_symbols(
-                        client, str(binance.get("spot_base_url") or "https://api.binance.com")
-                    )
-                    try:
-                        fut = SymbolRegistry.fetch_futures_symbols(
-                            client,
-                            str(binance.get("futures_base_url") or "https://fapi.binance.com"),
-                        )
-                    except Exception as exc:
-                        logger.warning("Futures listing exchangeInfo failed: %s", exc)
-                        fut = set()
-                new_spot = self.registry.diff("spot", spot)
-                for sym in new_spot:
-                    ev = self.listing.check_new_trading(sym, "spot")
-                    await self._emit_listing(ev)
-                if fut:
-                    new_fut = self.registry.diff("usdt_m", fut)
-                    for sym in new_fut:
-                        # 合约新 TRADING：告警并用合约价尝试开多
-                        ev = self.listing.check_new_trading(sym, "usdt_m")
-                        await self._emit_listing(ev)
-                for ev in self.listing.poll_announcements(spot):
-                    await self._emit_listing(ev)
-            except Exception as exc:
-                logger.warning("Listing poll error: %s", exc)
-            await asyncio.sleep(interval)
-
-    async def poll_upbit_listings(self) -> None:
-        """Upbit 上币公告 → 必推一次 TG；币安有对则强制开现货+合约。
-
-        notice id 写入 seen 后后续轮询静默，不会因反复拉到同一公告重复推送。
-        VPS 机房 IP 被 Cloudflare 硬拦时指数退避，避免 5s 连打刷屏。
-        """
-        fail_streak = 0
-        while True:
-            cfg = self.config.get("upbit") or {}
-            interval = float(cfg.get("poll_interval_seconds", 5))
-            if not bool(cfg.get("enabled", True)):
-                await asyncio.sleep(max(interval, 1.0))
-                continue
-            try:
-                events = self.upbit.poll()
-                fail_streak = 0
-                self.upbit_listing_source.note_cms_ok()
-                if events:
-                    by_notice: dict[str, list[UpbitListingEvent]] = {}
-                    for ev in events:
-                        by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_events in by_notice.values():
-                        await self._emit_upbit_notice(notice_events)
-            except Exception as exc:
-                fail_streak += 1
-                self.upbit_listing_source.note_cms_error(str(exc))
-                backoff = min(
-                    float(cfg.get("error_backoff_max_seconds", 300)),
-                    interval * (2 ** min(fail_streak, 6)),
-                )
-                if fail_streak == 1 or fail_streak % 5 == 0:
-                    logger.warning(
-                        "Upbit listing poll error (streak=%s), backoff %.0fs: %s%s",
-                        fail_streak,
-                        backoff,
-                        exc,
-                        " — set upbit.proxy / UPBIT_HTTPS_PROXY if CF blocks this IP"
-                        if "403" in str(exc) or "429" in str(exc)
-                        else "",
-                    )
-                await asyncio.sleep(max(backoff, interval))
-                continue
-            await asyncio.sleep(max(interval, 1.0))
-
-    async def poll_upbit_x_listings(self) -> None:
-        """Upbit 官方 X (@Official_Upbit) 上币帖 → 与 CMS 同路径强制开仓。
-
-        用于绕过 VPS 上 api-manager.upbit.com 的 Cloudflare 403。
-        """
-        while True:
-            cfg = self.config.get("upbit") or {}
-            xcfg = (cfg.get("x") or {}) if isinstance(cfg.get("x"), dict) else {}
-            interval = float(xcfg.get("poll_interval_seconds", cfg.get("poll_interval_seconds", 15)))
-            if not bool(cfg.get("enabled", True)) or not bool(xcfg.get("enabled", True)):
-                await asyncio.sleep(max(interval, 5.0))
-                continue
-            try:
-                events = self.upbit_x.poll()
-                self.upbit_listing_source.note_social_ok()
-                if events:
-                    by_notice: dict[str, list[UpbitListingEvent]] = {}
-                    for ev in events:
-                        by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_events in by_notice.values():
-                        await self._emit_upbit_notice(notice_events)
-            except Exception as exc:
-                self.upbit_listing_source.note_social_error(str(exc))
-                logger.warning("Upbit X listing poll error: %s", exc)
-            await asyncio.sleep(max(interval, 5.0))
-
-    def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
-        """现货/合约价格分流：合约用 mark→last→合约K线；现货用 ticker→现货K线。"""
-        m = (market or "spot").lower()
-        try:
-            if m in ("usdt_m", "futures", "perp"):
-                try:
-                    px = float(self.rest.get_futures_mark_price(symbol) or 0)
-                    if px > 0:
-                        return px
-                except Exception:
-                    pass
-                try:
-                    px = float(self.rest.get_futures_price(symbol) or 0)
-                    if px > 0:
-                        return px
-                except Exception:
-                    pass
-                raw = self.rest.get_klines(symbol, "1m", limit=1, market="usdt_m")
-                return float(raw[-1][4]) if raw else 0.0
-            try:
-                px = float(self.rest.get_spot_price(symbol) or 0)
-                if px > 0:
-                    return px
-            except Exception:
-                pass
-            raw = self.rest.get_klines(symbol, "1m", limit=1, market="spot")
-            return float(raw[-1][4]) if raw else 0.0
-        except Exception as exc:
-            logger.info("Binance price resolve failed %s %s: %s", market, symbol, exc)
-            return 0.0
-
-    def _fetch_binance_tradable(self, *, want_spot: bool = True, want_futures: bool = True) -> tuple[set[str], set[str]]:
-        """现货 / 合约 exchangeInfo 独立拉取，互不影响。"""
-        binance = self.config.get("binance") or {}
-        spot_set: set[str] = set()
-        fut_set: set[str] = set()
-        with httpx.Client(timeout=15) as client:
-            if want_spot:
-                try:
-                    spot_set = SymbolRegistry.fetch_spot_symbols(
-                        client, str(binance.get("spot_base_url") or "https://api.binance.com")
-                    )
-                except Exception as exc:
-                    logger.warning("Binance spot exchangeInfo failed: %s", exc)
-            if want_futures:
-                try:
-                    fut_set = SymbolRegistry.fetch_futures_symbols(
-                        client,
-                        str(binance.get("futures_base_url") or "https://fapi.binance.com"),
-                    )
-                except Exception as exc:
-                    logger.warning("Binance futures exchangeInfo failed: %s", exc)
-        return spot_set, fut_set
-
-    async def _emit_upbit_notice(self, events: list[UpbitListingEvent]) -> None:
-        """同一 notice：TG 推一次；多所择优/回退开仓（币安没有则 OKX/Bitget）。"""
-        if not events:
-            return
-        self._sync_upbit_source_flags()
-        # 现货已全局关闭；是否强制开合约以信号源 force_open 为准（同步 upbit.open_futures）
-        open_spot = False
-        open_fut = bool(self.signal_sources.wants_force_open("upbit_listing"))
-        head = events[0]
-
-        venue_lines: list[str] = []
-        rows: list[tuple[str, bool, bool]] = []
-        for ev in events:
-            symbol = f"{ev.base}USDT"
-            avail = self.exchange_router.availability(ev.base)
-            on_binance_spot = any(
-                a.exchange == ExchangeId.BINANCE and a.spot for a in avail
-            )
-            on_binance_fut = any(
-                a.exchange == ExchangeId.BINANCE and a.futures for a in avail
-            )
-            rows.append((symbol, on_binance_spot, on_binance_fut))
-            parts = []
-            for a in avail:
-                parts.append(
-                    f"{a.exchange.value}[s={'Y' if a.spot else 'N'}/"
-                    f"f={'Y' if a.futures else 'N'}]"
-                )
-            venue_lines.append(f"• {ev.base}: " + " ".join(parts))
-
-        if bool(cfg.get("telegram_alert", True)):
-            send_telegram(
-                format_upbit_telegram(
-                    title=head.title,
-                    url=head.url,
-                    rows=rows,
-                    venue_lines=venue_lines,
-                ),
-                self.config,
-            )
-
-        score = ScoreBreakdown(total=100, catalyst=100)
-        with self.db.session() as conn:
-            for ev, (symbol, on_spot, on_fut) in zip(events, rows):
-                signal = AlertSignal(
-                    symbol=symbol,
-                    market=Market.SPOT if on_spot else Market.USDT_M,
-                    alert_type="UPBIT_LISTING",
-                    level=AlertLevel.S,
-                    score=score,
-                    price=0.0,
-                    metrics=compute_pump_metrics(
-                        [], Market.SPOT, self.config.get("pump", {})
-                    ),
-                    signal_time=ev.detected_at,
-                    message=(
-                        f"🇰🇷[UPBIT] {ev.title}\n"
-                        + "\n".join(venue_lines)
-                        + f"\n{ev.url}"
-                    ),
-                    signal_source="upbit_listing",
-                )
-                self._stats["alerts"] += 1
-                self.alert_manager.should_emit(signal)
-                attach_venue_to_signal(signal, self.exchange_router)
-                bal = self.paper.get_balance()
-                self._push_dashboard_event(
-                    {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-                )
-                alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-
-                opened_any = False
-                if open_spot:
-                    opened_any = (
-                        await self._upbit_open_routed(
-                            conn,
-                            base=ev.base,
-                            market=XMarketKind.SPOT,
-                            score=score,
-                            signal_time=ev.detected_at,
-                            alert_id=alert_id,
-                            title=ev.title,
-                        )
-                        or opened_any
-                    )
-                if open_fut:
-                    opened_any = (
-                        await self._upbit_open_routed(
-                            conn,
-                            base=ev.base,
-                            market=XMarketKind.USDT_M,
-                            score=score,
-                            signal_time=ev.detected_at,
-                            alert_id=alert_id,
-                            title=ev.title,
-                        )
-                        or opened_any
-                    )
-                if not opened_any:
-                    logger.info(
-                        "Upbit listing %s: no venue available/open failed (%s)",
-                        symbol,
-                        ev.title[:80],
-                    )
-
-    async def _upbit_open_routed(
-        self,
-        conn,
-        *,
-        base: str,
-        market: XMarketKind,
-        score: ScoreBreakdown,
-        signal_time: datetime,
-        alert_id: int | None,
-        title: str,
-    ) -> bool:
-        """多所择优开仓：有交易对的所里选最优 ask；币安走现有 paper/futures，其它所记路由并可选 demo 实下。"""
-        route = self.exchange_router.pick_entry(base, market)
-        if not route:
-            return False
-        symbol = f"{base.upper()}USDT"
-        price = float(route.quote.buy_price)
-        ex = route.exchange
-        reason = f"Upbit→{ex.value} {market.value} ({route.reason}) {title[:60]}"
-        logger.info(
-            "Upbit route %s %s → %s %s @ %s (%s)",
-            base,
-            market.value,
-            ex.value,
-            route.quote.native_symbol,
-            price,
-            route.reason,
-        )
-
-        if market == XMarketKind.SPOT:
-            # 非币安：只所内实下，禁止本地开仓
-            if ex != ExchangeId.BINANCE:
-                if ex not in self.exchange_traders:
-                    logger.warning("Upbit route %s: no trading client", ex.value)
-                    return False
-                rec = self._open_venue_spot_buy(
-                    conn,
-                    venue=ex.value,
-                    symbol=symbol,
-                    price=price,
-                    signal_time=signal_time,
-                    alert_type="UPBIT_LISTING",
-                    alert_level="S",
-                    score=float(score.total),
-                    score_breakdown=score.to_dict() if hasattr(score, "to_dict") else {},
-                    alert_id=alert_id,
-                )
-                if rec:
-                    self._notify_trade(
-                        action="open",
-                        symbol=symbol,
-                        market="spot",
-                        side="BUY",
-                        price=price,
-                        rec=rec,
-                        alert_type="UPBIT_LISTING",
-                        reason=reason,
-                    )
-                    return True
-                return False
-            ts = TradeSignal(
-                symbol=symbol,
-                market="spot",
-                side="buy",
-                price=price,
-                alert_type="UPBIT_LISTING",
-                alert_level=AlertLevel.S,
-                score=score,
-                signal_time=signal_time,
-                reason=reason,
-            )
-            rec = self.paper.on_buy_signal(ts, conn)
-            if rec and alert_id:
-                self.db.link_alert_trade(conn, alert_id, rec.order_no)
-            if rec:
-                self._notify_trade(
-                    action="open",
-                    symbol=symbol,
-                    market="spot",
-                    side="BUY",
-                    price=price,
-                    rec=rec,
-                    alert_type="UPBIT_LISTING",
-                    reason=reason,
-                )
-                return True
-            return False
-
-        ok = await self._open_futures_intent(
-            symbol=symbol,
-            side="LONG",
-            price=price,
-            alert_type="UPBIT_LISTING",
-            reason=reason,
-            signal_time=signal_time,
-            alert_level="S",
-            score=100.0,
-            alert_id=alert_id,
-        )
-        return bool(ok)
-
-    async def _emit_listing(self, ev) -> None:
-        is_fut = str(getattr(ev, "market", "spot") or "spot").lower() in (
-            "usdt_m",
-            "futures",
-            "perp",
-        )
-        mkt = Market.USDT_M if is_fut else Market.SPOT
-        score = ScoreBreakdown(total=100, catalyst=100)
-        signal = AlertSignal(
-            symbol=ev.symbol,
-            market=mkt,
-            alert_type=ev.event_type,
-            level=AlertLevel.S,
-            score=score,
-            price=0.0,
-            metrics=compute_pump_metrics([], mkt, self.config.get("pump", {})),
-            signal_time=ev.detected_at,
-            message=f"{ev.title}\n{ev.url}",
-            signal_source="binance_market",
-        )
-        if self.alert_manager.should_emit(signal):
-            attach_venue_to_signal(signal, self.exchange_router)
-            self._stats["alerts"] += 1
-            bal = self.paper.get_balance()
-            notify_signal(signal, self.config, bal)
-            self._push_dashboard_event(
-                {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-            )
-            with self.db.session() as conn:
-                alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-                if ev.event_type != "LISTING_LIVE":
-                    return
-                if is_fut:
-                    # 合约新上线：用合约价开多
-                    fprice = self._resolve_binance_price(ev.symbol, market="usdt_m")
-                    if fprice > 0:
-                        ok = await self._open_futures_intent(
-                            symbol=ev.symbol,
-                            side="LONG",
-                            price=fprice,
-                            alert_type=ev.event_type,
-                            reason=f"Binance futures LISTING_LIVE {ev.symbol}",
-                            signal_time=ev.detected_at,
-                            alert_level="S",
-                            score=100.0,
-                            alert_id=alert_id,
-                        )
-                        if not ok:
-                            logger.info("Futures LISTING_LIVE open skipped/failed %s", ev.symbol)
-                    return
-                # 现货新上线：现货价 + 现货 K 线
-                price = self._resolve_binance_price(ev.symbol, market="spot")
-                if price > 0:
-                    ts = TradeSignal(
-                        symbol=ev.symbol, market="spot", side="buy", price=price,
-                        alert_type=ev.event_type, alert_level=AlertLevel.S,
-                        score=score, signal_time=ev.detected_at,
-                    )
-                    rec = self.paper.on_buy_signal(ts, conn)
-                    if rec and alert_id:
-                        self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                    if rec:
-                        self._notify_trade(
-                            action="open",
-                            symbol=ev.symbol,
-                            market="spot",
-                            side="BUY",
-                            price=price,
-                            rec=rec,
-                            alert_type=ev.event_type,
-                        )
-
-    async def on_ticker(self, ticker: dict, market: str) -> None:
-        self._stats["tickers"] += 1
-        self.binance_market_source.note_ticker()
-        # 现货 WS 已关闭；若仍收到 spot 推送则直接丢弃
-        if market == "spot":
-            return
-        sym = ticker.get("s", "")
-        if not sym.endswith("USDT"):
-            return
-        price = float(ticker.get("c", 0) or 0)
-        # 衰竭开空：即使未达泵阈值，也跟踪已记录的泵币价格
-        if market == "usdt_m" and sym in self._futures_pump_store and price > 0:
-            await self._maybe_open_short_exhaustion(sym, price)
-
-        w = self.windows.update_from_ticker(ticker)
-        mkt = Market.SPOT if market == "spot" else Market.USDT_M
-        pump_cfg = self.config.get("pump", {}).get(mkt.value, {})
-        th_1m = pump_cfg.get("rolling_1m", {}).get("min_price_change_pct", 3)
-        th_5m = pump_cfg.get("rolling_5m", {}).get("min_price_change_pct", 8)
-        chg_1m = w.change_pct(60)
-        chg_5m = w.change_pct(300)
-
-        try:
-            qvol = float(ticker.get("q", 0) or 0)
-            if qvol > 0:
-                self._volume_cache[sym] = qvol
-        except (TypeError, ValueError):
-            qvol = 0.0
-
-        # 技术共振多空：有量 + 有波动时节流评估（不要求达到泵阈值）
-        if market == "usdt_m" and price > 0:
-            await self._maybe_open_futures_technical(
-                sym,
-                price,
-                quote_volume_24h=qvol or self._volume_cache.get(sym),
-                change_1m_pct=chg_1m,
-                change_5m_pct=chg_5m,
-            )
-
-        if chg_1m < th_1m and chg_5m < th_5m:
-            return
-
-        await self._analyze_symbol(sym, mkt, price, quote_volume_24h=self._volume_cache.get(sym))
-
-    async def _analyze_symbol(
-        self,
-        symbol: str,
-        market: Market,
-        price: float,
-        *,
-        quote_volume_24h: float | None = None,
-        change_24h_pct: float | None = None,
-        source: str = "ws",
-    ) -> None:
-        try:
-            liq_reason = self._liquidity_skip_reason(symbol, quote_volume_24h)
-            if liq_reason and market == Market.SPOT:
-                logger.debug("Skip analyze %s (%s): %s", symbol, source, liq_reason)
-                return
-            interval = buy_alert_kline_interval(self.config)
-            iv_min = interval_minutes_for(interval)
-            raw = self.rest.get_klines(symbol, interval, market=market.value, limit=72)
-            candles = [Candle.from_kline(k) for k in raw]
-            if not candles:
-                return
-            price = candles[-1].close
-            metrics = compute_pump_metrics(candles, market, self.config.get("pump", {}), iv_min)
-            if quote_volume_24h is not None:
-                metrics.quote_volume_24h = quote_volume_24h
-            if change_24h_pct is not None:
-                metrics.change_24h_pct = change_24h_pct
-
-            if source == "gainer":
-                gainer_cfg = self.config.get("runtime", {}).get("gainer_scan", {})
-                min_chg = float(gainer_cfg.get("min_change_24h_pct", 5.0))
-                chg_24h = change_24h_pct if change_24h_pct is not None else metrics.change_24h_pct
-                if not apply_gainer_scan_trigger(
-                    metrics, change_24h_pct=chg_24h, min_change_24h_pct=min_chg
-                ):
-                    logger.debug(
-                        "Gainer scan skip %s: no pump trigger and 24h %.1f%% < %.1f%%",
-                        symbol,
-                        chg_24h,
-                        min_chg,
-                    )
-                    return
-            elif not has_pump_trigger(metrics):
-                return
-            alert_type = "PUMP_SPOT" if market == Market.SPOT else "PUMP_USDT_M"
-            score = self.scoring.score_buy(candles, metrics, market, alert_type=alert_type)
-            score.details["kline_interval"] = interval
-            score.details["change_1h_pct"] = float(getattr(metrics, "change_1h_pct", 0) or 0)
-            # 板块轮动：更新板块热度，热点板块加分
-            sec = sector_of_symbol(symbol)
-            chg24 = float(metrics.change_24h_pct or 0)
-            prev = float(self._sector_heat.get(sec, chg24))
-            self._sector_heat[sec] = prev * 0.7 + chg24 * 0.3
-            rot = (
-                self.config.get("trading", {})
-                .get("profit_management", {})
-                .get("sector_rotation", {})
-                or {}
-            )
-            if rot.get("enabled", True):
-                ranked = sorted(self._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
-                hot = [
-                    k
-                    for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
-                    if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
-                ]
-                if sec in hot:
-                    bonus = float(rot.get("score_bonus", 8))
-                    score.total = min(100.0, float(score.total) + bonus)
-                    score.details["sector_bonus"] = bonus
-                    score.details["hot_sectors"] = hot
-                    score.details["size_mult"] = float(rot.get("size_mult", 1.15))
-            if market == Market.USDT_M:
-                lev_score, _ = self.futures_metrics.score_leverage(
-                    symbol, self.config.get("scoring", {}).get("dimensions", {}).get("chip_leverage", {}).get("usdt_m", {})
-                )
-                score.chip_leverage = lev_score
-            level = AlertLevel(self.scoring.level_from_score(score))
-            signal_time = datetime.now(timezone.utc)
-
-            pending = PendingPump(symbol, market.value, score.total, price, signal_time, alert_type)
-            suppress, merged = self.resonance.register(pending)
-            with self.db.session() as conn:
-                save_resonance(self.db, conn, self.resonance)
-            if merged:
-                alert_type = "RESONANCE"
-                level = AlertLevel(self.scoring.level_from_score(
-                    ScoreBreakdown(total=merged.score), s_grade=False
-                ))
-                price = merged.price
-                market = Market.SPOT
-            elif suppress:
-                return
-
-            signal = AlertSignal(
-                symbol=symbol, market=market, alert_type=alert_type, level=level,
-                score=score, price=price, metrics=metrics, signal_time=signal_time,
-                signal_source="binance_market",
-            )
-            if not self.alert_manager.should_emit(signal):
-                return
-            # 跨所聚合后择优：一条告警绑定一个执行所
-            route = attach_venue_to_signal(signal, self.exchange_router)
-            if route is not None:
-                price = float(signal.price)
-                logger.info(
-                    "Alert venue %s %s → %s @ %s (%s) seen=%s",
-                    symbol,
-                    alert_type,
-                    signal.exchange,
-                    price,
-                    route.reason,
-                    signal.venues_seen,
-                )
-            self._stats["alerts"] += 1
-            bal = self.paper.get_balance()
-            notify_signal(signal, self.config, bal)
-            alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-            self._push_dashboard_event(alert_payload)
-            with self.db.session() as conn:
-                alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-                await self._emit_buy_from_alert(
-                    conn,
-                    symbol=symbol,
-                    market=market,
-                    alert_type=alert_type,
-                    level=level,
-                    score=score,
-                    price=price,
-                    metrics=metrics,
-                    signal_time=signal_time,
-                    alert_id=alert_id,
-                    interval=interval,
-                    quote_volume_24h=quote_volume_24h,
-                    exchange=signal.exchange,
-                )
-                await self._emit_futures_from_alert(
-                    conn,
-                    symbol=symbol,
-                    market=market,
-                    alert_type=alert_type,
-                    level=level,
-                    score=score,
-                    price=price,
-                    signal_time=signal_time,
-                    alert_id=alert_id,
-                    exchange=signal.exchange,
-                )
-
-        except Exception as exc:
-            logger.debug("Analyze %s failed: %s", symbol, exc)
-
-    async def _emit_futures_from_alert(
-        self,
-        conn,
-        *,
-        symbol: str,
-        market: Market,
-        alert_type: str,
-        level: AlertLevel,
-        score: ScoreBreakdown,
-        price: float,
-        signal_time: datetime,
-        alert_id: int | None,
-        exchange: str = "binance",
-    ) -> None:
-        """合约开仓：可选跟多；泵告警记入衰竭开空候选。open_on_all 时多所都试。"""
-        if not self.futures_paper.enabled:
-            return
-        # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
-        is_fut_alert = alert_type in ("PUMP_USDT_M", "RESONANCE") or market == Market.USDT_M
-        if is_fut_alert:
-            note_pump_for_short(
-                self._futures_pump_store,
-                symbol=symbol,
-                price=price,
-                score=score.total,
-                signal_time=signal_time,
-                alert_type=alert_type,
-                config=self.config,
-            )
-        if should_open_long_on_alert(
-            self.config,
-            alert_type=alert_type,
-            alert_level=level.value,
-            score=score.total,
-        ):
-            rsi_raw = score.details.get("rsi") if isinstance(score.details, dict) else None
-            try:
-                rsi_v = float(rsi_raw) if rsi_raw is not None else None
-            except (TypeError, ValueError):
-                rsi_v = None
-            chg_raw = (
-                score.details.get("change_1h_pct") if isinstance(score.details, dict) else None
-            )
-            try:
-                chg_v = float(chg_raw) if chg_raw is not None else None
-            except (TypeError, ValueError):
-                chg_v = None
-            size_mult, chase_note = chase_entry_adjustment(
-                side="LONG",
-                rsi=rsi_v,
-                change_1h_pct=chg_v,
-                config=self.config,
-            )
-            if size_mult <= 0:
-                logger.info(
-                    "Skip chase LONG %s score=%.1f (%s)",
-                    symbol,
-                    score.total,
-                    chase_note or "chase_entry",
-                )
-                log_strategy_event(
-                    self.db,
-                    event_type="open_skip",
-                    symbol=symbol,
-                    side="LONG",
-                    alert_type=alert_type,
-                    score=float(score.total),
-                    price=float(price),
-                    reason=chase_note or "chase_entry",
-                    details={
-                        "rsi": rsi_v,
-                        "change_1h_pct": chg_v,
-                        "size_mult": size_mult,
-                        "alert_level": level.value,
-                        "alert_id": alert_id,
-                        "score_details": {
-                            k: score.details.get(k)
-                            for k in ("rsi", "change_1h_pct", "pump_score", "entry_quality_delta")
-                            if isinstance(score.details, dict)
-                        },
-                    },
-                    event_time=signal_time,
-                    exchange=exchange,
-                )
-                return
-            reason = f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}"
-            if chase_note:
-                reason = f"{reason} | {chase_note}"
-            await self._open_futures_intent(
-                symbol=symbol,
-                side="LONG",
-                price=price,
-                alert_type=alert_type,
-                reason=reason,
-                signal_time=signal_time,
-                alert_level=level.value,
-                score=score.total,
-                alert_id=alert_id,
-                preferred_exchange=exchange,
-                size_mult=float(size_mult),
-                entry_details={
-                    "rsi": rsi_v,
-                    "change_1h_pct": chg_v,
-                    "size_mult": float(size_mult),
-                    "chase_note": chase_note,
-                    "alert_id": alert_id,
-                },
-            )
-
-    def _futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
-        # 仅币安合约
-        return ["binance"]
-
-    def _open_venue_futures(
-        self,
-        conn,
-        *,
-        venue: str,
-        symbol: str,
-        side: str,
-        price: float,
-        margin_usdt: float,
-        signal_time: datetime,
-        alert_type: str,
-        alert_level: str,
-        score: float,
-        reason: str,
-        alert_id: int | None = None,
-    ) -> bool:
-        """OKX/Bitget 合约所内开仓；只记流水，不建本地仓。"""
-        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
-        lev = int(
-            getattr(self.futures_paper, "default_leverage", 0)
-            or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
-                "default_leverage", 5
-            )
-        )
-        try:
-            order = place_venue_futures_market_open(
-                self.exchange_traders,
-                venue=venue,
-                base=base,
-                side=side,
-                margin_usdt=margin_usdt,
-                leverage=lev,
-                price=price,
-            )
-        except Exception as exc:
-            logger.warning("Venue FUT %s %s on %s failed: %s", side, symbol, venue, exc)
-            return False
-        fill = extract_venue_buy_fill(
-            order if isinstance(order, dict) else None,
-            fallback_price=float(price or 0),
-            fallback_quote=float(margin_usdt or 0),
-        )
-        qty = float(fill.get("quantity") or 0)
-        px = float(fill.get("price") or price or 0)
-        cost = float(fill.get("cost_usdt") or margin_usdt or 0)
-        oid = str(fill.get("order_id") or "") or None
-        if qty <= 0:
-            logger.warning(
-                "Venue FUT %s %s on %s not filled (status=%s)",
-                side,
-                symbol,
-                venue,
-                fill.get("status"),
-            )
-            return False
-        try:
-            trade_id, order_no = record_venue_futures_trade(
-                self.db,
-                conn,
-                venue=venue,
-                symbol=symbol,
-                side=side,
-                price=px,
-                cost_usdt=cost,
-                quantity=qty,
-                signal_time=signal_time,
-                alert_type=alert_type,
-                alert_level=alert_level,
-                score=score,
-                score_breakdown={
-                    "venue": venue,
-                    "reason": reason,
-                    "venue_order_status": fill.get("status"),
-                },
-                exchange_order_id=oid,
-            )
-        except Exception as exc:
-            logger.warning("Venue FUT log %s %s failed: %s", venue, symbol, exc)
-            return False
-        if alert_id and order_no:
-            try:
-                self.db.link_alert_trade(conn, alert_id, order_no)
-            except Exception:
-                pass
-        rec = TradeRecord(
-            id=trade_id,
-            symbol=symbol.upper(),
-            side="open_long" if str(side).upper() == "LONG" else "open_short",
-            price=px,
-            quantity=qty,
-            cost_usdt=cost,
-            balance_after=0.0,
-            position_id=None,
-            order_no=order_no,
-            fee_usdt=0.0,
-        )
-        logger.info(
-            "Venue FUT OPEN %s %s on %s @ %s margin≈%s [%s] (%s)",
-            side,
-            symbol,
-            venue,
-            px,
-            cost,
-            order_no,
-            reason,
-        )
-        self._notify_trade(
-            action="open",
-            symbol=symbol,
-            market="usdt_m",
-            side=side,
-            price=px,
-            rec=rec,
-            alert_type=alert_type,
-            reason=f"{reason} @{venue}",
-        )
-        return True
-
-    async def _open_futures_intent(
-        self,
-        *,
-        symbol: str,
-        side: str,
-        price: float,
-        alert_type: str,
-        reason: str,
-        signal_time: datetime | None = None,
-        alert_level: str = "A",
-        score: float = 0.0,
-        alert_id: int | None = None,
-        size_mult: float = 1.0,
-        max_hold_hours: float | None = None,
-        preferred_exchange: str | None = None,
-        entry_details: dict | None = None,
-    ) -> bool:
-        if not self.futures_paper.enabled:
-            return False
-        # 合约开仓统一用合约价（避免现货/共振路径传入现货价）
-        fpx = self._resolve_binance_price(symbol, market="usdt_m")
-        if fpx > 0:
-            price = fpx
-        if price <= 0:
-            return False
-        now = signal_time or datetime.now(timezone.utc)
-        base = float(
-            getattr(self.futures_paper, "fixed_margin_usdt", 0)
-            or (self.config.get("trading", {}).get("futures_paper", {}) or {}).get(
-                "fixed_margin_usdt", 200
-            )
-        )
-        margin = base
-        rot = (
-            self.config.get("trading", {})
-            .get("profit_management", {})
-            .get("sector_rotation", {})
-            or {}
-        )
-        if rot.get("enabled", True):
-            sec = sector_of_symbol(symbol)
-            ranked = sorted(self._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
-            hot = [
-                k
-                for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
-                if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
-            ]
-            if sec in hot:
-                margin = base * float(rot.get("size_mult", 1.15))
-        # 快进快出单默认缩小仓位（风险厌恶）
-        if size_mult and abs(float(size_mult) - 1.0) > 1e-9:
-            margin = float(margin) * float(size_mult)
-
-        opened_any = False
-        targets = self._futures_venue_targets(preferred_exchange)
-        with self.db.session() as conn:
-            for venue in targets:
-                if venue != "binance":
-                    if self._open_venue_futures(
-                        conn,
-                        venue=venue,
-                        symbol=symbol,
-                        side=side,
-                        price=price,
-                        margin_usdt=margin,
-                        signal_time=now,
-                        alert_type=alert_type,
-                        alert_level=alert_level,
-                        score=score,
-                        reason=reason,
-                        alert_id=alert_id,
-                    ):
-                        opened_any = True
-                    continue
-                try:
-                    rec = self.futures_paper.open_position(
-                        conn,
-                        symbol=symbol,
-                        side=side,
-                        price=price,
-                        margin_usdt=margin,
-                        signal_time=now,
-                        alert_type=alert_type,
-                        alert_level=alert_level,
-                        score=score,
-                    )
-                except ValueError as exc:
-                    logger.info("Skip futures %s %s: %s", side, symbol, exc)
-                    log_strategy_event(
-                        self.db,
-                        conn,
-                        event_type="open_skip",
-                        symbol=symbol,
-                        side=side,
-                        alert_type=alert_type,
-                        score=float(score),
-                        price=float(price),
-                        reason=str(exc),
-                        details={
-                            "margin_usdt": margin,
-                            "size_mult": size_mult,
-                            **(entry_details or {}),
-                        },
-                        event_time=now,
-                    )
-                    continue
-                if not rec:
-                    log_strategy_event(
-                        self.db,
-                        conn,
-                        event_type="open_fail",
-                        symbol=symbol,
-                        side=side,
-                        alert_type=alert_type,
-                        score=float(score),
-                        price=float(price),
-                        reason="open_position returned empty",
-                        details={"margin_usdt": margin, **(entry_details or {})},
-                        event_time=now,
-                    )
-                    continue
-                opened_any = True
-                log_strategy_event(
-                    self.db,
-                    conn,
-                    event_type="open",
-                    symbol=symbol,
-                    side=side,
-                    alert_type=alert_type,
-                    score=float(score),
-                    price=float(getattr(rec, "price", None) or price),
-                    position_id=int(rec.position_id) if rec.position_id is not None else None,
-                    reason=reason,
-                    details={
-                        "margin_usdt": margin,
-                        "quantity": getattr(rec, "quantity", None),
-                        "order_no": getattr(rec, "order_no", None),
-                        "alert_level": alert_level,
-                        "size_mult": size_mult,
-                        **(entry_details or {}),
-                    },
-                    event_time=now,
-                    run_id=getattr(self.futures_paper, "run_id", None),
-                )
-                if rec.position_id is not None and (
-                    max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
-                ):
-                    self.db.set_runtime_state(
-                        conn,
-                        f"pos_meta:{rec.position_id}",
-                        {
-                            "style": "scalp" if str(alert_type).startswith("FUT_SCALP") else "structure",
-                            "alert_type": alert_type,
-                            "max_hold_hours": float(
-                                max_hold_hours
-                                if max_hold_hours is not None
-                                else (
-                                    (self.config.get("trading") or {})
-                                    .get("scalp_reversal", {})
-                                    .get(
-                                        "rebound_long" if side == "LONG" else "exhaustion_short",
-                                        {},
-                                    )
-                                    .get("max_hold_hours", 4)
-                                )
-                            ),
-                        },
-                    )
-                if alert_id:
-                    self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                trade_side = "open_long" if side == "LONG" else "open_short"
-                logger.info(
-                    "FUT OPEN %s %s @ %s margin=%s [%s] (%s)",
-                    side,
-                    symbol,
-                    price,
-                    rec.cost_usdt,
-                    rec.order_no,
-                    reason,
-                )
-                self._notify_trade(
-                    action="open",
-                    symbol=symbol,
-                    market="usdt_m",
-                    side=side,
-                    price=price,
-                    rec=rec,
-                    alert_type=alert_type,
-                    reason=reason,
-                )
-                self._push_dashboard_event(
-                    {
-                        "type": "trade",
-                        "data": {
-                            "side": trade_side,
-                            "symbol": symbol,
-                            "price": price,
-                            "balance": rec.balance_after,
-                            "order_no": rec.order_no,
-                        },
-                    }
-                )
-        return opened_any
-
-    def _short_follow_confirm_hints(self, symbol: str) -> tuple[float | None, bool]:
-        """打分跟空确认：最近 K 线 RSI + 轻量看跌形态（失败则忽略，不影响主路径）。"""
-        try:
-            raw = self.rest.get_klines(symbol, "15m", market="usdt_m", limit=40)
-            candles = [Candle.from_kline(k) for k in raw]
-            if len(candles) < 20:
-                return None, False
-            import numpy as np
-            from core.indicators import rsi as rsi_fn
-            from core.patterns.builtin import detect_patterns
-
-            closes = np.array([c.close for c in candles], dtype=float)
-            period = int(self.config.get("indicators", {}).get("rsi_period", 14))
-            r = rsi_fn(closes, period)
-            rsi_v = float(r[-1]) if len(r) and not np.isnan(r[-1]) else None
-            bear_ids = [
-                "shooting_star",
-                "long_upper_shadow",
-                "dark_cloud_cover",
-                "evening_star",
-                "hanging_man",
-            ]
-            hits = detect_patterns(candles, bear_ids, {}, {})
-            bear = any(h.direction == "bear" for h in hits)
-            return rsi_v, bear
-        except Exception as exc:
-            logger.debug("short confirm hints %s failed: %s", symbol, exc)
-            return None, False
-
-    async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
-        if not self.futures_paper.enabled or price <= 0:
-            return
-        now = datetime.now(timezone.utc)
-        update_pump_peak(self._futures_pump_store, symbol, price)
-        # 回撤接近阈值时再拉 K 线打分，避免每个 ticker 打 API
-        prev = self._futures_pump_store.get(symbol)
-        rsi_v: float | None = None
-        bear = False
-        if prev:
-            peak = float(prev.get("peak_price") or 0)
-            need = float(
-                (self.config.get("trading") or {})
-                .get("futures_paper", {})
-                .get("open_triggers", {})
-                .get("short", {})
-                .get("pullback_pct", 6)
-            )
-            if peak > 0 and price > 0:
-                pb = (peak - price) / peak * 100
-                if pb >= need * 0.85:
-                    rsi_v, bear = self._short_follow_confirm_hints(symbol)
-        intent = check_short_exhaustion(
-            self._futures_pump_store,
-            symbol=symbol,
-            price=price,
-            now=now,
-            config=self.config,
-            rsi=rsi_v,
-            bear_pattern=bear,
-        )
-        if not intent:
-            return
-        await self._open_futures_intent(
-            symbol=symbol,
-            side="SHORT",
-            price=price,
-            alert_type=intent.alert_type,
-            reason=intent.reason,
-            signal_time=now,
-            score=float(intent.score or 0),
-            size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
-            max_hold_hours=getattr(intent, "max_hold_hours", None),
-            entry_details=dict(intent.details or {}),
-        )
-
-    async def _maybe_open_futures_technical(
-        self,
-        symbol: str,
-        price: float,
-        *,
-        quote_volume_24h: float | None = None,
-        change_1m_pct: float = 0.0,
-        change_5m_pct: float = 0.0,
-    ) -> None:
-        if not self.futures_paper.enabled or not technical_opens_enabled(self.config):
-            return
-        tech = self.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
-        min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
-        min_move = float(tech.get("min_move_pct", 1.0))
-        qvol = float(quote_volume_24h or 0)
-        tracked = symbol in self._futures_pump_store or symbol in self._hot_symbols
-        if qvol < min_qvol and not tracked:
-            return
-        if abs(change_1m_pct) < min_move and abs(change_5m_pct) < min_move and not tracked:
-            return
-        cooldown = float(tech.get("cooldown_minutes", 45))
-        now = datetime.now(timezone.utc)
-        last = self._futures_tech_last.get(symbol)
-        if last and (now - last).total_seconds() < cooldown * 60:
-            return
-        self._futures_tech_last[symbol] = now
-        # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
-        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
-        entry_iv = str(intervals[0])
-        trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
-        limit = int(tech.get("kline_limit", 120))
-        try:
-            raw = self.rest.get_klines(symbol, entry_iv, market="usdt_m", limit=limit)
-            candles = [Candle.from_kline(k) for k in raw]
-            trend_candles = candles
-            if trend_iv != entry_iv:
-                raw_t = self.rest.get_klines(
-                    symbol, trend_iv, market="usdt_m", limit=limit
-                )
-                trend_candles = [Candle.from_kline(k) for k in raw_t]
-        except Exception as exc:
-            logger.debug("Futures tech klines %s failed: %s", symbol, exc)
-            return
-        if len(candles) < 40:
-            return
-        intents = intents_from_technical(
-            candles,
-            self.config,
-            symbol=symbol,
-            price=price,
-            trend_candles=trend_candles,
-        )
-        # 4h 只做大趋势确认，不用 4h 单独开单（1h 找点位）
-        mtf = (self.config.get("trading") or {}).get("mtf") or {}
-        allow_htf_entry = bool(mtf.get("allow_htf_alone_entry", False))
-        if (
-            allow_htf_entry
-            and not intents
-            and trend_iv != entry_iv
-            and len(trend_candles) >= 40
-        ):
-            intents = intents_from_technical(
-                trend_candles,
-                self.config,
-                symbol=symbol,
-                price=price,
-                trend_candles=trend_candles,
-            )
-        long_on = (
-            self.config.get("trading", {})
-            .get("futures_paper", {})
-            .get("open_triggers", {})
-            .get("long", {})
-            .get("enabled", True)
-        )
-        short_on = (
-            self.config.get("trading", {})
-            .get("futures_paper", {})
-            .get("open_triggers", {})
-            .get("short", {})
-            .get("enabled", True)
-        )
-        for intent in intents:
-            if intent.side == "LONG" and not long_on:
-                continue
-            if intent.side == "SHORT" and not short_on:
-                continue
-            await self._open_futures_intent(
-                symbol=symbol,
-                side=intent.side,
-                price=float(intent.price or price),
-                alert_type=intent.alert_type,
-                reason=intent.reason,
-                signal_time=now,
-                score=float(intent.score or 0),
-                size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
-                max_hold_hours=getattr(intent, "max_hold_hours", None),
-            )
-
-    async def _emit_sell_alert(self, hit: PatrolHit) -> None:
-        """卖出告警 → 记录 / 推送 / 模拟盘平仓（与买入告警触发买入对称）。"""
-        sell = hit.sell
-        pos = hit.position
-        iv_min = interval_minutes_for(hit.kline_interval)
-        metrics = compute_pump_metrics(
-            hit.candles, Market.SPOT, self.config.get("pump", {}), iv_min
-        )
-        signal = AlertSignal(
-            symbol=sell.symbol,
-            market=sell.market,
-            alert_type=sell.alert_type,
-            level=sell.level,
-            score=sell.score,
-            price=sell.price,
-            metrics=metrics,
-            signal_time=sell.signal_time,
-            message=sell.reason,
-            signal_source="binance_market",
-        )
-        if not self.alert_manager.should_emit(signal):
-            return
-
-        self._stats["alerts"] += 1
-        bal = self.paper.get_balance()
-        notify_signal(signal, self.config, bal)
-        alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-        self._push_dashboard_event(alert_payload)
-
-        ts = TradeSignal(
-            symbol=sell.symbol,
-            market="spot",
-            side="sell",
-            price=sell.price,
-            alert_type=sell.alert_type,
-            alert_level=sell.level,
-            score=sell.score,
-            signal_time=sell.signal_time,
-            reason=sell.reason,
-        )
-        close_pct = float(getattr(sell, "close_pct", 100) or 100)
-        with self.db.session() as conn:
-            alert_id = self.alert_manager.log_alert(conn, signal, run_id="live")
-            if close_pct < 99.9 and hasattr(self.paper, "manual_close"):
-                rec = self.paper.manual_close(
-                    conn,
-                    int(pos["id"]),
-                    price=sell.price,
-                    pct=close_pct,
-                    signal_time=sell.signal_time,
-                )
-            else:
-                rec = self.paper.on_sell_signal(ts, pos["id"], conn)
-            if rec:
-                # 记录分批档位，避免重复触发
-                key = getattr(sell, "level_key", None)
-                if key:
-                    taken = set(pos.get("_partial_taken") or [])
-                    taken.add(str(key))
-                    pos["_partial_taken"] = list(taken)
-                    self.db.set_runtime_state(
-                        conn, f"partial_tp:{pos['id']}", list(taken)
-                    )
-                if alert_id:
-                    self.db.link_alert_trade(conn, alert_id, rec.order_no)
-                logger.info(
-                    "Paper SELL %s @ %s pnl=%+.1f%% [%s] (%s)",
-                    sell.symbol,
-                    sell.price,
-                    rec.pnl_pct or 0,
-                    rec.order_no,
-                    sell.alert_type,
-                )
-                self._notify_trade(
-                    action="close",
-                    symbol=sell.symbol,
-                    market="spot",
-                    side="SELL",
-                    price=sell.price,
-                    rec=rec,
-                    alert_type=sell.alert_type,
-                    reason=sell.reason,
-                )
-                self._push_dashboard_event(
-                        {
-                            "type": "trade",
-                            "data": {
-                                "side": "sell",
-                                "symbol": sell.symbol,
-                                "price": sell.price,
-                                "pnl_pct": rec.pnl_pct,
-                                "balance": rec.balance_after,
-                                "order_no": rec.order_no,
-                            },
-                        }
-                    )
-
-    async def _run_position_patrol(self) -> None:
-        positions = self.paper.get_open_positions()
-        if positions:
-            patrol_intervals = sell_patrol_kline_intervals(self.config)
-            with self.db.session() as conn:
-                for pos in positions:
-                    saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
-                    if isinstance(saved, list):
-                        pos["_partial_taken"] = saved
-                    meta = self.db.get_runtime_state(conn, f"pos_meta:{pos['id']}")
-                    if isinstance(meta, dict):
-                        pos["_pos_meta"] = meta
-            hits = evaluate_open_positions(
-                positions=list(positions),
-                rest=self.rest,
-                sell_detector=self.sell_detector,
-                paper=self.paper,
-                db=self.db,
-                patrol_kline_interval=patrol_intervals[0],
-                patrol_kline_intervals=patrol_intervals,
-            )
-            for hit in hits:
-                await self._emit_sell_alert(hit)
-        # 现货 / 多所已停用：不再巡检 OKX·Bitget 现货
-        await self._run_futures_patrol()
-        # 仅当仍配置了非币安 traders 时才跑 venue futures patrol（默认已关闭）
-        if self.exchange_traders:
-            await self._run_venue_futures_patrol()
-
-    async def _run_venue_spot_patrol(self) -> None:
-        """已停用：系统仅做币安合约。"""
-        return
-
-    async def _run_futures_patrol(self) -> None:
-        positions = self.futures_paper.get_open_positions()
-        if not positions:
-            return
-        risk = self.config.get("scoring", {}).get("sell_risk", {})
-        fut_risk = {
-            **risk,
-            **(self.config.get("trading", {}).get("futures_paper", {}).get("risk") or {}),
-        }
-        with self.db.session() as conn:
-            # 先刷新极值
-            marks = self.rest.get_futures_prices(sorted({p["symbol"] for p in positions}))
-            for pos in positions:
-                px = marks.get(pos["symbol"])
-                if px:
-                    self.futures_paper.update_extremes(conn, int(pos["id"]), mark_price=px)
-            # 恢复分批档位 / 快进快出持仓元数据
-            opens = list(self.futures_paper.get_open_positions())
-            for pos in opens:
-                saved = self.db.get_runtime_state(conn, f"partial_tp:{pos['id']}")
-                if isinstance(saved, list):
-                    pos["_partial_taken"] = saved
-                meta = self.db.get_runtime_state(conn, f"pos_meta:{pos['id']}")
-                if isinstance(meta, dict):
-                    pos["_pos_meta"] = meta
-            hits = evaluate_futures_positions(
-                positions=opens,
-                rest=self.rest,
-                risk=fut_risk,
-                db=self.db,
-                config=self.config,
-            )
-            # 巡逻可能用 K 线 high/low 抬高 peak/压低 trough，落库防漏锁利
-            for pos in opens:
-                tip_peak = float(pos.get("peak_price") or 0)
-                tip_trough = float(pos.get("trough_price") or 0)
-                mark = float(marks.get(pos["symbol"]) or 0)
-                side = str(pos.get("position_side") or "LONG").upper()
-                tip = tip_peak if side != "SHORT" else (tip_trough or mark)
-                if tip > 0:
-                    self.futures_paper.update_extremes(
-                        conn, int(pos["id"]), mark_price=tip
-                    )
-                if tip_peak > 0 and tip_peak != tip:
-                    self.futures_paper.update_extremes(
-                        conn, int(pos["id"]), mark_price=tip_peak
-                    )
-                if tip_trough > 0 and tip_trough != tip:
-                    self.futures_paper.update_extremes(
-                        conn, int(pos["id"]), mark_price=tip_trough
-                    )
-            hit_ids = {int(h.position["id"]) for h in hits if h.position.get("id") is not None}
-            for hit in hits:
-                pos = hit.position
-                close_pct = float(getattr(hit.sell, "close_pct", 100) or 100)
-                details = {}
-                if getattr(hit.sell, "score", None) is not None:
-                    details = dict(getattr(hit.sell.score, "details", None) or {})
-                rec = self.futures_paper.close_position(
-                    conn,
-                    int(pos["id"]),
-                    price=hit.mark_price,
-                    pct=close_pct,
-                    alert_type=hit.sell.alert_type,
-                )
-                if rec:
-                    key = getattr(hit.sell, "level_key", None)
-                    if key and close_pct < 99.9:
-                        taken = set(pos.get("_partial_taken") or [])
-                        taken.add(str(key))
-                        pos["_partial_taken"] = list(taken)
-                        self.db.set_runtime_state(
-                            conn, f"partial_tp:{pos['id']}", list(taken)
-                        )
-                    logger.info(
-                        "Paper FUT CLOSE %s %s @ %s pnl=%+.1f%% pct=%.0f [%s] (%s)",
-                        pos.get("position_side"),
-                        pos["symbol"],
-                        hit.mark_price,
-                        rec.pnl_pct or 0,
-                        close_pct,
-                        rec.order_no,
-                        hit.sell.alert_type,
-                    )
-                    log_strategy_event(
-                        self.db,
-                        conn,
-                        event_type="patrol_exit",
-                        symbol=pos["symbol"],
-                        side=str(pos.get("position_side") or "LONG"),
-                        alert_type=hit.sell.alert_type,
-                        position_id=int(pos["id"]),
-                        price=float(hit.mark_price),
-                        pnl_pct=float(details.get("pnl_pct") or rec.pnl_pct or 0),
-                        peak_pnl_pct=(
-                            float(details["peak_pnl_pct"])
-                            if details.get("peak_pnl_pct") is not None
-                            else None
-                        ),
-                        close_pct=close_pct,
-                        level_key=key,
-                        reason=getattr(hit.sell, "reason", "") or "",
-                        details={
-                            **details,
-                            "realized_pnl_usdt": rec.pnl_usdt,
-                            "order_no": rec.order_no,
-                            "quantity": rec.quantity,
-                        },
-                        run_id=getattr(self.futures_paper, "run_id", None),
-                    )
-                    self._notify_trade(
-                        action="close",
-                        symbol=pos["symbol"],
-                        market="usdt_m",
-                        side=str(pos.get("position_side") or "LONG"),
-                        price=hit.mark_price,
-                        rec=rec,
-                        alert_type=hit.sell.alert_type,
-                        reason=getattr(hit.sell, "reason", "") or "",
-                    )
-            # 有浮盈却未动作：低频记 patrol_hold，便于查「漏锁利」
-            for pos in opens:
-                pid = int(pos["id"])
-                if pid in hit_ids:
-                    continue
-                entry = float(pos.get("entry_price") or 0)
-                peak = float(pos.get("peak_price") or entry)
-                if entry <= 0:
-                    continue
-                side = str(pos.get("position_side") or "LONG").upper()
-                if side == "SHORT":
-                    trough = float(pos.get("trough_price") or entry)
-                    peak_pnl = (entry - trough) / entry * 100
-                else:
-                    peak_pnl = (peak - entry) / entry * 100
-                taken = set(pos.get("_partial_taken") or [])
-                if peak_pnl < 2.0:
-                    continue
-                # 已触发过第一档则不必反复记 hold
-                if "ladder:0" in taken and "spike" in taken:
-                    continue
-                cooldown_key = f"patrol_hold_log:{pid}"
-                prev = self.db.get_runtime_state(conn, cooldown_key)
-                now_iso = datetime.now(timezone.utc).isoformat()
-                if isinstance(prev, dict) and prev.get("at"):
-                    try:
-                        last = datetime.fromisoformat(str(prev["at"]).replace("Z", "+00:00"))
-                        if last.tzinfo is None:
-                            last = last.replace(tzinfo=timezone.utc)
-                        if (datetime.now(timezone.utc) - last).total_seconds() < 1800:
-                            continue
-                    except (TypeError, ValueError):
-                        pass
-                mark = float(marks.get(pos["symbol"]) or 0)
-                mark_pnl = 0.0
-                if mark > 0 and entry > 0:
-                    mark_pnl = (
-                        (entry - mark) / entry * 100
-                        if side == "SHORT"
-                        else (mark - entry) / entry * 100
-                    )
-                log_strategy_event(
-                    self.db,
-                    conn,
-                    event_type="patrol_hold",
-                    symbol=pos["symbol"],
-                    side=side,
-                    position_id=pid,
-                    price=mark or None,
-                    pnl_pct=round(mark_pnl, 2),
-                    peak_pnl_pct=round(peak_pnl, 2),
-                    reason="peak_green_no_exit",
-                    details={
-                        "partial_taken": sorted(taken),
-                        "entry_price": entry,
-                        "peak_price": peak,
-                        "mark_price": mark,
-                    },
-                    run_id=getattr(self.futures_paper, "run_id", None),
-                )
-                self.db.set_runtime_state(
-                    conn, cooldown_key, {"at": now_iso, "peak_pnl_pct": round(peak_pnl, 2)}
-                )
-
-    async def _run_venue_futures_patrol(self) -> None:
-        """OKX/Bitget 所内合约硬止损（不在本地 positions，币安合约巡检覆盖不到）。"""
-        from exchanges.types import ExchangeId
-
-        venues = [
-            v
-            for v in ("okx", "bitget")
-            if ExchangeId(v) in self.exchange_traders
-            and hasattr(self.exchange_traders[ExchangeId(v)], "place_futures_market_close")
-            and hasattr(self.exchange_traders[ExchangeId(v)], "list_futures_positions")
-        ]
-        if not venues:
-            return
-
-        now = datetime.now(timezone.utc)
-        for venue in venues:
-            try:
-                with self.db.session() as conn:
-                    fired = self.db.get_runtime_state(conn, f"venue_fut_sl_cooldown:{venue}")
-                    if not isinstance(fired, dict):
-                        fired = {}
-                positions = list_venue_futures_positions(
-                    self.exchange_traders, venue=venue
-                )
-                # 缺 mark 时用行情补
-                for pos in positions:
-                    if float(pos.get("mark_price") or 0) > 0:
-                        continue
-                    base = str(pos.get("base") or "")
-                    if not base:
-                        continue
-                    try:
-                        client = self.exchange_traders[ExchangeId(venue)]
-                        q = client.market.get_quote(XMarketKind.USDT_M, base)
-                        if q and float(q.last or 0) > 0:
-                            pos["mark_price"] = float(q.last)
-                    except Exception:
-                        pass
-                hits = evaluate_venue_futures_hard_stops(
-                    venue=venue,
-                    positions=positions,
-                    config=self.config,
-                    signal_time=now,
-                )
-                for hit in hits:
-                    symbol = hit.sell.symbol
-                    side = str(hit.position.get("position_side") or "LONG").upper()
-                    cool_key = f"{symbol}:{side}"
-                    last_ts = str(fired.get(cool_key) or "")
-                    if last_ts:
-                        try:
-                            last = datetime.fromisoformat(last_ts)
-                            if last.tzinfo is None:
-                                last = last.replace(tzinfo=timezone.utc)
-                            if (now - last).total_seconds() < 900:
-                                continue
-                        except ValueError:
-                            pass
-                    base = str(hit.position.get("base") or symbol[:-4])
-                    close_sz = float(
-                        hit.position.get("close_size") or hit.position.get("quantity") or 0
-                    )
-                    if close_sz <= 0:
-                        continue
-                    try:
-                        order = place_venue_futures_market_close(
-                            self.exchange_traders,
-                            venue=venue,
-                            base=base,
-                            side=side,
-                            size=close_sz,
-                            mgn_mode=str(hit.position.get("mgn_mode") or "isolated"),
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Venue FUT SL close failed %s %s on %s pnl=%.2f%%: %s",
-                            side,
-                            symbol,
-                            venue,
-                            hit.pnl_pct,
-                            exc,
-                        )
-                        continue
-                    fill = (order or {}).get("fill") if isinstance(order, dict) else None
-                    logger.info(
-                        "Venue FUT SL CLOSE %s %s on %s pnl=%.2f%% fill=%s",
-                        side,
-                        symbol,
-                        venue,
-                        hit.pnl_pct,
-                        fill,
-                    )
-                    fired[cool_key] = now.isoformat()
-                    with self.db.session() as conn:
-                        self.db.set_runtime_state(
-                            conn, f"venue_fut_sl_cooldown:{venue}", fired
-                        )
-                        try:
-                            px = float(
-                                (fill or {}).get("price")
-                                or hit.sell.price
-                                or hit.position.get("mark_price")
-                                or 0
-                            )
-                            fqty = float(
-                                (fill or {}).get("quantity")
-                                or hit.position.get("quantity")
-                                or 0
-                            )
-                            cost = float((fill or {}).get("cost_usdt") or px * fqty)
-                            if px > 0 and fqty > 0 and cost > 0:
-                                record_venue_futures_trade(
-                                    self.db,
-                                    conn,
-                                    venue=venue,
-                                    symbol=symbol,
-                                    side=side,
-                                    price=px,
-                                    cost_usdt=cost,
-                                    quantity=fqty,
-                                    signal_time=now,
-                                    alert_type=str(hit.sell.alert_type),
-                                    alert_level="A",
-                                    score=0.0,
-                                    score_breakdown={
-                                        "venue_fut_stop": True,
-                                        "pnl_pct": hit.pnl_pct,
-                                        "reason": hit.sell.reason,
-                                    },
-                                    exchange_order_id=str((fill or {}).get("order_id") or "")
-                                    or None,
-                                    action="close",
-                                )
-                        except Exception as exc:
-                            logger.info("venue FUT SL trade log skipped: %s", exc)
-                    try:
-                        self._notify_trade(
-                            action="close",
-                            symbol=symbol,
-                            market="usdt_m",
-                            side=side,
-                            price=float(hit.sell.price or 0),
-                            rec=None,
-                            alert_type=str(hit.sell.alert_type),
-                            reason=f"{venue} {hit.sell.reason}",
-                        )
-                    except Exception:
-                        pass
-            except Exception as exc:
-                logger.warning("venue futures patrol %s failed: %s", venue, exc)
-
-    async def funding_settle_loop(self, stop: asyncio.Event) -> None:
-        """按标准 8h 档位结算资金费（纸面）。"""
-        interval = float(
-            self.config.get("trading", {}).get("futures_paper", {}).get("funding_check_seconds", 60)
-        )
-        logger.info("Funding settle loop started (every %.0fs)", interval)
-        while not stop.is_set():
-            try:
-                await self._maybe_settle_funding()
-            except Exception as exc:
-                logger.warning("Funding settle error: %s", exc)
-            interval = float(
-                self.config.get("trading", {})
-                .get("futures_paper", {})
-                .get("funding_check_seconds", 60)
-            )
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
-
-    async def _maybe_settle_funding(self) -> None:
-        # 币安 Demo/实盘由交易所结算资金费，跳过本地扣减
-        if is_binance_demo(self.config) or trading_mode(self.config) == "live":
-            return
-        if not self.futures_paper.enabled or not self.futures_paper.funding_enabled:
-            return
-        positions = self.futures_paper.get_open_positions()
-        if not positions:
-            return
-        now = datetime.now(timezone.utc)
-        ok, slot_key = should_settle_slot(now=now, last_settled_key=self._funding_last_slot)
-        if not ok:
-            return
-        symbols = sorted({p["symbol"] for p in positions})
-        rates: dict[str, float] = {}
-        marks: dict[str, float] = {}
-        for sym in symbols:
-            try:
-                raw = self.rest.get_premium_index(sym)
-                if isinstance(raw, list):
-                    raw = raw[0] if raw else {}
-                info = parse_premium_index(raw)
-                rates[sym] = float(info["last_funding_rate"])
-                marks[sym] = float(info["mark_price"])
-            except Exception as exc:
-                logger.debug("premiumIndex %s failed: %s", sym, exc)
-        if not rates:
-            return
-        with self.db.session() as conn:
-            settled = self.futures_paper.settle_funding(
-                conn, rates=rates, mark_prices=marks, timestamp=now, slot_key=slot_key
-            )
-        self._funding_last_slot = slot_key
-        if settled:
-            logger.info("Funding slot %s settled %d position(s)", slot_key, len(settled))
-
-    async def position_patrol_loop(self, stop: asyncio.Event) -> None:
-        runtime = self.config.get("runtime", {})
-        interval = float(runtime.get("position_patrol_seconds", 60))
-        patrol_list = sell_patrol_kline_intervals(self.config)
-        logger.info(
-            "Position patrol started (every %.0fs, sell alert klines %s)",
-            interval,
-            "+".join(patrol_list),
-        )
-        ticks = 0
-        while not stop.is_set():
-            try:
-                # 约每 5 分钟把本地 open 仓对齐到交易所
-                if ticks % max(1, int(300 / max(interval, 1))) == 0:
-                    from trading.reconcile_positions import (
-                        reconcile_local_positions_from_exchange,
-                    )
-
-                    await asyncio.to_thread(
-                        reconcile_local_positions_from_exchange,
-                        self.db,
-                        self.config,
-                        rest=self.rest,
-                        monitor_ref=self,
-                    )
-                await self._run_position_patrol()
-            except Exception as exc:
-                logger.warning("Position patrol loop error: %s", exc)
-            ticks += 1
-            interval = float(self.config.get("runtime", {}).get("position_patrol_seconds", 60))
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
-
-    async def config_watch_loop(self, stop: asyncio.Event) -> None:
-        """监听 config.yaml 本地变更并热加载。"""
-        logger.info("Config file watch started: %s", self.config_path)
-        while not stop.is_set():
-            await asyncio.sleep(2)
-            try:
-                self.config_manager.reload_if_changed()
-            except Exception as exc:
-                logger.warning("Config watch error: %s", exc)
-
-    async def _refresh_market_quotes_once(self) -> int:
-        """仅刷新币安 USDT-M 行情快照；现货 / OKX / Bitget 已停用。"""
-        tickers = await asyncio.to_thread(self.rest.get_futures_tickers_24hr)
-        exclude = set(
-            (self.config.get("filters") or {}).get("usdt_m", {}).get("exclude_symbols")
-            or []
-        )
-        if exclude:
-            tickers = [t for t in tickers if str(t.get("symbol", "")) not in exclude]
-        caps = await asyncio.to_thread(refresh_market_cap_cache)
-        now = datetime.now(timezone.utc)
-        for t in tickers:
-            sym = str(t.get("symbol", ""))
-            if sym.endswith("USDT"):
-                try:
-                    self._volume_cache[sym] = float(t.get("quoteVolume") or 0)
-                except (TypeError, ValueError):
-                    pass
-        trading_symbols = {
-            str(t.get("symbol", ""))
-            for t in tickers
-            if str(t.get("symbol", "")).endswith("USDT")
-        }
-        rows = build_market_snapshot_rows(
-            tickers,
-            self.windows,
-            updated_at=now,
-            market="usdt_m",
-            trading_symbols=trading_symbols,
-        )
-        for r in rows:
-            r["exchange"] = "binance"
-        attach_market_caps(rows, caps)
-        total = 0
-        with self.db.session() as conn:
-            n = self.db.bulk_upsert_market_snapshots(conn, rows)
-            total += n
-            removed = self.db.delete_market_snapshots_not_in(
-                conn, trading_symbols, market="usdt_m", exchange="binance"
-            )
-            if removed:
-                logger.info("Purged %d non-trading binance futures snapshots", removed)
-            # 清掉历史现货 / 多所快照，避免行情页串数据
-            purged_spot = conn.execute(
-                "DELETE FROM market_snapshots WHERE LOWER(COALESCE(market,''))='spot'"
-            ).rowcount
-            purged_venues = conn.execute(
-                "DELETE FROM market_snapshots WHERE LOWER(COALESCE(exchange,'')) IN ('okx','bitget')"
-            ).rowcount
-            if purged_spot or purged_venues:
-                logger.info(
-                    "Purged legacy snapshots spot=%s okx/bitget=%s",
-                    purged_spot,
-                    purged_venues,
-                )
-        return total
-
-    async def _refresh_venue_market_quotes_once(self, venue: str) -> int:
-        """已停用：仅币安合约行情。"""
-        return 0
-
-    async def _snapshot_venue_equity_once(self) -> None:
-        """各所权益写入 account_snapshots，供资金曲线按所隔离。"""
-        from exchanges.registry import fetch_venue_accounts
-
-        now = datetime.now(timezone.utc)
-        try:
-            accounts = await asyncio.to_thread(fetch_venue_accounts, self.config)
-        except Exception as exc:
-            logger.debug("venue equity snapshot failed: %s", exc)
-            return
-        for row in accounts:
-            vid = str(row.get("id") or row.get("exchange") or "").lower()
-            if not vid:
-                continue
-            if not row.get("connected"):
-                continue
-            equity = float(row.get("futures_usdt") or row.get("equity_usdt") or 0)
-            with self.db.session() as conn:
-                self.db.insert_account_snapshot(
-                    conn,
-                    timestamp=now,
-                    balance_usdt=equity,
-                    event="venue_equity",
-                    run_id="live",
-                    wallet="usdt_m",
-                    exchange=vid,
-                )
-
-    async def _run_gainer_scan_market(
-        self,
-        market: Market,
-        *,
-        top_n: int,
-        min_vol: float,
-        min_chg: float,
-        cooldown_min: float,
-    ) -> int:
-        """按市场拉 24h 涨幅榜并分析；合约与现货 K 线/阈值互相独立。"""
-        try:
-            if market == Market.SPOT:
-                tickers = await asyncio.to_thread(
-                    self.rest.get_spot_tickers_24hr, symbol_status="TRADING"
-                )
-            else:
-                tickers = await asyncio.to_thread(self.rest.get_futures_tickers_24hr)
-        except Exception as exc:
-            logger.warning("Gainer scan %s ticker fetch failed: %s", market.value, exc)
-            return 0
-
-        candidates: list[tuple[float, str, float]] = []
-        for t in tickers:
-            sym = str(t.get("symbol", ""))
-            if not sym.endswith("USDT"):
-                continue
-            # 合约侧偶发交割/非永续：仅跟永续常用命名（无下划线）
-            if market == Market.USDT_M and "_" in sym:
-                continue
-            try:
-                chg = float(t.get("priceChangePercent") or 0)
-                vol = float(t.get("quoteVolume") or 0)
-                price = float(t.get("lastPrice") or 0)
-            except (TypeError, ValueError):
-                continue
-            if price <= 0 or vol < min_vol or chg < min_chg:
-                continue
-            self._volume_cache[sym] = vol
-            candidates.append((chg, sym, vol))
-
-        candidates.sort(reverse=True)
-        now = datetime.now(timezone.utc)
-        scanned = 0
-        key_prefix = f"{market.value}:"
-        for chg, sym, vol in candidates[:top_n]:
-            cool_key = key_prefix + sym
-            last = self._gainer_scan_ts.get(cool_key)
-            if last and (now - last).total_seconds() < cooldown_min * 60:
-                continue
-            self._gainer_scan_ts[cool_key] = now
-            scanned += 1
-            logger.debug(
-                "Gainer scan %s: %s +%.1f%% vol=%.1fM",
-                market.value,
-                sym,
-                chg,
-                vol / 1e6,
-            )
-            await self._analyze_symbol(
-                sym,
-                market,
-                0.0,
-                quote_volume_24h=vol,
-                change_24h_pct=chg,
-                source="gainer",
-            )
-        if scanned:
-            logger.info(
-                "Gainer scan %s analyzed %d symbols (top %d by 24h change)",
-                market.value,
-                scanned,
-                top_n,
-            )
-        return scanned
-
-    async def _run_gainer_scan_once(self) -> None:
-        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
-        if not cfg.get("enabled", True):
-            return
-        top_n = int(cfg.get("top_n", 20))
-        min_vol = float(cfg.get("min_quote_volume_24h", 5_000_000))
-        min_chg = float(cfg.get("min_change_24h_pct", 5.0))
-        cooldown_min = float(cfg.get("rescan_cooldown_minutes", 30))
-        # 仅币安合约涨幅榜
-        fut_cfg = cfg.get("futures") or {}
-        if fut_cfg.get("enabled", True):
-            await self._run_gainer_scan_market(
-                Market.USDT_M,
-                top_n=int(fut_cfg.get("top_n", top_n)),
-                min_vol=float(fut_cfg.get("min_quote_volume_24h", min_vol)),
-                min_chg=float(fut_cfg.get("min_change_24h_pct", min_chg)),
-                cooldown_min=float(fut_cfg.get("rescan_cooldown_minutes", cooldown_min)),
-            )
-
-    async def gainer_scan_loop(self, stop: asyncio.Event) -> None:
-        cfg = self.config.get("runtime", {}).get("gainer_scan", {})
-        if not cfg.get("enabled", True):
-            return
-        interval = float(cfg.get("interval_seconds", 900))
-        logger.info(
-            "24h gainer scan started (binance futures only, every %.0fs, top %s, min vol %.1fM)",
-            interval,
-            cfg.get("top_n", 20),
-            float(cfg.get("min_quote_volume_24h", 5_000_000)) / 1e6,
-        )
-        while not stop.is_set():
-            try:
-                await self._run_gainer_scan_once()
-            except Exception as exc:
-                logger.warning("Gainer scan error: %s", exc)
-            interval = float(self.config.get("runtime", {}).get("gainer_scan", {}).get("interval_seconds", 900))
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
-
-    async def market_quotes_refresh_loop(self, stop: asyncio.Event) -> None:
-        """币安 USDT-M 行情定时落库（REST 24h + 合约 WS 滚动窗口）。"""
-        interval = float(self.config.get("runtime", {}).get("market_quotes_refresh_seconds", 15))
-        logger.info("Market quotes refresh started (every %.0fs, binance futures only)", interval)
-        try:
-            n = await self._refresh_market_quotes_once()
-            logger.info("Initial market quotes refresh: %d symbols", n)
-            await self._snapshot_venue_equity_once()
-        except Exception as exc:
-            logger.warning("Initial market quotes refresh failed: %s", exc)
-        while not stop.is_set():
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
-                break
-            except asyncio.TimeoutError:
-                pass
-            try:
-                n = await self._refresh_market_quotes_once()
-                logger.debug("Market quotes refreshed: %d symbols", n)
-                await self._snapshot_venue_equity_once()
-            except Exception as exc:
-                logger.warning("Market quotes refresh error: %s", exc)
-            interval = float(self.config.get("runtime", {}).get("market_quotes_refresh_seconds", 15))
-
-    async def _enrich_market_stats_once(self) -> None:
-        caps = await asyncio.to_thread(refresh_market_cap_cache)
-        top_n = int(self.config.get("runtime", {}).get("market_stats_top_symbols", 150))
-        with self.db.session() as conn:
-            symbols = self.db.list_market_snapshots_for_stats(
-                conn, market="usdt_m", limit=top_n, exchange="binance"
-            )
-        if not symbols:
-            return
-        now = datetime.now(timezone.utc)
-        for sym in symbols:
-            ath, atl = await asyncio.to_thread(fetch_ath_atl, self.rest, sym, market="usdt_m")
-            cap = lookup_market_cap(sym, caps)
-            with self.db.session() as conn:
-                self.db.update_market_stats(
-                    conn,
-                    symbol=sym,
-                    market="usdt_m",
-                    market_cap_usdt=cap,
-                    ath_price=ath,
-                    atl_price=atl,
-                    stats_updated_at=now,
-                    exchange="binance",
-                )
-            await asyncio.sleep(0.08)
-
-    async def market_stats_loop(self, stop: asyncio.Event) -> None:
-        interval = float(self.config.get("runtime", {}).get("market_stats_seconds", 600))
-        logger.info("Market stats enricher started (every %.0fs)", interval)
-        while not stop.is_set():
-            try:
-                await self._enrich_market_stats_once()
-            except Exception as exc:
-                logger.warning("Market stats enricher error: %s", exc)
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                pass
-
-    async def daily_report_loop(self, stop: asyncio.Event) -> None:
-        """北京时间 0 点生成上一日盈亏报表。"""
-        from datetime import timedelta
-
-        from analysis.daily_report import (
-            REPORT_EXCHANGES,
-            generate_and_save_daily_reports_all_venues,
-            yesterday_shanghai,
-        )
-        from core.timezone_util import now_shanghai
-
-        async def _catch_up_yesterday() -> None:
-            yday = yesterday_shanghai()
-            with self.db.session() as conn:
-                if all(
-                    self.db.has_daily_report(conn, yday, exchange=ex)
-                    for ex in REPORT_EXCHANGES
-                ):
-                    return
-            try:
-                generate_and_save_daily_reports_all_venues(self.db, yday)
-                logger.info("Daily PnL report catch-up generated for %s (all venues)", yday)
-            except Exception as exc:
-                logger.warning("Daily report catch-up failed: %s", exc)
-
-        await _catch_up_yesterday()
-        logger.info("Daily report scheduler started (Asia/Shanghai midnight)")
-
-        while not stop.is_set():
-            now = now_shanghai()
-            next_run = (now + timedelta(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
-            wait_seconds = max((next_run - now).total_seconds(), 1.0)
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=wait_seconds)
-                break
-            except asyncio.TimeoutError:
-                pass
-            yday = yesterday_shanghai()
-            try:
-                generate_and_save_daily_reports_all_venues(self.db, yday)
-                logger.info("Daily PnL report generated for %s", yday)
-            except Exception as exc:
-                logger.warning("Daily report generation failed: %s", exc)
-
-    async def stale_cleanup_loop(self, stop: asyncio.Event) -> None:
-        """北京时间 00:05 清理低效持仓槽位。"""
-        from datetime import timedelta
-
-        from core.stale_position import load_stale_cleanup_config
-        from core.timezone_util import SHANGHAI, now_shanghai
-
-        cfg = load_stale_cleanup_config(self.config)
-        if not cfg.enabled:
-            logger.info("Stale position cleanup disabled")
-            return
-
-        logger.info(
-            "Stale cleanup scheduler started (Asia/Shanghai %02d:%02d, open>=%d -> <=%d)",
-            cfg.shanghai_hour,
-            cfg.shanghai_minute,
-            cfg.trigger_min_open,
-            cfg.target_max_open,
-        )
-
-        while not stop.is_set():
-            now = now_shanghai()
-            next_local = now.replace(
-                hour=cfg.shanghai_hour,
-                minute=cfg.shanghai_minute,
-                second=0,
-                microsecond=0,
-            )
-            if now >= next_local:
-                next_local += timedelta(days=1)
-            wait_seconds = max((next_local - now).total_seconds(), 1.0)
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=wait_seconds)
-                break
-            except asyncio.TimeoutError:
-                pass
-            cleanup_at = datetime.now(timezone.utc)
-            try:
-                with self.db.session() as conn:
-                    records = self.paper.run_stale_cleanup(
-                        conn, cleanup_at, self.rest, self.config
-                    )
-                if records:
-                    logger.info(
-                        "Stale cleanup closed %d position(s) at %s",
-                        len(records),
-                        cleanup_at.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M %Z"),
-                    )
-                    for rec in records:
-                        self._notify_trade(
-                            action="close",
-                            symbol=rec.symbol,
-                            market="spot",
-                            side="SELL",
-                            price=rec.price,
-                            rec=rec,
-                            alert_type="STALE_CLEANUP",
-                        )
-            except Exception as exc:
-                logger.warning("Stale cleanup failed: %s", exc)
 
     def _maybe_wipe_legacy_trading_data(self, conn) -> None:
         """切换币安 Demo/实盘时，一次性清空本地纸面开单历史。
@@ -2849,6 +486,252 @@ class LiveMonitor:
             wallet="usdt_m",
         )
 
+
+    # --- service facades (compat) ---
+
+    def _push_dashboard_event(self, payload: dict) -> None:
+        return self.notify.push_dashboard_event(payload=payload)
+
+    def _notify_trade(
+            self,
+            *,
+            action: str,
+            symbol: str,
+            market: str,
+            side: str,
+            price: float,
+            rec=None,
+            alert_type: str = "",
+            reason: str = "",
+            balance: float | None = None,
+        ) -> None:
+        return self.notify.notify_trade(action=action, symbol=symbol, market=market, side=side, price=price, rec=rec, alert_type=alert_type, reason=reason, balance=balance)
+
+    async def _emit_buy_from_alert(
+            self,
+            conn,
+            *,
+            symbol: str,
+            market: Market,
+            alert_type: str,
+            level: AlertLevel,
+            score: ScoreBreakdown,
+            price: float,
+            metrics,
+            signal_time: datetime,
+            alert_id: int | None,
+            interval: str,
+            quote_volume_24h: float | None = None,
+            exchange: str = "binance",
+        ) -> None:
+        return await self.open_flow.emit_buy_from_alert(conn=conn, symbol=symbol, market=market, alert_type=alert_type, level=level, score=score, price=price, metrics=metrics, signal_time=signal_time, alert_id=alert_id, interval=interval, quote_volume_24h=quote_volume_24h, exchange=exchange)
+
+    def _open_venue_spot_buy(
+            self,
+            conn,
+            *,
+            venue: str,
+            symbol: str,
+            price: float,
+            signal_time: datetime,
+            alert_type: str,
+            alert_level: str,
+            score: float,
+            score_breakdown: dict[str, Any] | None = None,
+            alert_id: int | None = None,
+        ) -> TradeRecord | None:
+        return self.open_flow.open_venue_spot_buy(conn=conn, venue=venue, symbol=symbol, price=price, signal_time=signal_time, alert_type=alert_type, alert_level=alert_level, score=score, score_breakdown=score_breakdown, alert_id=alert_id)
+
+    async def poll_listings(self) -> None:
+        return await self.listings.poll_listings()
+
+    async def poll_upbit_listings(self) -> None:
+        return await self.listings.poll_upbit_listings()
+
+    async def poll_upbit_x_listings(self) -> None:
+        return await self.listings.poll_upbit_x_listings()
+
+    def _resolve_binance_price(self, symbol: str, *, market: str) -> float:
+        return self.listings.resolve_binance_price(symbol=symbol, market=market)
+
+    def _fetch_binance_tradable(self, *, want_spot: bool = True, want_futures: bool = True) -> tuple[set[str], set[str]]:
+        return self.listings.fetch_binance_tradable(want_spot=want_spot, want_futures=want_futures)
+
+    async def _emit_upbit_notice(self, events: list[UpbitListingEvent]) -> None:
+        return await self.listings.emit_upbit_notice(events=events)
+
+    async def _upbit_open_routed(
+            self,
+            conn,
+            *,
+            base: str,
+            market: XMarketKind,
+            score: ScoreBreakdown,
+            signal_time: datetime,
+            alert_id: int | None,
+            title: str,
+        ) -> bool:
+        return await self.listings.upbit_open_routed(conn=conn, base=base, market=market, score=score, signal_time=signal_time, alert_id=alert_id, title=title)
+
+    async def _emit_listing(self, ev) -> None:
+        return await self.listings.emit_listing(ev=ev)
+
+    async def on_ticker(self, ticker: dict, market: str) -> None:
+        return await self.scan.on_ticker(ticker=ticker, market=market)
+
+    async def _analyze_symbol(
+            self,
+            symbol: str,
+            market: Market,
+            price: float,
+            *,
+            quote_volume_24h: float | None = None,
+            change_24h_pct: float | None = None,
+            source: str = "ws",
+        ) -> None:
+        return await self.scan.analyze_symbol(symbol=symbol, market=market, price=price, quote_volume_24h=quote_volume_24h, change_24h_pct=change_24h_pct, source=source)
+
+    async def _emit_futures_from_alert(
+            self,
+            conn,
+            *,
+            symbol: str,
+            market: Market,
+            alert_type: str,
+            level: AlertLevel,
+            score: ScoreBreakdown,
+            price: float,
+            signal_time: datetime,
+            alert_id: int | None,
+            exchange: str = "binance",
+        ) -> None:
+        return await self.open_flow.emit_futures_from_alert(conn=conn, symbol=symbol, market=market, alert_type=alert_type, level=level, score=score, price=price, signal_time=signal_time, alert_id=alert_id, exchange=exchange)
+
+    def _futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
+        return self.open_flow.futures_venue_targets(preferred_exchange=preferred_exchange)
+
+    def _open_venue_futures(
+            self,
+            conn,
+            *,
+            venue: str,
+            symbol: str,
+            side: str,
+            price: float,
+            margin_usdt: float,
+            signal_time: datetime,
+            alert_type: str,
+            alert_level: str,
+            score: float,
+            reason: str,
+            alert_id: int | None = None,
+        ) -> bool:
+        return self.open_flow.open_venue_futures(conn=conn, venue=venue, symbol=symbol, side=side, price=price, margin_usdt=margin_usdt, signal_time=signal_time, alert_type=alert_type, alert_level=alert_level, score=score, reason=reason, alert_id=alert_id)
+
+    async def _open_futures_intent(
+            self,
+            *,
+            symbol: str,
+            side: str,
+            price: float,
+            alert_type: str,
+            reason: str,
+            signal_time: datetime | None = None,
+            alert_level: str = "A",
+            score: float = 0.0,
+            alert_id: int | None = None,
+            size_mult: float = 1.0,
+            max_hold_hours: float | None = None,
+            preferred_exchange: str | None = None,
+            entry_details: dict | None = None,
+        ) -> bool:
+        return await self.open_flow.open_futures_intent(symbol=symbol, side=side, price=price, alert_type=alert_type, reason=reason, signal_time=signal_time, alert_level=alert_level, score=score, alert_id=alert_id, size_mult=size_mult, max_hold_hours=max_hold_hours, preferred_exchange=preferred_exchange, entry_details=entry_details)
+
+    def _short_follow_confirm_hints(self, symbol: str) -> tuple[float | None, bool]:
+        return self.open_flow.short_follow_confirm_hints(symbol=symbol)
+
+    async def _maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
+        return await self.open_flow.maybe_open_short_exhaustion(symbol=symbol, price=price)
+
+    async def _maybe_open_futures_technical(
+            self,
+            symbol: str,
+            price: float,
+            *,
+            quote_volume_24h: float | None = None,
+            change_1m_pct: float = 0.0,
+            change_5m_pct: float = 0.0,
+        ) -> None:
+        return await self.open_flow.maybe_open_futures_technical(symbol=symbol, price=price, quote_volume_24h=quote_volume_24h, change_1m_pct=change_1m_pct, change_5m_pct=change_5m_pct)
+
+    async def _emit_sell_alert(self, hit: PatrolHit) -> None:
+        return await self.patrol.emit_sell_alert(hit=hit)
+
+    async def _run_position_patrol(self) -> None:
+        return await self.patrol.run_position_patrol()
+
+    async def _run_venue_spot_patrol(self) -> None:
+        return await self.patrol.run_venue_spot_patrol()
+
+    async def _run_futures_patrol(self) -> None:
+        return await self.patrol.run_futures_patrol()
+
+    async def _run_venue_futures_patrol(self) -> None:
+        return await self.patrol.run_venue_futures_patrol()
+
+    async def funding_settle_loop(self, stop: asyncio.Event) -> None:
+        return await self.patrol.funding_settle_loop(stop=stop)
+
+    async def _maybe_settle_funding(self) -> None:
+        return await self.patrol.maybe_settle_funding()
+
+    async def position_patrol_loop(self, stop: asyncio.Event) -> None:
+        return await self.patrol.position_patrol_loop(stop=stop)
+
+    async def config_watch_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.config_watch_loop(stop=stop)
+
+    async def _refresh_market_quotes_once(self) -> int:
+        return await self.scan.refresh_market_quotes_once()
+
+    async def _refresh_venue_market_quotes_once(self, venue: str) -> int:
+        return await self.scan.refresh_venue_market_quotes_once(venue=venue)
+
+    async def _snapshot_venue_equity_once(self) -> None:
+        return await self.scan.snapshot_venue_equity_once()
+
+    async def _run_gainer_scan_market(
+            self,
+            market: Market,
+            *,
+            top_n: int,
+            min_vol: float,
+            min_chg: float,
+            cooldown_min: float,
+        ) -> int:
+        return await self.scan.run_gainer_scan_market(market=market, top_n=top_n, min_vol=min_vol, min_chg=min_chg, cooldown_min=cooldown_min)
+
+    async def _run_gainer_scan_once(self) -> None:
+        return await self.scan.run_gainer_scan_once()
+
+    async def gainer_scan_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.gainer_scan_loop(stop=stop)
+
+    async def market_quotes_refresh_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.market_quotes_refresh_loop(stop=stop)
+
+    async def _enrich_market_stats_once(self) -> None:
+        return await self.scan.enrich_market_stats_once()
+
+    async def market_stats_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.market_stats_loop(stop=stop)
+
+    async def daily_report_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.daily_report_loop(stop=stop)
+
+    async def stale_cleanup_loop(self, stop: asyncio.Event) -> None:
+        return await self.scan.stale_cleanup_loop(stop=stop)
+
     async def run(self) -> None:
         Path("logs").mkdir(exist_ok=True)
         with self.db.session() as conn:
@@ -2869,7 +752,7 @@ class LiveMonitor:
             logger.warning("Initial exchange position reconcile failed: %s", exc)
 
         ws = BinanceWSClient(
-            self.on_ticker,
+            self.scan.on_ticker,
             # 强制关闭现货 WS；仅订阅币安合约
             spot_enabled=False,
             futures_enabled=self.config.get("markets", {}).get("usdt_m", {}).get("enabled", True),
@@ -2885,13 +768,10 @@ class LiveMonitor:
         internal_port = int(runtime.get("internal_api_port", 8081))
         api_host = dash_cfg.get("api_host", "0.0.0.0")
 
-        set_monitor(self)
-        # Monitor 进程始终持有写库与 paper 执行器；external 模式下 :8081 为写 API，不可 read_only
-        app = create_app(
+        app = build_monitor_api_app(
             self.config,
+            monitor=self,
             config_manager=self.config_manager,
-            read_only=False,
-            write_proxy_url=None,
         )
 
         async def run_api(port: int) -> None:
@@ -2908,19 +788,19 @@ class LiveMonitor:
 
         tasks = [
             ws.run(),
-            self.poll_listings(),
-            self.poll_upbit_listings(),
-            self.poll_upbit_x_listings(),
+            self.listings.poll_listings(),
+            self.listings.poll_upbit_listings(),
+            self.listings.poll_upbit_x_listings(),
             run_health_server(health_port, self.health, stop_event=stop),
             persist_loop(),
-            self.position_patrol_loop(stop),
-            self.funding_settle_loop(stop),
-            self.config_watch_loop(stop),
-            self.market_stats_loop(stop),
-            self.market_quotes_refresh_loop(stop),
-            self.gainer_scan_loop(stop),
-            self.daily_report_loop(stop),
-            self.stale_cleanup_loop(stop),
+            self.patrol.position_patrol_loop(stop),
+            self.patrol.funding_settle_loop(stop),
+            self.scan.config_watch_loop(stop),
+            self.scan.market_stats_loop(stop),
+            self.scan.market_quotes_refresh_loop(stop),
+            self.scan.gainer_scan_loop(stop),
+            self.scan.daily_report_loop(stop),
+            self.scan.stale_cleanup_loop(stop),
         ]
         if api_mode == "external":
             logger.info("API mode external — internal write API on :%s", internal_port)

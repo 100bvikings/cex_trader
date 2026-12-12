@@ -1,0 +1,762 @@
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, TYPE_CHECKING
+
+from core.futures_signals import (
+    check_short_exhaustion,
+    note_pump_for_short,
+    should_open_long_on_alert,
+    technical_opens_enabled,
+    update_pump_peak,
+)
+from core.futures_strategy import intents_from_technical
+from core.models import AlertLevel, Candle, Market, ScoreBreakdown
+from core.profit_management import chase_entry_adjustment, sector_of_symbol
+from core.strategy_log import log_strategy_event
+from exchanges.venue_exec import (
+    extract_venue_buy_fill,
+    place_venue_futures_market_open,
+    place_venue_spot_market_buy,
+    record_venue_fill_trade,
+    record_venue_futures_trade,
+    spot_buy_size_usdt,
+)
+from trading.models import TradeRecord
+
+if TYPE_CHECKING:
+    from live.ports import MonitorHost
+
+logger = logging.getLogger("monitor.open")
+
+
+class OpenFlowService:
+    """开仓编排：告警跟多 / 技术面 / 衰竭空 → 执行器。"""
+
+    def __init__(self, host: "MonitorHost") -> None:
+        self._h = host
+
+    async def emit_buy_from_alert(
+        self,
+        conn,
+        *,
+        symbol: str,
+        market: Market,
+        alert_type: str,
+        level: AlertLevel,
+        score: ScoreBreakdown,
+        price: float,
+        metrics,
+        signal_time: datetime,
+        alert_id: int | None,
+        interval: str,
+        quote_volume_24h: float | None = None,
+        exchange: str = "binance",
+        ) -> None:
+        # 系统已收敛为仅币安合约：现货开仓路径永久关闭
+        logger.debug(
+            "Skip spot BUY path %s %s (futures-only mode)", symbol, alert_type
+        )
+        return
+
+    def open_venue_spot_buy(
+        self,
+        conn,
+        *,
+        venue: str,
+        symbol: str,
+        price: float,
+        signal_time: datetime,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+        score_breakdown: dict[str, Any] | None = None,
+        alert_id: int | None = None,
+        ) -> TradeRecord | None:
+        """已停用（仅币安合约）。"""
+        return None
+        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
+        quote = spot_buy_size_usdt(self._h.config)
+        try:
+            order = place_venue_spot_market_buy(
+                self._h.exchange_traders,
+                venue=venue,
+                base=base,
+                quote_usdt=quote,
+            )
+        except Exception as exc:
+            logger.warning("Venue BUY %s on %s failed: %s", symbol, venue, exc)
+            return None
+        fill = extract_venue_buy_fill(
+            order if isinstance(order, dict) else None,
+            fallback_price=float(price or 0),
+            fallback_quote=quote,
+        )
+        oid = str(fill.get("order_id") or "") or None
+        px = float(fill.get("price") or 0)
+        qty = float(fill.get("quantity") or 0)
+        cost = float(fill.get("cost_usdt") or 0)
+        status = str(fill.get("status") or "")
+        if qty <= 0 or cost <= 0:
+            logger.warning(
+                "Venue BUY %s on %s not filled (status=%s oid=%s); skip trade log",
+                symbol,
+                venue,
+                status or "?",
+                oid,
+            )
+            return None
+        breakdown = dict(score_breakdown or {})
+        breakdown["venue"] = venue
+        breakdown["venue_order_status"] = status or "filled"
+        if oid:
+            breakdown["venue_order_id"] = oid
+        try:
+            trade_id, order_no = record_venue_fill_trade(
+                self._h.db,
+                conn,
+                venue=venue,
+                symbol=symbol,
+                price=px or float(price or 0),
+                cost_usdt=cost,
+                quantity=qty,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=alert_level,
+                score=score,
+                score_breakdown=breakdown,
+                exchange_order_id=oid,
+                mode="venue",
+            )
+        except Exception as exc:
+            logger.warning(
+                "Venue BUY %s on %s filled but trade log failed: %s", symbol, venue, exc
+            )
+            return None
+        if alert_id and order_no:
+            try:
+                self._h.db.link_alert_trade(conn, alert_id, order_no)
+            except Exception:
+                pass
+        return TradeRecord(
+            id=trade_id,
+            symbol=symbol.upper(),
+            side="buy",
+            price=px or float(price or 0),
+            quantity=qty,
+            cost_usdt=cost,
+            balance_after=0.0,
+            position_id=None,
+            order_no=order_no,
+            fee_usdt=0.0,
+        )
+
+    async def emit_futures_from_alert(
+        self,
+        conn,
+        *,
+        symbol: str,
+        market: Market,
+        alert_type: str,
+        level: AlertLevel,
+        score: ScoreBreakdown,
+        price: float,
+        signal_time: datetime,
+        alert_id: int | None,
+        exchange: str = "binance",
+        ) -> None:
+        """合约开仓：可选跟多；泵告警记入衰竭开空候选。open_on_all 时多所都试。"""
+        if not self._h.futures_paper.enabled:
+            return
+        # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
+        is_fut_alert = alert_type in ("PUMP_USDT_M", "RESONANCE") or market == Market.USDT_M
+        if is_fut_alert:
+            note_pump_for_short(
+                self._h._futures_pump_store,
+                symbol=symbol,
+                price=price,
+                score=score.total,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                config=self._h.config,
+            )
+        if should_open_long_on_alert(
+            self._h.config,
+            alert_type=alert_type,
+            alert_level=level.value,
+            score=score.total,
+        ):
+            rsi_raw = score.details.get("rsi") if isinstance(score.details, dict) else None
+            try:
+                rsi_v = float(rsi_raw) if rsi_raw is not None else None
+            except (TypeError, ValueError):
+                rsi_v = None
+            chg_raw = (
+                score.details.get("change_1h_pct") if isinstance(score.details, dict) else None
+            )
+            try:
+                chg_v = float(chg_raw) if chg_raw is not None else None
+            except (TypeError, ValueError):
+                chg_v = None
+            size_mult, chase_note = chase_entry_adjustment(
+                side="LONG",
+                rsi=rsi_v,
+                change_1h_pct=chg_v,
+                config=self._h.config,
+            )
+            if size_mult <= 0:
+                logger.info(
+                    "Skip chase LONG %s score=%.1f (%s)",
+                    symbol,
+                    score.total,
+                    chase_note or "chase_entry",
+                )
+                log_strategy_event(
+                    self._h.db,
+                    event_type="open_skip",
+                    symbol=symbol,
+                    side="LONG",
+                    alert_type=alert_type,
+                    score=float(score.total),
+                    price=float(price),
+                    reason=chase_note or "chase_entry",
+                    details={
+                        "rsi": rsi_v,
+                        "change_1h_pct": chg_v,
+                        "size_mult": size_mult,
+                        "alert_level": level.value,
+                        "alert_id": alert_id,
+                        "score_details": {
+                            k: score.details.get(k)
+                            for k in ("rsi", "change_1h_pct", "pump_score", "entry_quality_delta")
+                            if isinstance(score.details, dict)
+                        },
+                    },
+                    event_time=signal_time,
+                    exchange=exchange,
+                )
+                return
+            reason = f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}"
+            if chase_note:
+                reason = f"{reason} | {chase_note}"
+            await self.open_futures_intent(
+                symbol=symbol,
+                side="LONG",
+                price=price,
+                alert_type=alert_type,
+                reason=reason,
+                signal_time=signal_time,
+                alert_level=level.value,
+                score=score.total,
+                alert_id=alert_id,
+                preferred_exchange=exchange,
+                size_mult=float(size_mult),
+                entry_details={
+                    "rsi": rsi_v,
+                    "change_1h_pct": chg_v,
+                    "size_mult": float(size_mult),
+                    "chase_note": chase_note,
+                    "alert_id": alert_id,
+                },
+            )
+
+    def futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
+        # 仅币安合约
+        return ["binance"]
+
+    def open_venue_futures(
+        self,
+        conn,
+        *,
+        venue: str,
+        symbol: str,
+        side: str,
+        price: float,
+        margin_usdt: float,
+        signal_time: datetime,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+        reason: str,
+        alert_id: int | None = None,
+        ) -> bool:
+        """OKX/Bitget 合约所内开仓；只记流水，不建本地仓。"""
+        base = symbol.upper()[:-4] if symbol.upper().endswith("USDT") else symbol.upper()
+        lev = int(
+            getattr(self._h.futures_paper, "default_leverage", 0)
+            or (self._h.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                "default_leverage", 5
+            )
+        )
+        try:
+            order = place_venue_futures_market_open(
+                self._h.exchange_traders,
+                venue=venue,
+                base=base,
+                side=side,
+                margin_usdt=margin_usdt,
+                leverage=lev,
+                price=price,
+            )
+        except Exception as exc:
+            logger.warning("Venue FUT %s %s on %s failed: %s", side, symbol, venue, exc)
+            return False
+        fill = extract_venue_buy_fill(
+            order if isinstance(order, dict) else None,
+            fallback_price=float(price or 0),
+            fallback_quote=float(margin_usdt or 0),
+        )
+        qty = float(fill.get("quantity") or 0)
+        px = float(fill.get("price") or price or 0)
+        cost = float(fill.get("cost_usdt") or margin_usdt or 0)
+        oid = str(fill.get("order_id") or "") or None
+        if qty <= 0:
+            logger.warning(
+                "Venue FUT %s %s on %s not filled (status=%s)",
+                side,
+                symbol,
+                venue,
+                fill.get("status"),
+            )
+            return False
+        try:
+            trade_id, order_no = record_venue_futures_trade(
+                self._h.db,
+                conn,
+                venue=venue,
+                symbol=symbol,
+                side=side,
+                price=px,
+                cost_usdt=cost,
+                quantity=qty,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=alert_level,
+                score=score,
+                score_breakdown={
+                    "venue": venue,
+                    "reason": reason,
+                    "venue_order_status": fill.get("status"),
+                },
+                exchange_order_id=oid,
+            )
+        except Exception as exc:
+            logger.warning("Venue FUT log %s %s failed: %s", venue, symbol, exc)
+            return False
+        if alert_id and order_no:
+            try:
+                self._h.db.link_alert_trade(conn, alert_id, order_no)
+            except Exception:
+                pass
+        rec = TradeRecord(
+            id=trade_id,
+            symbol=symbol.upper(),
+            side="open_long" if str(side).upper() == "LONG" else "open_short",
+            price=px,
+            quantity=qty,
+            cost_usdt=cost,
+            balance_after=0.0,
+            position_id=None,
+            order_no=order_no,
+            fee_usdt=0.0,
+        )
+        logger.info(
+            "Venue FUT OPEN %s %s on %s @ %s margin≈%s [%s] (%s)",
+            side,
+            symbol,
+            venue,
+            px,
+            cost,
+            order_no,
+            reason,
+        )
+        self._h.notify.notify_trade(
+            action="open",
+            symbol=symbol,
+            market="usdt_m",
+            side=side,
+            price=px,
+            rec=rec,
+            alert_type=alert_type,
+            reason=f"{reason} @{venue}",
+        )
+        return True
+
+    async def open_futures_intent(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        price: float,
+        alert_type: str,
+        reason: str,
+        signal_time: datetime | None = None,
+        alert_level: str = "A",
+        score: float = 0.0,
+        alert_id: int | None = None,
+        size_mult: float = 1.0,
+        max_hold_hours: float | None = None,
+        preferred_exchange: str | None = None,
+        entry_details: dict | None = None,
+        ) -> bool:
+        if not self._h.futures_paper.enabled:
+            return False
+        # 合约开仓统一用合约价（避免现货/共振路径传入现货价）
+        fpx = self._h.listings.resolve_binance_price(symbol, market="usdt_m")
+        if fpx > 0:
+            price = fpx
+        if price <= 0:
+            return False
+        now = signal_time or datetime.now(timezone.utc)
+        base = float(
+            getattr(self._h.futures_paper, "fixed_margin_usdt", 0)
+            or (self._h.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                "fixed_margin_usdt", 200
+            )
+        )
+        margin = base
+        rot = (
+            self._h.config.get("trading", {})
+            .get("profit_management", {})
+            .get("sector_rotation", {})
+            or {}
+        )
+        if rot.get("enabled", True):
+            sec = sector_of_symbol(symbol)
+            ranked = sorted(self._h._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
+            hot = [
+                k
+                for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
+                if v >= float(rot.get("min_avg_change_pct", 3)) and k != "other"
+            ]
+            if sec in hot:
+                margin = base * float(rot.get("size_mult", 1.15))
+        # 快进快出单默认缩小仓位（风险厌恶）
+        if size_mult and abs(float(size_mult) - 1.0) > 1e-9:
+            margin = float(margin) * float(size_mult)
+
+        opened_any = False
+        targets = self.futures_venue_targets(preferred_exchange)
+        with self._h.db.session() as conn:
+            for venue in targets:
+                if venue != "binance":
+                    if self.open_venue_futures(
+                        conn,
+                        venue=venue,
+                        symbol=symbol,
+                        side=side,
+                        price=price,
+                        margin_usdt=margin,
+                        signal_time=now,
+                        alert_type=alert_type,
+                        alert_level=alert_level,
+                        score=score,
+                        reason=reason,
+                        alert_id=alert_id,
+                    ):
+                        opened_any = True
+                    continue
+                try:
+                    rec = self._h.futures_paper.open_position(
+                        conn,
+                        symbol=symbol,
+                        side=side,
+                        price=price,
+                        margin_usdt=margin,
+                        signal_time=now,
+                        alert_type=alert_type,
+                        alert_level=alert_level,
+                        score=score,
+                    )
+                except ValueError as exc:
+                    logger.info("Skip futures %s %s: %s", side, symbol, exc)
+                    log_strategy_event(
+                        self._h.db,
+                        conn,
+                        event_type="open_skip",
+                        symbol=symbol,
+                        side=side,
+                        alert_type=alert_type,
+                        score=float(score),
+                        price=float(price),
+                        reason=str(exc),
+                        details={
+                            "margin_usdt": margin,
+                            "size_mult": size_mult,
+                            **(entry_details or {}),
+                        },
+                        event_time=now,
+                    )
+                    continue
+                if not rec:
+                    log_strategy_event(
+                        self._h.db,
+                        conn,
+                        event_type="open_fail",
+                        symbol=symbol,
+                        side=side,
+                        alert_type=alert_type,
+                        score=float(score),
+                        price=float(price),
+                        reason="open_position returned empty",
+                        details={"margin_usdt": margin, **(entry_details or {})},
+                        event_time=now,
+                    )
+                    continue
+                opened_any = True
+                log_strategy_event(
+                    self._h.db,
+                    conn,
+                    event_type="open",
+                    symbol=symbol,
+                    side=side,
+                    alert_type=alert_type,
+                    score=float(score),
+                    price=float(getattr(rec, "price", None) or price),
+                    position_id=int(rec.position_id) if rec.position_id is not None else None,
+                    reason=reason,
+                    details={
+                        "margin_usdt": margin,
+                        "quantity": getattr(rec, "quantity", None),
+                        "order_no": getattr(rec, "order_no", None),
+                        "alert_level": alert_level,
+                        "size_mult": size_mult,
+                        **(entry_details or {}),
+                    },
+                    event_time=now,
+                    run_id=getattr(self._h.futures_paper, "run_id", None),
+                )
+                if rec.position_id is not None and (
+                    max_hold_hours is not None or str(alert_type).startswith("FUT_SCALP")
+                ):
+                    self._h.db.set_runtime_state(
+                        conn,
+                        f"pos_meta:{rec.position_id}",
+                        {
+                            "style": "scalp" if str(alert_type).startswith("FUT_SCALP") else "structure",
+                            "alert_type": alert_type,
+                            "max_hold_hours": float(
+                                max_hold_hours
+                                if max_hold_hours is not None
+                                else (
+                                    (self._h.config.get("trading") or {})
+                                    .get("scalp_reversal", {})
+                                    .get(
+                                        "rebound_long" if side == "LONG" else "exhaustion_short",
+                                        {},
+                                    )
+                                    .get("max_hold_hours", 4)
+                                )
+                            ),
+                        },
+                    )
+                if alert_id:
+                    self._h.db.link_alert_trade(conn, alert_id, rec.order_no)
+                trade_side = "open_long" if side == "LONG" else "open_short"
+                logger.info(
+                    "FUT OPEN %s %s @ %s margin=%s [%s] (%s)",
+                    side,
+                    symbol,
+                    price,
+                    rec.cost_usdt,
+                    rec.order_no,
+                    reason,
+                )
+                self._h.notify.notify_trade(
+                    action="open",
+                    symbol=symbol,
+                    market="usdt_m",
+                    side=side,
+                    price=price,
+                    rec=rec,
+                    alert_type=alert_type,
+                    reason=reason,
+                )
+                self._h.notify.push_dashboard_event(
+                    {
+                        "type": "trade",
+                        "data": {
+                            "side": trade_side,
+                            "symbol": symbol,
+                            "price": price,
+                            "balance": rec.balance_after,
+                            "order_no": rec.order_no,
+                        },
+                    }
+                )
+        return opened_any
+
+    def short_follow_confirm_hints(self, symbol: str) -> tuple[float | None, bool]:
+        """打分跟空确认：最近 K 线 RSI + 轻量看跌形态（失败则忽略，不影响主路径）。"""
+        try:
+            raw = self._h.rest.get_klines(symbol, "15m", market="usdt_m", limit=40)
+            candles = [Candle.from_kline(k) for k in raw]
+            if len(candles) < 20:
+                return None, False
+            import numpy as np
+            from core.indicators import rsi as rsi_fn
+            from core.patterns.builtin import detect_patterns
+
+            closes = np.array([c.close for c in candles], dtype=float)
+            period = int(self._h.config.get("indicators", {}).get("rsi_period", 14))
+            r = rsi_fn(closes, period)
+            rsi_v = float(r[-1]) if len(r) and not np.isnan(r[-1]) else None
+            bear_ids = [
+                "shooting_star",
+                "long_upper_shadow",
+                "dark_cloud_cover",
+                "evening_star",
+                "hanging_man",
+            ]
+            hits = detect_patterns(candles, bear_ids, {}, {})
+            bear = any(h.direction == "bear" for h in hits)
+            return rsi_v, bear
+        except Exception as exc:
+            logger.debug("short confirm hints %s failed: %s", symbol, exc)
+            return None, False
+
+    async def maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
+        if not self._h.futures_paper.enabled or price <= 0:
+            return
+        now = datetime.now(timezone.utc)
+        update_pump_peak(self._h._futures_pump_store, symbol, price)
+        # 回撤接近阈值时再拉 K 线打分，避免每个 ticker 打 API
+        prev = self._h._futures_pump_store.get(symbol)
+        rsi_v: float | None = None
+        bear = False
+        if prev:
+            peak = float(prev.get("peak_price") or 0)
+            need = float(
+                (self._h.config.get("trading") or {})
+                .get("futures_paper", {})
+                .get("open_triggers", {})
+                .get("short", {})
+                .get("pullback_pct", 6)
+            )
+            if peak > 0 and price > 0:
+                pb = (peak - price) / peak * 100
+                if pb >= need * 0.85:
+                    rsi_v, bear = self.short_follow_confirm_hints(symbol)
+        intent = check_short_exhaustion(
+            self._h._futures_pump_store,
+            symbol=symbol,
+            price=price,
+            now=now,
+            config=self._h.config,
+            rsi=rsi_v,
+            bear_pattern=bear,
+        )
+        if not intent:
+            return
+        await self.open_futures_intent(
+            symbol=symbol,
+            side="SHORT",
+            price=price,
+            alert_type=intent.alert_type,
+            reason=intent.reason,
+            signal_time=now,
+            score=float(intent.score or 0),
+            size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
+            max_hold_hours=getattr(intent, "max_hold_hours", None),
+            entry_details=dict(intent.details or {}),
+        )
+
+    async def maybe_open_futures_technical(
+        self,
+        symbol: str,
+        price: float,
+        *,
+        quote_volume_24h: float | None = None,
+        change_1m_pct: float = 0.0,
+        change_5m_pct: float = 0.0,
+        ) -> None:
+        if not self._h.futures_paper.enabled or not technical_opens_enabled(self._h.config):
+            return
+        tech = self._h.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
+        min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
+        min_move = float(tech.get("min_move_pct", 1.0))
+        qvol = float(quote_volume_24h or 0)
+        tracked = symbol in self._h._futures_pump_store or symbol in self._h._hot_symbols
+        if qvol < min_qvol and not tracked:
+            return
+        if abs(change_1m_pct) < min_move and abs(change_5m_pct) < min_move and not tracked:
+            return
+        cooldown = float(tech.get("cooldown_minutes", 45))
+        now = datetime.now(timezone.utc)
+        last = self._h._futures_tech_last.get(symbol)
+        if last and (now - last).total_seconds() < cooldown * 60:
+            return
+        self._h._futures_tech_last[symbol] = now
+        # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
+        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
+        entry_iv = str(intervals[0])
+        trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
+        limit = int(tech.get("kline_limit", 120))
+        try:
+            raw = self._h.rest.get_klines(symbol, entry_iv, market="usdt_m", limit=limit)
+            candles = [Candle.from_kline(k) for k in raw]
+            trend_candles = candles
+            if trend_iv != entry_iv:
+                raw_t = self._h.rest.get_klines(
+                    symbol, trend_iv, market="usdt_m", limit=limit
+                )
+                trend_candles = [Candle.from_kline(k) for k in raw_t]
+        except Exception as exc:
+            logger.debug("Futures tech klines %s failed: %s", symbol, exc)
+            return
+        if len(candles) < 40:
+            return
+        intents = intents_from_technical(
+            candles,
+            self._h.config,
+            symbol=symbol,
+            price=price,
+            trend_candles=trend_candles,
+        )
+        # 4h 只做大趋势确认，不用 4h 单独开单（1h 找点位）
+        mtf = (self._h.config.get("trading") or {}).get("mtf") or {}
+        allow_htf_entry = bool(mtf.get("allow_htf_alone_entry", False))
+        if (
+            allow_htf_entry
+            and not intents
+            and trend_iv != entry_iv
+            and len(trend_candles) >= 40
+        ):
+            intents = intents_from_technical(
+                trend_candles,
+                self._h.config,
+                symbol=symbol,
+                price=price,
+                trend_candles=trend_candles,
+            )
+        long_on = (
+            self._h.config.get("trading", {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("long", {})
+            .get("enabled", True)
+        )
+        short_on = (
+            self._h.config.get("trading", {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("short", {})
+            .get("enabled", True)
+        )
+        for intent in intents:
+            if intent.side == "LONG" and not long_on:
+                continue
+            if intent.side == "SHORT" and not short_on:
+                continue
+            await self.open_futures_intent(
+                symbol=symbol,
+                side=intent.side,
+                price=float(intent.price or price),
+                alert_type=intent.alert_type,
+                reason=intent.reason,
+                signal_time=now,
+                score=float(intent.score or 0),
+                size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
+                max_hold_hours=getattr(intent, "max_hold_hours", None),
+            )
