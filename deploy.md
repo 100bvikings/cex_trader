@@ -39,13 +39,15 @@ Event forward: monitor → POST api:8000/internal/events → WS 客户端
 ```
 push main → Actions SSH 到 VPS
          → git pull --ff-only origin main
-         → ./deploy/remote_deploy.sh
-              → docker compose build monitor api
-              → docker compose up -d
-              → 健康检查 monitor:8080 / api:8000
+         → DEPLOY_ALL_SERVICES=1 ./deploy/remote_deploy.sh
+              → docker compose build monitor api web
+              → docker compose up -d --force-recreate（全部服务）
+              → 健康检查 monitor:8080 / api:8000，并确认 web :3000
 ```
 
-默认在 **VPS 本机 build**（`docker-compose.yml`）并重建 `monitor api web` 三个服务。若只要后端，可在 VPS `.env` 设：`BUILD_SERVICES=monitor api`。
+默认在 **VPS 本机 build**（`docker-compose.yml`）并**强制重建重启全部服务**（monitor + api + web）。  
+`.env` 里的 `BUILD_SERVICES=monitor api` **不再**影响合并后自动部署（避免漏掉 web）。  
+仅手动调试后端时可：`DEPLOY_ALL_SERVICES=0 BUILD_SERVICES="monitor api" ./deploy/remote_deploy.sh`。
 
 ### 0.1 一次性配置（配好后 merge 就会自动部署）
 

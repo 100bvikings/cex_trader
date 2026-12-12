@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # VPS 本机部署：git pull 之后由 GitHub Actions SSH 调用（也可手动执行）。
-# 等价于：docker compose build monitor api [web] && docker compose up -d
+# 默认：重建并强制重启 compose 内全部服务（monitor + api + web）。
 #
 # 用法（在项目根目录）：
 #   ./deploy/remote_deploy.sh
 #
 # 环境变量（可选）：
-#   COMPOSE_FILE=docker-compose.yml   # 默认本机构建用的 compose
-#   BUILD_SERVICES="monitor api web"  # 默认三者都重建；可在 .env 覆盖
+#   COMPOSE_FILE=docker-compose.yml
+#   DEPLOY_ALL_SERVICES=1          # 默认 1：忽略 .env 里的 BUILD_SERVICES，始终全量
+#   BUILD_SERVICES="monitor api"   # 仅当 DEPLOY_ALL_SERVICES=0 时生效
 #
 # 前置：config.yaml 随仓库提供（无密钥）；密钥写在 .env
 
@@ -18,8 +19,9 @@ cd "$ROOT"
 
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
-# 默认包含 web：Dashboard UI 变更否则不会出现在线上
-BUILD_SERVICES="${BUILD_SERVICES:-monitor api web}"
+# 合并后自动部署默认全量；勿被 .env 里旧的 BUILD_SERVICES=monitor api 盖掉 web
+ALL_SERVICES="monitor api web"
+DEPLOY_ALL_SERVICES="${DEPLOY_ALL_SERVICES:-1}"
 
 log() { printf '[remote-deploy] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -53,22 +55,42 @@ wait_healthy() {
 # shellcheck disable=SC1090
 set -a && source "$ENV_FILE" && set +a
 
-log "compose=$COMPOSE_FILE  build=[$BUILD_SERVICES]"
+# .env 可能改写了 DEPLOY_ALL_SERVICES / BUILD_SERVICES；合并部署仍默认全量
+if [[ "${DEPLOY_ALL_SERVICES:-1}" == "1" ]]; then
+  BUILD_SERVICES="$ALL_SERVICES"
+else
+  BUILD_SERVICES="${BUILD_SERVICES:-$ALL_SERVICES}"
+fi
+
+log "compose=$COMPOSE_FILE  build=[$BUILD_SERVICES]  force-recreate=all"
 
 log "构建镜像: $BUILD_SERVICES"
 # shellcheck disable=SC2086
 compose build $BUILD_SERVICES
 
-log "重启服务..."
-compose up -d --remove-orphans
+log "强制重建并重启全部服务（含 web）..."
+# --force-recreate：即使镜像 tag 未变也换新容器，避免旧 web 残留
+compose up -d --force-recreate --remove-orphans
 
 log "等待健康检查（最长约 90s）..."
 if wait_healthy 18; then
   compose ps
   log "monitor/api 健康检查通过"
 
+  # 确认 web 容器在跑且能响应登录页
+  if ! compose ps --status running --services 2>/dev/null | grep -qx web; then
+    # 旧版 compose 无 --status 时退回 docker ps
+    if ! docker ps --format '{{.Names}}' | grep -q 'binance-pump-dashboard'; then
+      die "web 服务未在运行（总览 UI 不会更新）"
+    fi
+  fi
+  if curl -sf -m 8 "http://127.0.0.1:${WEB_PORT:-3000}/login" >/dev/null 2>&1; then
+    log "web :${WEB_PORT:-3000}/login OK"
+  else
+    log "WARN: web :${WEB_PORT:-3000}/login 无响应，请查: docker compose -f ${COMPOSE_FILE} logs web --tail 50"
+  fi
+
   # 轻量提示：本机 :3000 正常但 443 /login 异常时，对外 HTTPS 仍可能挂
-  # （见 deploy/nginx/realmanyu.com.conf 与 deploy/setup_https.sh）
   if curl -sf -m 5 "http://127.0.0.1:${WEB_PORT:-3000}/login" >/dev/null 2>&1; then
     login443="$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/login" -H "Host: ${HTTPS_DOMAIN:-realmanyu.com}" 2>/dev/null || echo 000)"
     if [[ "$login443" != "200" && "$login443" != "000" ]]; then
@@ -78,9 +100,9 @@ if wait_healthy 18; then
     fi
   fi
 
-  log "部署成功"
+  log "部署成功（monitor + api + web 已重建）"
   exit 0
 fi
 
 compose ps || true
-die "健康检查失败。请查日志: docker compose -f ${COMPOSE_FILE} logs monitor api --tail 100"
+die "健康检查失败。请查日志: docker compose -f ${COMPOSE_FILE} logs monitor api web --tail 100"

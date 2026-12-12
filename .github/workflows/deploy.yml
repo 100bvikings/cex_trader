@@ -1,5 +1,5 @@
 # 合并 / 推送到 main 时自动部署到 VPS：
-#   SSH → git pull → docker compose build monitor api web → up -d → 健康检查
+#   SSH → git pull → 重建并强制重启全部服务（monitor + api + web）→ 健康检查
 #
 # 需要的 Repository secrets（Settings → Secrets and variables → Actions）：
 #   VPS_HOST         VPS IP 或域名（如 realmanyu.com）
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Deploy to VPS over SSH
         env:
@@ -53,4 +53,5 @@ jobs:
              git checkout main
              git pull --ff-only origin main
              chmod +x deploy/remote_deploy.sh
-             ./deploy/remote_deploy.sh"
+             # 强制全量：忽略 VPS .env 里可能存在的 BUILD_SERVICES=monitor api
+             DEPLOY_ALL_SERVICES=1 ./deploy/remote_deploy.sh"
