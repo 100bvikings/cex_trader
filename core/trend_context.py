@@ -118,11 +118,15 @@ def allow_long(
         kind=str(mtf.get("trend_ma_kind", "sma")),
     )
     if style == "scalp":
-        # 快反弹可略宽松，但强下跌趋势中缩小/仍允许（由仓位倍数控制）
-        if htf == "DOWN" and not mtf.get("scalp_allow_against_htf", True):
+        # 快反弹默认也不得逆 4h 大趋势（今日 SCALP_REBOUND 全亏）
+        if htf == "DOWN" and not mtf.get("scalp_allow_against_htf", False):
             return False, "4h下跌禁多(含快反弹)"
         return True, htf
-    if mtf.get("require_htf_align", True) and htf == "DOWN":
+    # 结构单：默认要求 4h 明确上行；RANGE 也会出大量「开完即 MA 失效」
+    if mtf.get("structure_require_htf_trend", True):
+        if htf != "UP":
+            return False, f"4h非上行禁结构做多({htf})"
+    elif mtf.get("require_htf_align", True) and htf == "DOWN":
         return False, "4h下跌趋势禁结构做多"
     return True, htf
 
@@ -148,9 +152,12 @@ def allow_short(
         kind=str(mtf.get("trend_ma_kind", "sma")),
     )
     if style == "scalp":
-        if htf == "UP" and not mtf.get("scalp_allow_against_htf", True):
+        if htf == "UP" and not mtf.get("scalp_allow_against_htf", False):
             return False, "4h上涨禁空(含快回撤空)"
         return True, htf
-    if mtf.get("require_htf_align", True) and htf == "UP":
+    if mtf.get("structure_require_htf_trend", True):
+        if htf != "DOWN":
+            return False, f"4h非下行禁结构做空({htf})"
+    elif mtf.get("require_htf_align", True) and htf == "UP":
         return False, "4h上涨趋势禁结构做空"
     return True, htf

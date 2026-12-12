@@ -412,11 +412,14 @@ def evaluate_profit_actions(
     )
     if ladder:
         actions.append(ladder)
-    core = evaluate_core_trend_exit(
-        candles, side=side, pnl_pct=pnl_pct, config=config
-    )
-    if core:
-        actions.append(core)
+    core_grace = float(style.get("core_exit_min_hold_minutes", 20) or 0)
+    allow_core = hold_minutes is None or float(hold_minutes) >= core_grace
+    if allow_core:
+        core = evaluate_core_trend_exit(
+            candles, side=side, pnl_pct=pnl_pct, config=config
+        )
+        if core:
+            actions.append(core)
     return actions
 
 

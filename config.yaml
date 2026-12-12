@@ -344,9 +344,12 @@ trading:
     trend_interval: 4h
     entry_interval: 1h
     require_htf_align: true
+    # 结构单须 4h 明确同向（UP 才做多 / DOWN 才做空）；禁止 RANGE 凑开仓
+    structure_require_htf_trend: true
     block_top_long: true
     block_bottom_short: false
-    scalp_allow_against_htf: true
+    # scalp 也不得逆 4h 大趋势
+    scalp_allow_against_htf: false
     allow_htf_alone_entry: false
     trend_ma_period: 25
     trend_ma_kind: sma
@@ -403,6 +406,8 @@ trading:
       trailing_after_partial_pct: 5
       core_exit_require_ma_and_pattern: true
       core_exit_min_pnl_pct: -1
+      # 开仓后宽限期，避免立刻被 CORE_TREND_EXIT 砍掉
+      core_exit_min_hold_minutes: 20
       core_ma_period: 25
       core_ma_kind: sma
       spike_scalp:
@@ -554,6 +559,9 @@ trading:
         kind: sma
         break_tol_pct: 0.3
         kline_limit: 80
+        # 开仓前若已失效则不开；开仓后 20 分钟内不因 MA 失效平仓
+        reject_entry_if_invalid: true
+        min_hold_minutes: 20
   live:
     enabled: false
     api_key: ''

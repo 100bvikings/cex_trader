@@ -176,7 +176,13 @@ def evaluate_futures_positions(
             peak_pnl = (peak - entry) / entry * 100 if entry > 0 else 0.0
 
         if hard:
-            if ma_inv_enabled and reason is None:
+            # 开仓宽限期：给 1h 结构单喘息，避免开完当根就被 MA 失效砍掉
+            ma_grace = float(ma_inv.get("min_hold_minutes", 20) or 0)
+            if (
+                ma_inv_enabled
+                and reason is None
+                and hold_minutes >= ma_grace
+            ):
                 try:
                     iv = str(ma_inv.get("interval", "1h"))
                     limit = int(ma_inv.get("kline_limit", 80))

@@ -5,9 +5,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from core.indicators import ma_invalidated
 from core.models import Candle
 from core.patterns.builtin import detect_patterns
 from core.trend_context import allow_long, allow_short
+
+
+def _scalp_blocked_by_ma(candles: list[Candle], *, side: str, config: dict) -> bool:
+    risk = (
+        (config.get("trading") or {})
+        .get("futures_paper", {})
+        .get("risk", {})
+        or {}
+    )
+    ma_inv = risk.get("ma_invalidation") or {}
+    if not bool(ma_inv.get("enabled", True)):
+        return False
+    if not bool(ma_inv.get("reject_entry_if_invalid", True)):
+        return False
+    return ma_invalidated(
+        candles,
+        side=side,
+        period=int(ma_inv.get("period", 25)),
+        kind=str(ma_inv.get("kind", "sma")),
+        break_tol_pct=float(ma_inv.get("break_tol_pct", 0.3)),
+    )
 
 Side = Literal["LONG", "SHORT"]
 
@@ -86,6 +108,8 @@ def detect_rebound_long(
     )
     if not ok:
         return None
+    if _scalp_blocked_by_ma(candles, side="LONG", config=config):
+        return None
     pat = bull[0].pattern_id
     return ScalpIntent(
         side="LONG",
@@ -132,6 +156,8 @@ def detect_exhaustion_short(
         style="scalp",
     )
     if not ok:
+        return None
+    if _scalp_blocked_by_ma(candles, side="SHORT", config=config):
         return None
     pat = bear[0].pattern_id
     return ScalpIntent(
