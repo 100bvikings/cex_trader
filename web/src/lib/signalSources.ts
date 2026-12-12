@@ -30,12 +30,18 @@ const LABELS: Record<string, { zh: string; short: string }> = {
   upbit_listing: { zh: "Upbit上币公告", short: "Upbit上币" },
 };
 
-export function signalSourceLabel(sourceId?: string | null, fallbackType?: string): string {
+export function signalSourceLabel(
+  sourceId?: string | null,
+  fallbackType?: string | null,
+): string {
   const id = (sourceId || "").trim() || inferSignalSource(fallbackType);
   return LABELS[id]?.short || LABELS[id]?.zh || id || "未知";
 }
 
-export function signalSourceFullLabel(sourceId?: string | null, fallbackType?: string): string {
+export function signalSourceFullLabel(
+  sourceId?: string | null,
+  fallbackType?: string | null,
+): string {
   const id = (sourceId || "").trim() || inferSignalSource(fallbackType);
   return LABELS[id]?.zh || id || "未知信号源";
 }
