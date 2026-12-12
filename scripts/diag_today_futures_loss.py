@@ -293,25 +293,28 @@ def main() -> None:
     tables = {r["name"] for r in rows("SELECT name FROM sqlite_master WHERE type='table'")}
     if "strategy_events" in tables:
         print("\n=== strategy_events today (sample)")
-        evs = rows(
-            """
-            SELECT * FROM strategy_events
-            WHERE ts >= ? AND ts < ?
-            ORDER BY ts DESC LIMIT 40
-            """,
-            (start_utc.isoformat(), end_utc.isoformat()),
-        )
-        if not evs:
-            # try created_at / timestamp column variants via SELECT *
-            evs = rows(
-                """
-                SELECT * FROM strategy_events
-                ORDER BY rowid DESC LIMIT 5
-                """
+        try:
+            ev_cols = [r["name"] for r in rows("PRAGMA table_info(strategy_events)")]
+            print("strategy_events cols:", ev_cols)
+            ts_col = next(
+                (c for c in ("created_at", "timestamp", "ts", "event_time", "time") if c in ev_cols),
+                None,
             )
-            print("recent strategy_events cols:", list(evs[0].keys()) if evs else [])
-        for e in evs[:40]:
-            print(" ", {k: e[k] for k in list(e.keys())[:12]})
+            if ts_col:
+                evs = rows(
+                    f"""
+                    SELECT * FROM strategy_events
+                    WHERE {ts_col} >= ? AND {ts_col} < ?
+                    ORDER BY rowid DESC LIMIT 40
+                    """,
+                    (start_utc.isoformat(), end_utc.isoformat()),
+                )
+            else:
+                evs = rows("SELECT * FROM strategy_events ORDER BY rowid DESC LIMIT 20")
+            for e in evs[:40]:
+                print(" ", {k: e[k] for k in list(e.keys())[:12]})
+        except Exception as exc:
+            print("strategy_events read fail:", exc)
 
     # Config knobs snapshot from file if present
     for cfg_path in (Path("/app/config.yaml"), Path("config.yaml")):
