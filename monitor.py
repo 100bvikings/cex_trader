@@ -64,6 +64,7 @@ from runtime.state_store import (
     load_resonance,
     save_monitor_stats,
     save_resonance,
+    save_signal_sources,
     set_venue_runtime_state,
 )
 from trading.live_futures import LiveFuturesExecutor
@@ -186,6 +187,11 @@ class LiveMonitor:
         with self.db.session() as conn:
             save_resonance(self.db, conn, self.resonance)
             save_monitor_stats(self.db, conn, self.state.stats)
+            # 只读 API 总览无 monitor_ref，靠库快照展示信号源状态
+            try:
+                save_signal_sources(self.db, conn, self.signal_sources.statuses())
+            except Exception as exc:
+                logger.debug("persist signal_sources failed: %s", exc)
             set_venue_runtime_state(
                 self.db,
                 conn,
@@ -741,6 +747,12 @@ class LiveMonitor:
             )
         except Exception as exc:
             logger.warning("Initial exchange position reconcile failed: %s", exc)
+
+        # 启动即写入信号源快照，避免只读 API 总览空白等待首轮 persist_loop
+        try:
+            self._persist_runtime_state()
+        except Exception as exc:
+            logger.debug("Initial runtime persist failed: %s", exc)
 
         ws = BinanceWSClient(
             self.scan.on_ticker,

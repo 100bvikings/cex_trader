@@ -99,7 +99,9 @@ def build_dashboard_summary(
             conn, run_id="live", wallet="usdt_m"
         )
 
-    health = monitor_ref.health() if monitor_ref else {}
+    from api.monitor_status import resolve_monitor_status
+
+    health = resolve_monitor_status(db, config, monitor_ref=monitor_ref)
     aggressive = bool(monitor_ref and getattr(monitor_ref, "aggressive", False))
     cfg = effective_config(config, aggressive=aggressive)
     trading = cfg.get("trading", {})
