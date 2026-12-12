@@ -626,6 +626,8 @@ runtime:
   api_mode: external
   internal_api_port: 8081
   monitor_internal_url: http://monitor:8081
+  # 只读 API 拉信号源状态：优先此健康口，失败则读库快照
+  monitor_health_url: http://monitor:8080/health
   event_forward_url: http://api:8000/internal/events
 dashboard:
   enabled: true

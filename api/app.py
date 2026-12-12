@@ -169,21 +169,15 @@ def create_app(
         tmode = resolve_trading_mode(_config)
         label = trading_mode_label(tmode)
         venues = build_venues_list(_config)
-        if _monitor_ref:
-            payload = dict(_monitor_ref.health())
-            payload.setdefault("trading_mode", tmode)
-            payload["trading_mode_label"] = label
-            payload["venues"] = venues["items"]
-            return payload
-        mode = "api-readonly" if _read_only else "api-only"
-        return {
-            "status": "ok",
-            "mode": mode,
-            "trading_mode": tmode,
-            "trading_mode_label": label,
-            "venues": venues["items"],
-            "signal_sources": [],
-        }
+        from api.monitor_status import resolve_monitor_status
+
+        payload = resolve_monitor_status(_db, _config, monitor_ref=_monitor_ref)
+        payload.setdefault("trading_mode", tmode)
+        payload["trading_mode_label"] = label
+        payload["venues"] = venues["items"]
+        if _monitor_ref is None:
+            payload.setdefault("mode", "api-readonly" if _read_only else "api-only")
+        return payload
 
     @app.get("/api/venues")
     async def api_venues():

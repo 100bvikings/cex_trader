@@ -65,6 +65,56 @@ def test_force_open_policy() -> None:
     assert "不开仓" in (up.status().force_open_label_zh or "")
 
 
+def test_signal_sources_runtime_snapshot_and_api_resolve() -> None:
+    """只读 API 无 monitor_ref 时，仍能从库快照拿到信号源列表。"""
+    from api.monitor_status import placeholder_signal_sources, resolve_monitor_status
+    from runtime.state_store import load_signal_sources, save_signal_sources
+
+    ph = placeholder_signal_sources()
+    assert len(ph) == 2
+    assert {x["id"] for x in ph} == {"binance_market", "upbit_listing"}
+
+    with tempfile.TemporaryDirectory() as td:
+        db = Database(str(Path(td) / "t.db"))
+        items = [
+            {
+                "id": "binance_market",
+                "name": "binance_market",
+                "name_zh": "币安K线行情",
+                "short_zh": "币安行情",
+                "status": "ok",
+                "detail": "行情正常",
+                "force_open": False,
+                "force_open_label_zh": "条件开仓",
+            },
+            {
+                "id": "upbit_listing",
+                "name": "upbit_listing",
+                "name_zh": "Upbit上币公告",
+                "short_zh": "Upbit上币",
+                "status": "degraded",
+                "detail": "CMS 403",
+                "force_open": True,
+                "force_open_side": "LONG",
+                "force_open_label_zh": "强制开LONG",
+            },
+        ]
+        with db.session() as conn:
+            save_signal_sources(db, conn, items)
+            loaded = load_signal_sources(db, conn)
+        assert loaded and loaded[0]["status"] == "ok"
+
+        # 模拟只读 API：无 monitor_ref、健康口不可达 → 读库
+        status = resolve_monitor_status(
+            db,
+            {"runtime": {"monitor_health_url": "http://127.0.0.1:1/health"}},
+            monitor_ref=None,
+        )
+        assert status["signal_sources"][0]["id"] == "binance_market"
+        assert status["signal_sources"][0]["status"] == "ok"
+        assert status["signal_sources"][1]["status"] == "degraded"
+
+
 def test_alert_source_persist_and_infer() -> None:
     with tempfile.TemporaryDirectory() as td:
         db = Database(str(Path(td) / "t.db"))
@@ -113,6 +163,7 @@ def main() -> None:
     test_binance_status()
     test_upbit_degraded_when_cms_down_social_ok()
     test_force_open_policy()
+    test_signal_sources_runtime_snapshot_and_api_resolve()
     test_alert_source_persist_and_infer()
     print("test_signal_sources: OK")
 

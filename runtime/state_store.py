@@ -120,3 +120,22 @@ def save_monitor_stats(db: Any, conn: Any, stats: dict[str, Any]) -> None:
 
 def load_monitor_stats(db: Any, conn: Any) -> dict[str, Any] | None:
     return db.get_runtime_state(conn, "monitor_stats")
+
+
+def save_signal_sources(db: Any, conn: Any, sources: list[dict[str, Any]]) -> None:
+    """供只读 API 总览展示；monitor 定期写入。"""
+    db.set_runtime_state(
+        conn,
+        "signal_sources",
+        {"items": list(sources or []), "updated_at": datetime.now().isoformat()},
+    )
+
+
+def load_signal_sources(db: Any, conn: Any) -> list[dict[str, Any]] | None:
+    data = db.get_runtime_state(conn, "signal_sources")
+    if not isinstance(data, dict):
+        return None
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return None
+    return [x for x in items if isinstance(x, dict)]
