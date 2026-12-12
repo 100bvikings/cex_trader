@@ -38,7 +38,7 @@ Event forward: monitor → POST api:8000/internal/events → WS 客户端
 
 ```
 push main → Actions SSH 到 VPS
-         → git pull --ff-only origin main
+         → git reset --hard origin/main（丢掉 VPS 脏文件，保留 .env/data/logs）
          → DEPLOY_ALL_SERVICES=1 ./deploy/remote_deploy.sh
               → docker compose build monitor api web
               → docker compose up -d --force-recreate（全部服务）
@@ -48,6 +48,8 @@ push main → Actions SSH 到 VPS
 默认在 **VPS 本机 build**（`docker-compose.yml`）并**强制重建重启全部服务**（monitor + api + web）。  
 `.env` 里的 `BUILD_SERVICES=monitor api` **不再**影响合并后自动部署（避免漏掉 web）。  
 仅手动调试后端时可：`DEPLOY_ALL_SERVICES=0 BUILD_SERVICES="monitor api" ./deploy/remote_deploy.sh`。
+
+> 若 Deploy 日志出现 `local changes would be overwritten by merge`，说明旧流程被 VPS 脏工作树挡住；现行 workflow 已改为 `reset --hard` + `git clean`（不删 `.env` / `data` / `logs`）。
 
 ### 0.1 一次性配置（配好后 merge 就会自动部署）
 

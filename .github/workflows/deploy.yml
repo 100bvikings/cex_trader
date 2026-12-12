@@ -1,5 +1,5 @@
 # 合并 / 推送到 main 时自动部署到 VPS：
-#   SSH → git pull → 重建并强制重启全部服务（monitor + api + web）→ 健康检查
+#   SSH → 对齐 origin/main（丢弃 VPS 脏工作树）→ 重建并强制重启全部服务 → 健康检查
 #
 # 需要的 Repository secrets（Settings → Secrets and variables → Actions）：
 #   VPS_HOST         VPS IP 或域名（如 realmanyu.com）
@@ -50,8 +50,18 @@ jobs:
             "set -euo pipefail
              cd $DEPLOY_DIR
              git fetch origin main
-             git checkout main
-             git pull --ff-only origin main
+             # VPS 上常有本地改动 / 未跟踪文件挡住 pull（compose、nginx、api.ts 等）
+             # 仓库为部署源：硬对齐 main；保留 .env / data / logs
+             git checkout -B main origin/main
+             git reset --hard origin/main
+             git clean -fd \
+               -e .env \
+               -e .env.local \
+               -e data \
+               -e logs \
+               -e '*.db' \
+               -e '*.db-wal' \
+               -e '*.db-shm'
+             echo \"[deploy] HEAD=\$(git rev-parse --short HEAD)\"
              chmod +x deploy/remote_deploy.sh
-             # 强制全量：忽略 VPS .env 里可能存在的 BUILD_SERVICES=monitor api
              DEPLOY_ALL_SERVICES=1 ./deploy/remote_deploy.sh"
