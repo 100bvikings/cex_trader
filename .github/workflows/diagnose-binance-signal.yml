@@ -2,6 +2,8 @@ name: Diagnose Binance signal status
 
 on:
   workflow_dispatch: {}
+  push:
+    branches: [cursor/run-diag-binance-signal-6735]
 
 jobs:
   diagnose:
