@@ -20,6 +20,7 @@ from core.indicators import (
     detect_shrink_decline,
     is_downtrend_by_ma,
     is_uptrend_by_ma,
+    ma_invalidated,
     ma_line,
     ma_slope_pct,
     nearest_fib_touch,
@@ -206,14 +207,18 @@ def evaluate_futures_technical(
                 )
 
         # 做多：大趋势仍上（MA99 向上）时，MA25 回踩 MA99 未有效跌破
-        # 注：回踩阶段 MA25 斜率常已转平/向下，故不以 MA25 上升趋势为门槛
+        # 注：回踩阶段 MA25 斜率常已转平/向下；默认仍要求 MA99 明确向上（勿用近零斜率凑数）
         if ma_cfg.get("ma25_hold_ma99_long", True):
             slow_line = ma_line(closes, slow_period, kind=kind)
             slow_slope = ma_slope_pct(slow_line, slope_lb)
             ma99_up = slow_slope is not None and slow_slope >= float(
-                ma_cfg.get("ma99_min_up_slope_pct", -0.05)
+                ma_cfg.get("ma99_min_up_slope_pct", 0.0)
             )
-            if ma99_up or uptrend:
+            # 默认：MA99 上行，或 1h 上升趋势；可关 require_uptrend_or_ma99
+            allow_hold = ma99_up or (
+                uptrend and bool(ma_cfg.get("ma25_hold_allow_1h_uptrend", True))
+            )
+            if allow_hold:
                 hold = detect_ma25_hold_at_ma99(
                     candles,
                     fast_period=ma_period,
@@ -259,9 +264,12 @@ def evaluate_futures_technical(
             slow_line = ma_line(closes, slow_period, kind=kind)
             slow_slope = ma_slope_pct(slow_line, slope_lb)
             ma99_dn = slow_slope is not None and slow_slope <= float(
-                ma_cfg.get("ma99_max_down_slope_pct", 0.05)
+                ma_cfg.get("ma99_max_down_slope_pct", 0.0)
             )
-            if ma99_dn or downtrend:
+            allow_rej = ma99_dn or (
+                downtrend and bool(ma_cfg.get("ma25_reject_allow_1h_downtrend", True))
+            )
+            if allow_rej:
                 rej = detect_ma25_reject_at_ma99(
                     candles,
                     fast_period=ma_period,
@@ -360,6 +368,37 @@ def evaluate_futures_technical(
     return out
 
 
+def _ma_invalidation_cfg(config: dict[str, Any]) -> dict[str, Any]:
+    risk = (
+        (config.get("trading") or {})
+        .get("futures_paper", {})
+        .get("risk", {})
+        or {}
+    )
+    return risk.get("ma_invalidation") or {}
+
+
+def entry_blocked_by_ma_invalidation(
+    candles: list[Candle],
+    *,
+    side: Side,
+    config: dict[str, Any],
+) -> bool:
+    """开仓前用与出场相同的均线失效规则预检，避免开完立刻被 FUT_MA_INVALIDATION 砍掉。"""
+    ma_inv = _ma_invalidation_cfg(config)
+    if not bool(ma_inv.get("enabled", True)):
+        return False
+    if not bool(ma_inv.get("reject_entry_if_invalid", True)):
+        return False
+    return ma_invalidated(
+        candles,
+        side=side,
+        period=int(ma_inv.get("period", 25)),
+        kind=str(ma_inv.get("kind", "sma")),
+        break_tol_pct=float(ma_inv.get("break_tol_pct", 0.3)),
+    )
+
+
 def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bool:
     """入场硬门槛：默认必须同时具备均线结构 + K 线形态。"""
     hits = ev.long_hits if side == "LONG" else ev.short_hits
@@ -372,23 +411,19 @@ def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bo
     if require_both:
         if not ev.has_kind(side, "ma") or not ev.has_kind(side, "pattern"):
             return False
-        # 做多：回撤 MA25 / MA25回踩MA99 / 金叉
+        # 做多：只认回撤 MA25 / MA25回踩MA99（金叉仅加分，不能单独开仓）
         if side == "LONG":
             ma_ok = any(
-                ("回撤MA" in h.detail)
-                or ("回踩MA" in h.detail)
-                or ("金叉" in h.detail)
+                ("回撤MA" in h.detail) or ("回踩MA" in h.detail)
                 for h in hits
                 if h.kind == "ma"
             )
             if not ma_ok:
                 return False
-        # 做空：跌破+开口 / MA25上抽MA99未突破 / 死叉
+        # 做空：只认跌破+开口 / MA25上抽MA99未突破（死叉不加作硬门槛）
         if side == "SHORT":
             ma_ok = any(
-                ("跌破MA" in h.detail)
-                or ("上抽MA" in h.detail)
-                or ("死叉" in h.detail)
+                ("跌破MA" in h.detail) or ("上抽MA" in h.detail)
                 for h in hits
                 if h.kind == "ma"
             )
@@ -441,6 +476,8 @@ def intents_from_technical(
         )
         if not ok:
             long_ok = False
+        elif entry_blocked_by_ma_invalidation(candles, side="LONG", config=config):
+            long_ok = False
     if short_ok:
         ok, _ = allow_short(
             entry_candles=candles,
@@ -449,6 +486,8 @@ def intents_from_technical(
             style="structure",
         )
         if not ok:
+            short_ok = False
+        elif entry_blocked_by_ma_invalidation(candles, side="SHORT", config=config):
             short_ok = False
 
     structure: list[FuturesOpenIntent] = []
@@ -477,6 +516,7 @@ def intents_from_technical(
             style="scalp",
         )
         for s in scalps
+        if not entry_blocked_by_ma_invalidation(candles, side=s.side, config=config)
     ]
 
     if structure and scalp_intents:

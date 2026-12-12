@@ -18,6 +18,7 @@ from core.indicators import (
     detect_ema_death_cross,
     detect_ema_golden_cross,
     detect_shrink_decline,
+    ma_line,
     nearest_fib_touch,
 )
 from core.models import Candle
@@ -331,6 +332,17 @@ def test_ma25_ma99_intents() -> None:
         },
     }
 
+    # 开仓前 MA 失效拦截与出场共用 MA25：收盘须站在 MA25 上方
+    config["trading"]["futures_paper"]["risk"] = {
+        "ma_invalidation": {
+            "enabled": True,
+            "reject_entry_if_invalid": True,
+            "period": 25,
+            "kind": "sma",
+            "break_tol_pct": 0.3,
+        }
+    }
+
     long_cs = []
     for i in range(140):
         if i < 90:
@@ -338,9 +350,12 @@ def test_ma25_ma99_intents() -> None:
         else:
             px = 80 + 90 * 0.55 - (i - 90) * 0.25
         long_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i, vol=100))
-    # 长下影看涨
-    last = long_cs[-1].close
-    long_cs.append(_c(last, last + 0.2, last - 1.5, last + 0.1, t=200, vol=100))
+    closes = np.array([c.close for c in long_cs], dtype=float)
+    ma25 = float(ma_line(closes, 25)[-1])
+    # 长下影看涨，但收盘仍在 MA25 上方（否则会被 entry MA 失效拦截）
+    long_cs.append(
+        _c(ma25 + 0.4, ma25 + 0.5, ma25 - 1.2, ma25 + 0.35, t=200, vol=100)
+    )
     intents = intents_from_technical(long_cs, config, symbol="TESTUSDT")
     assert intents and intents[0].side == "LONG"
 
@@ -351,8 +366,12 @@ def test_ma25_ma99_intents() -> None:
         else:
             px = 160 - 90 * 0.55 + (i - 90) * 0.25
         short_cs.append(_c(px, px + 0.3, px - 0.3, px, t=i, vol=100))
-    last = short_cs[-1].close
-    short_cs.append(_c(last, last + 1.5, last - 0.2, last - 0.1, t=200, vol=100))
+    closes_s = np.array([c.close for c in short_cs], dtype=float)
+    ma25_s = float(ma_line(closes_s, 25)[-1])
+    # 长上影看跌，收盘仍在 MA25 下方
+    short_cs.append(
+        _c(ma25_s - 0.4, ma25_s + 1.2, ma25_s - 0.5, ma25_s - 0.35, t=200, vol=100)
+    )
     intents_s = intents_from_technical(short_cs, config, symbol="TESTUSDT")
     assert intents_s and intents_s[0].side == "SHORT"
 

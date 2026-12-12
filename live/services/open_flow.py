@@ -687,7 +687,6 @@ class OpenFlowService:
         last = self._h.state.futures_tech_last.get(symbol)
         if last and (now - last).total_seconds() < cooldown * 60:
             return
-        self._h.state.futures_tech_last[symbol] = now
         # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
         intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
         entry_iv = str(intervals[0])
@@ -707,6 +706,8 @@ class OpenFlowService:
             return
         if len(candles) < 40:
             return
+        # 仅在成功拉到 K 线后再记冷却，避免空转烧掉评估窗口
+        self._h.state.futures_tech_last[symbol] = now
         intents = intents_from_technical(
             candles,
             self._h.config,
