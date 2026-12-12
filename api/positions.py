@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from api.portfolio import resolve_mark_prices
+from trading.mark_prices import resolve_mark_prices
 from binance.rest_client import BinanceRestClient
 from notifier.telegram import notify_trade
 
