@@ -573,7 +573,11 @@ telegram:
   notify_trades: true
 websocket:
   reconnect_delay_seconds: 5
-  futures_url: wss://fstream.binance.com/ws/!ticker@arr
+  # 部分机房对 fstream.binance.com 握手成功但不推送；默认用 binancefuture 镜像
+  recv_timeout_seconds: 20
+  futures_url: wss://fstream.binancefuture.com/ws/!ticker@arr
+  futures_fallback_urls:
+    - wss://fstream.binance.com/ws/!ticker@arr
 runtime:
   db_path: data/trades.db
   log_dir: logs

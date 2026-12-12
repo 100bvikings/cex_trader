@@ -754,11 +754,20 @@ class LiveMonitor:
         except Exception as exc:
             logger.debug("Initial runtime persist failed: %s", exc)
 
+        ws_cfg = self.config.get("websocket") or {}
+        fut_fallbacks = ws_cfg.get("futures_fallback_urls")
+        if isinstance(fut_fallbacks, str):
+            fut_fallbacks = [fut_fallbacks]
         ws = BinanceWSClient(
             self.scan.on_ticker,
             # 强制关闭现货 WS；仅订阅币安合约
             spot_enabled=False,
             futures_enabled=self.config.get("markets", {}).get("usdt_m", {}).get("enabled", True),
+            reconnect_delay=float(ws_cfg.get("reconnect_delay_seconds", 5) or 5),
+            recv_timeout=float(ws_cfg.get("recv_timeout_seconds", 20) or 20),
+            futures_url=str(ws_cfg.get("futures_url") or "").strip() or None,
+            futures_fallback_urls=fut_fallbacks,
+            on_stream_error=self.binance_market_source.note_error,
         )
         stop = asyncio.Event()
         GracefulShutdown(lambda: (self._persist_runtime_state(), stop.set()))
