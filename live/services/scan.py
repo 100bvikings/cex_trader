@@ -34,7 +34,7 @@ class ScanService:
         self._h = host
 
     async def on_ticker(self, ticker: dict, market: str) -> None:
-        self._h._stats["tickers"] += 1
+        self._h.state.stats["tickers"] += 1
         self._h.binance_market_source.note_ticker()
         # 现货 WS 已关闭；若仍收到 spot 推送则直接丢弃
         if market == "spot":
@@ -44,7 +44,7 @@ class ScanService:
             return
         price = float(ticker.get("c", 0) or 0)
         # 衰竭开空：即使未达泵阈值，也跟踪已记录的泵币价格
-        if market == "usdt_m" and sym in self._h._futures_pump_store and price > 0:
+        if market == "usdt_m" and sym in self._h.state.futures_pump_store and price > 0:
             await self._h.open_flow.maybe_open_short_exhaustion(sym, price)
 
         w = self._h.windows.update_from_ticker(ticker)
@@ -58,7 +58,7 @@ class ScanService:
         try:
             qvol = float(ticker.get("q", 0) or 0)
             if qvol > 0:
-                self._h._volume_cache[sym] = qvol
+                self._h.state.volume_cache[sym] = qvol
         except (TypeError, ValueError):
             qvol = 0.0
 
@@ -67,7 +67,7 @@ class ScanService:
             await self._h.open_flow.maybe_open_futures_technical(
                 sym,
                 price,
-                quote_volume_24h=qvol or self._h._volume_cache.get(sym),
+                quote_volume_24h=qvol or self._h.state.volume_cache.get(sym),
                 change_1m_pct=chg_1m,
                 change_5m_pct=chg_5m,
             )
@@ -75,7 +75,7 @@ class ScanService:
         if chg_1m < th_1m and chg_5m < th_5m:
             return
 
-        await self.analyze_symbol(sym, mkt, price, quote_volume_24h=self._h._volume_cache.get(sym))
+        await self.analyze_symbol(sym, mkt, price, quote_volume_24h=self._h.state.volume_cache.get(sym))
 
     async def analyze_symbol(
         self,
@@ -128,8 +128,8 @@ class ScanService:
             # 板块轮动：更新板块热度，热点板块加分
             sec = sector_of_symbol(symbol)
             chg24 = float(metrics.change_24h_pct or 0)
-            prev = float(self._h._sector_heat.get(sec, chg24))
-            self._h._sector_heat[sec] = prev * 0.7 + chg24 * 0.3
+            prev = float(self._h.state.sector_heat.get(sec, chg24))
+            self._h.state.sector_heat[sec] = prev * 0.7 + chg24 * 0.3
             rot = (
                 self._h.config.get("trading", {})
                 .get("profit_management", {})
@@ -137,7 +137,7 @@ class ScanService:
                 or {}
             )
             if rot.get("enabled", True):
-                ranked = sorted(self._h._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
+                ranked = sorted(self._h.state.sector_heat.items(), key=lambda kv: kv[1], reverse=True)
                 hot = [
                     k
                     for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
@@ -191,7 +191,7 @@ class ScanService:
                     route.reason,
                     signal.venues_seen,
                 )
-            self._h._stats["alerts"] += 1
+            self._h.state.stats["alerts"] += 1
             bal = self._h.paper.get_balance()
             notify_signal(signal, self._h.config, bal)
             alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
@@ -266,7 +266,7 @@ class ScanService:
                 continue
             if price <= 0 or vol < min_vol or chg < min_chg:
                 continue
-            self._h._volume_cache[sym] = vol
+            self._h.state.volume_cache[sym] = vol
             candidates.append((chg, sym, vol))
 
         candidates.sort(reverse=True)
@@ -275,10 +275,10 @@ class ScanService:
         key_prefix = f"{market.value}:"
         for chg, sym, vol in candidates[:top_n]:
             cool_key = key_prefix + sym
-            last = self._h._gainer_scan_ts.get(cool_key)
+            last = self._h.state.gainer_scan_ts.get(cool_key)
             if last and (now - last).total_seconds() < cooldown_min * 60:
                 continue
-            self._h._gainer_scan_ts[cool_key] = now
+            self._h.state.gainer_scan_ts[cool_key] = now
             scanned += 1
             logger.debug(
                 "Gainer scan %s: %s +%.1f%% vol=%.1fM",
@@ -384,7 +384,7 @@ class ScanService:
             sym = str(t.get("symbol", ""))
             if sym.endswith("USDT"):
                 try:
-                    self._h._volume_cache[sym] = float(t.get("quoteVolume") or 0)
+                    self._h.state.volume_cache[sym] = float(t.get("quoteVolume") or 0)
                 except (TypeError, ValueError):
                     pass
         trading_symbols = {

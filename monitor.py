@@ -49,6 +49,7 @@ from exchanges import (
     build_trading_clients,
 )
 from live.api_embed import build_monitor_api_app
+from live.state import MonitorState
 from live.services.listing import ListingService
 from live.services.notify import NotifyService
 from live.services.open_flow import OpenFlowService
@@ -79,12 +80,21 @@ logging.basicConfig(
 logger = logging.getLogger("monitor")
 
 class LiveMonitor:
+
+    @property
+    def config(self) -> dict:
+        return self.state.config
+
+    @config.setter
+    def config(self, value: dict) -> None:
+        self.state.replace_config(value)
+
     def __init__(self, config: dict, *, aggressive: bool = False, config_path: str | Path = "config.yaml") -> None:
         self.config_path = Path(config_path)
         self.aggressive = aggressive
         self.config_manager = ConfigManager(self.config_path, aggressive_cli=aggressive)
         self.config_manager.add_listener(self.apply_config)
-        self.config = config
+        self.state = MonitorState(config=config)
         bcfg = config["binance"]
         self.rest = BinanceRestClient(
             bcfg["spot_base_url"], bcfg["futures_base_url"], bcfg.get("request_delay", 0.05)
@@ -124,15 +134,6 @@ class LiveMonitor:
         self.windows = RollingWindowStore()
         self.resonance = ResonanceTracker.from_config(config)
         self.onchain = create_onchain_provider(config)
-        self._hot_symbols: set[str] = set()
-        self._volume_cache: dict[str, float] = {}
-        self._gainer_scan_ts: dict[str, datetime] = {}
-        self._symbol_pump_alerts: dict[str, dict] = {}
-        self._futures_pump_store: dict[str, dict] = {}
-        self._futures_tech_last: dict[str, datetime] = {}
-        self._sector_heat: dict[str, float] = {}
-        self._funding_last_slot: str | None = None
-        self._stats = {"tickers": 0, "alerts": 0, "started": datetime.now(timezone.utc).isoformat()}
         self._restore_runtime_state()
         # 组合根：装配应用服务（进程内端口注入，见 live/ports.py）
         self.notify = NotifyService(self)
@@ -168,45 +169,35 @@ class LiveMonitor:
 
     def _restore_runtime_state(self) -> None:
         with self.db.session() as conn:
-            stats = load_monitor_stats(self.db, conn)
-            if stats:
-                self._stats.update({k: stats[k] for k in ("tickers", "alerts") if k in stats})
+            self.state.apply_persisted_stats(load_monitor_stats(self.db, conn))
             load_resonance(self.db, conn, self.resonance)
             funding = get_venue_runtime_state(
                 self.db, conn, "futures_funding", exchange="binance"
             )
             if isinstance(funding, dict):
-                self._funding_last_slot = funding.get("last_slot")
+                self.state.funding_last_slot = funding.get("last_slot")
             pumps = get_venue_runtime_state(
                 self.db, conn, "futures_pump_store", exchange="binance"
             )
             if isinstance(pumps, dict):
-                self._futures_pump_store = pumps
+                self.state.futures_pump_store = pumps
 
     def _persist_runtime_state(self) -> None:
         with self.db.session() as conn:
             save_resonance(self.db, conn, self.resonance)
-            save_monitor_stats(self.db, conn, self._stats)
+            save_monitor_stats(self.db, conn, self.state.stats)
             set_venue_runtime_state(
                 self.db,
                 conn,
                 "futures_funding",
-                {"last_slot": self._funding_last_slot},
+                {"last_slot": self.state.funding_last_slot},
                 exchange="binance",
             )
-            # 序列化 datetime
-            serializable = {}
-            for sym, meta in self._futures_pump_store.items():
-                row = dict(meta)
-                t = row.get("time")
-                if isinstance(t, datetime):
-                    row["time"] = t.isoformat()
-                serializable[sym] = row
             set_venue_runtime_state(
                 self.db,
                 conn,
                 "futures_pump_store",
-                serializable,
+                self.state.pump_store_for_persist(),
                 exchange="binance",
             )
 
@@ -256,7 +247,7 @@ class LiveMonitor:
         if not filt.get("volume_filter_enabled", False):
             return True
         min_vol = float(filt.get("min_quote_volume_24h", 1_000_000))
-        vol = quote_volume_24h if quote_volume_24h is not None else self._volume_cache.get(symbol)
+        vol = quote_volume_24h if quote_volume_24h is not None else self.state.volume_cache.get(symbol)
         if vol is None:
             return True
         return vol >= min_vol
@@ -264,12 +255,12 @@ class LiveMonitor:
     def _liquidity_skip_reason(self, symbol: str, quote_volume_24h: float | None = None) -> str | None:
         if self._passes_liquidity(symbol, quote_volume_24h):
             return None
-        vol = quote_volume_24h or self._volume_cache.get(symbol, 0)
+        vol = quote_volume_24h or self.state.volume_cache.get(symbol, 0)
         min_vol = float(self._spot_volume_filter().get("min_quote_volume_24h", 1_000_000))
         return f"low liquidity ({vol/1e6:.2f}M < {min_vol/1e6:.1f}M 24h vol)"
 
     def _prior_alert_context(self, symbol: str, signal_time: datetime) -> tuple[float | None, float | None]:
-        prior = self._symbol_pump_alerts.get(symbol)
+        prior = self.state.symbol_pump_alerts.get(symbol)
         if not prior:
             return None, None
         prior_time = prior.get("time")
@@ -283,7 +274,7 @@ class LiveMonitor:
     def _record_pump_alert(self, symbol: str, signal_time: datetime, metrics) -> None:
         if metrics is None:
             return
-        self._symbol_pump_alerts[symbol] = {
+        self.state.symbol_pump_alerts[symbol] = {
             "time": signal_time,
             "chg_4h": float(getattr(metrics, "change_4h_pct", 0) or 0),
         }
@@ -312,9 +303,9 @@ class LiveMonitor:
         self._sync_upbit_source_flags()
         return {
             "status": "ok",
-            "tickers_processed": self._stats["tickers"],
-            "alerts": self._stats["alerts"],
-            "started": self._stats["started"],
+            "tickers_processed": self.state.stats["tickers"],
+            "alerts": self.state.stats["alerts"],
+            "started": self.state.stats["started"],
             "balance": self.paper.get_balance(),
             "wallets": self.exchange_wallets(),
             "trading_mode": trading_mode(self.config),

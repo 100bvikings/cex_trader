@@ -59,7 +59,7 @@ class PatrolService:
         if not self._h.alert_manager.should_emit(signal):
             return
 
-        self._h._stats["alerts"] += 1
+        self._h.state.stats["alerts"] += 1
         bal = self._h.paper.get_balance()
         notify_signal(signal, self._h.config, bal)
         alert_payload = {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
@@ -567,7 +567,7 @@ class PatrolService:
         if not positions:
             return
         now = datetime.now(timezone.utc)
-        ok, slot_key = should_settle_slot(now=now, last_settled_key=self._h._funding_last_slot)
+        ok, slot_key = should_settle_slot(now=now, last_settled_key=self._h.state.funding_last_slot)
         if not ok:
             return
         symbols = sorted({p["symbol"] for p in positions})
@@ -589,6 +589,6 @@ class PatrolService:
             settled = self._h.futures_paper.settle_funding(
                 conn, rates=rates, mark_prices=marks, timestamp=now, slot_key=slot_key
             )
-        self._h._funding_last_slot = slot_key
+        self._h.state.funding_last_slot = slot_key
         if settled:
             logger.info("Funding slot %s settled %d position(s)", slot_key, len(settled))

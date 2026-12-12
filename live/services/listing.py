@@ -190,7 +190,7 @@ class ListingService:
                     ),
                     signal_source="upbit_listing",
                 )
-                self._h._stats["alerts"] += 1
+                self._h.state.stats["alerts"] += 1
                 self._h.alert_manager.should_emit(signal)
                 attach_venue_to_signal(signal, self._h.exchange_router)
                 bal = self._h.paper.get_balance()
@@ -356,7 +356,7 @@ class ListingService:
         )
         if self._h.alert_manager.should_emit(signal):
             attach_venue_to_signal(signal, self._h.exchange_router)
-            self._h._stats["alerts"] += 1
+            self._h.state.stats["alerts"] += 1
             bal = self._h.paper.get_balance()
             notify_signal(signal, self._h.config, bal)
             self._h.notify.push_dashboard_event(

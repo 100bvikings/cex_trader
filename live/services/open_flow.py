@@ -173,7 +173,7 @@ class OpenFlowService:
         is_fut_alert = alert_type in ("PUMP_USDT_M", "RESONANCE") or market == Market.USDT_M
         if is_fut_alert:
             note_pump_for_short(
-                self._h._futures_pump_store,
+                self._h.state.futures_pump_store,
                 symbol=symbol,
                 price=price,
                 score=score.total,
@@ -424,7 +424,7 @@ class OpenFlowService:
         )
         if rot.get("enabled", True):
             sec = sector_of_symbol(symbol)
-            ranked = sorted(self._h._sector_heat.items(), key=lambda kv: kv[1], reverse=True)
+            ranked = sorted(self._h.state.sector_heat.items(), key=lambda kv: kv[1], reverse=True)
             hot = [
                 k
                 for k, v in ranked[: int(rot.get("top_n_sectors", 2))]
@@ -620,9 +620,9 @@ class OpenFlowService:
         if not self._h.futures_paper.enabled or price <= 0:
             return
         now = datetime.now(timezone.utc)
-        update_pump_peak(self._h._futures_pump_store, symbol, price)
+        update_pump_peak(self._h.state.futures_pump_store, symbol, price)
         # 回撤接近阈值时再拉 K 线打分，避免每个 ticker 打 API
-        prev = self._h._futures_pump_store.get(symbol)
+        prev = self._h.state.futures_pump_store.get(symbol)
         rsi_v: float | None = None
         bear = False
         if prev:
@@ -639,7 +639,7 @@ class OpenFlowService:
                 if pb >= need * 0.85:
                     rsi_v, bear = self.short_follow_confirm_hints(symbol)
         intent = check_short_exhaustion(
-            self._h._futures_pump_store,
+            self._h.state.futures_pump_store,
             symbol=symbol,
             price=price,
             now=now,
@@ -677,17 +677,17 @@ class OpenFlowService:
         min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
         min_move = float(tech.get("min_move_pct", 1.0))
         qvol = float(quote_volume_24h or 0)
-        tracked = symbol in self._h._futures_pump_store or symbol in self._h._hot_symbols
+        tracked = symbol in self._h.state.futures_pump_store or symbol in self._h.state.hot_symbols
         if qvol < min_qvol and not tracked:
             return
         if abs(change_1m_pct) < min_move and abs(change_5m_pct) < min_move and not tracked:
             return
         cooldown = float(tech.get("cooldown_minutes", 45))
         now = datetime.now(timezone.utc)
-        last = self._h._futures_tech_last.get(symbol)
+        last = self._h.state.futures_tech_last.get(symbol)
         if last and (now - last).total_seconds() < cooldown * 60:
             return
-        self._h._futures_tech_last[symbol] = now
+        self._h.state.futures_tech_last[symbol] = now
         # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
         intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
         entry_iv = str(intervals[0])
