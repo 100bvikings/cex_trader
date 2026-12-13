@@ -4,7 +4,9 @@ name: Diagnose today futures loss
 on:
   workflow_dispatch: {}
   push:
-    branches: [cursor/diagnose-today-futures-loss-6735]
+    branches:
+      - cursor/diagnose-today-futures-loss-6735
+      - cursor/trades-filter-today-loss-6735
 
 jobs:
   diagnose:

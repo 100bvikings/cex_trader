@@ -695,6 +695,12 @@ def create_app(
         symbol: str | None = None,
         market: str | None = Query("usdt_m"),
         venue: str | None = Query(None),
+        start_date: str | None = Query(
+            None, description="北京时间起始日 YYYY-MM-DD（含）"
+        ),
+        end_date: str | None = Query(
+            None, description="北京时间结束日 YYYY-MM-DD（含）"
+        ),
         limit: int = Query(10, le=100),
         offset: int = Query(0, ge=0),
     ):
@@ -704,15 +710,31 @@ def create_app(
         exchange_filter = (venue or "").strip().lower() or None
         if exchange_filter in ("all", ""):
             exchange_filter = None
+        sym = (symbol or "").strip() or None
+        start = (start_date or "").strip()[:10] or None
+        end = (end_date or "").strip()[:10] or None
+        if start and len(start) != 10:
+            raise HTTPException(status_code=400, detail="start_date must be YYYY-MM-DD")
+        if end and len(end) != 10:
+            raise HTTPException(status_code=400, detail="end_date must be YYYY-MM-DD")
+        if start and end and start > end:
+            raise HTTPException(status_code=400, detail="start_date must be <= end_date")
         with _db.session() as conn:
             total = _db.count_trades(
-                conn, symbol=symbol, market=market_filter, exchange=exchange_filter
+                conn,
+                symbol=sym,
+                market=market_filter,
+                exchange=exchange_filter,
+                start_date=start,
+                end_date=end,
             )
             rows = _db.get_trades(
                 conn,
-                symbol=symbol,
+                symbol=sym,
                 market=market_filter,
                 exchange=exchange_filter,
+                start_date=start,
+                end_date=end,
                 limit=limit,
                 offset=offset,
             )
