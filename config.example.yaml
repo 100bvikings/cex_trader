@@ -437,7 +437,11 @@ trading:
     initial_balance_usdt: 0
     default_leverage: 5
     margin_type: ISOLATED
-    fixed_margin_usdt: 200
+    # 默认保证金：5x → 名义 500U（硬性上限）
+    fixed_margin_usdt: 100
+    # 开仓名义硬性区间（U）；低于下限跳过，高于上限下调
+    min_notional_usdt: 100
+    max_notional_usdt: 500
     fee_rate: 0.0004
     maker_fee_rate: 0.0002
     taker_fee_rate: 0.0004

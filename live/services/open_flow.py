@@ -463,7 +463,7 @@ class OpenFlowService:
         base = float(
             getattr(self._h.futures_paper, "fixed_margin_usdt", 0)
             or (self._h.config.get("trading", {}).get("futures_paper", {}) or {}).get(
-                "fixed_margin_usdt", 200
+                "fixed_margin_usdt", 100
             )
         )
         margin = base
@@ -487,6 +487,54 @@ class OpenFlowService:
         # 快进快出单默认缩小仓位（风险厌恶）
         if size_mult and abs(float(size_mult) - 1.0) > 1e-9:
             margin = float(margin) * float(size_mult)
+
+        # 硬性名义区间 [min_notional, max_notional]（默认 100–500U）
+        from trading.futures_size import (
+            apply_futures_notional_bounds,
+            futures_notional_bounds,
+        )
+
+        lev = int(
+            getattr(self._h.futures_paper, "default_leverage", 0)
+            or (self._h.config.get("trading", {}).get("futures_paper", {}) or {}).get(
+                "default_leverage", 5
+            )
+            or 5
+        )
+        min_n, max_n = futures_notional_bounds(self._h.config)
+        sized = apply_futures_notional_bounds(
+            margin_usdt=float(margin),
+            leverage=lev,
+            min_notional_usdt=min_n,
+            max_notional_usdt=max_n,
+        )
+        if sized is None:
+            reason_skip = (
+                f"名义仓位低于硬性下限 {min_n:.0f}U "
+                f"(margin={float(margin):.2f}×{lev}x)"
+            )
+            logger.info("Skip futures %s %s: %s", side, symbol, reason_skip)
+            log_strategy_event(
+                self._h.db,
+                event_type="open_skip",
+                symbol=symbol,
+                side=side,
+                alert_type=alert_type,
+                score=float(score or 0),
+                price=float(price),
+                reason=reason_skip,
+                details={
+                    "margin_usdt": float(margin),
+                    "leverage": lev,
+                    "min_notional_usdt": min_n,
+                    "max_notional_usdt": max_n,
+                    "size_mult": size_mult,
+                    **(entry_details or {}),
+                },
+                event_time=now,
+            )
+            return False
+        margin, _notional = sized
 
         opened_any = False
         targets = self.futures_venue_targets(preferred_exchange)

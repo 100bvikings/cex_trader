@@ -80,6 +80,9 @@ class LiveFuturesExecutor:
         self.mmr = maintenance_margin_rate(config)
         self.max_open = int(fut.get("max_open_positions", 5))
         self.fixed_margin_usdt = float(fut.get("fixed_margin_usdt", 50))
+        from trading.futures_size import futures_notional_bounds
+
+        self.min_notional_usdt, self.max_notional_usdt = futures_notional_bounds(config)
         self._replace_policy = load_replace_policy(config)
 
         import os
@@ -612,7 +615,26 @@ class LiveFuturesExecutor:
         margin = float(margin_usdt if margin_usdt is not None else self.fixed_margin_usdt)
         if margin <= 0:
             return None
-        notional = margin * lev
+        from trading.futures_size import apply_futures_notional_bounds
+
+        sized = apply_futures_notional_bounds(
+            margin_usdt=margin,
+            leverage=lev,
+            min_notional_usdt=self.min_notional_usdt,
+            max_notional_usdt=self.max_notional_usdt,
+        )
+        if sized is None:
+            logger.info(
+                "Skip futures open %s %s: notional below hard min %.0f "
+                "(margin=%.2f lev=%dx)",
+                symbol,
+                side,
+                self.min_notional_usdt,
+                margin,
+                lev,
+            )
+            return None
+        margin, notional = sized
         qty = notional / price
         if qty <= 0:
             return None
@@ -662,14 +684,15 @@ class LiveFuturesExecutor:
                 {k: order.get(k) for k in ("orderId", "status", "avgPrice", "executedQty")},
             )
             return None
-        # 拒绝「开了尘仓」：成交名义远小于目标（如 OG 目标 ~1000U 却只成交 0.01）
-        intended_notional = margin * lev
+        # 拒绝「开了尘仓」：成交名义远小于硬性最小仓位 / 目标
+        intended_notional = notional
         filled_notional = float(filled) * float(avg)
         try:
-            min_n = float(self._futures_lot_filters(symbol).get("min_notional") or 5)
+            exch_min = float(self._futures_lot_filters(symbol).get("min_notional") or 5)
         except Exception:
-            min_n = 5.0
-        min_fill = max(min_n, intended_notional * 0.2)
+            exch_min = 5.0
+        hard_min = float(self.min_notional_usdt or 0)
+        min_fill = max(exch_min, hard_min, intended_notional * 0.2)
         if filled_notional + 1e-9 < min_fill:
             logger.warning(
                 "Live futures OPEN undersize fill %s %s filled_notional=%.4f "

@@ -115,6 +115,21 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 "单笔保证金 USDT",
                 step=1,
                 min=1,
+                hint="名义≈保证金×杠杆；受下方名义上下限硬夹",
+            ),
+            _f(
+                "trading.futures_paper.min_notional_usdt",
+                "开仓最小名义 USDT（硬性）",
+                step=1,
+                min=1,
+                hint="名义低于此值直接跳过开仓",
+            ),
+            _f(
+                "trading.futures_paper.max_notional_usdt",
+                "开仓最大名义 USDT（硬性）",
+                step=1,
+                min=1,
+                hint="名义超过此值下调到上限",
             ),
             _f(
                 "trading.futures_paper.default_leverage",

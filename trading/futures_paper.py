@@ -56,6 +56,9 @@ class PaperFuturesExecutor:
         self.mmr = maintenance_margin_rate(config)
         self.max_open = int(fut.get("max_open_positions", 5))
         self.fixed_margin_usdt = float(fut.get("fixed_margin_usdt", 50))
+        from trading.futures_size import futures_notional_bounds
+
+        self.min_notional_usdt, self.max_notional_usdt = futures_notional_bounds(config)
         self.funding_enabled = bool(fut.get("funding_enabled", True))
         self._replace_policy = load_replace_policy(config)
 
@@ -165,7 +168,26 @@ class PaperFuturesExecutor:
         margin = float(margin_usdt if margin_usdt is not None else self.fixed_margin_usdt)
         if margin <= 0:
             return None
-        notional = margin * lev
+        from trading.futures_size import apply_futures_notional_bounds
+
+        sized = apply_futures_notional_bounds(
+            margin_usdt=margin,
+            leverage=lev,
+            min_notional_usdt=self.min_notional_usdt,
+            max_notional_usdt=self.max_notional_usdt,
+        )
+        if sized is None:
+            logger.info(
+                "Skip futures open %s %s: notional below hard min %.0f "
+                "(margin=%.2f lev=%dx)",
+                symbol,
+                side,
+                self.min_notional_usdt,
+                margin,
+                lev,
+            )
+            return None
+        margin, notional = sized
         qty = notional / price
         fee = fee_on_notional(notional, self.fee_rate)
         need = margin + fee

@@ -284,7 +284,14 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             },
                             {
                                 "label": "单笔保证金",
-                                "value": f"{float(fut.get('fixed_margin_usdt', 200))} USDT × {int(fut.get('default_leverage', 5))}x",
+                                "value": f"{float(fut.get('fixed_margin_usdt', 100))} USDT × {int(fut.get('default_leverage', 5))}x",
+                            },
+                            {
+                                "label": "开仓名义硬限",
+                                "value": (
+                                    f"{float(fut.get('min_notional_usdt', 100)):.0f}–"
+                                    f"{float(fut.get('max_notional_usdt', 500)):.0f} USDT"
+                                ),
                             },
                             {
                                 "label": "最大持仓数",
@@ -500,9 +507,11 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "保证金",
                                 "value": (
-                                    f"{fut.get('fixed_margin_usdt', 200)} USDT × "
+                                    f"{fut.get('fixed_margin_usdt', 100)} USDT × "
                                     f"{fut.get('default_leverage', 5)}x · "
-                                    f"{fut.get('margin_type', 'ISOLATED')}"
+                                    f"{fut.get('margin_type', 'ISOLATED')} · "
+                                    f"名义 {fut.get('min_notional_usdt', 100)}–"
+                                    f"{fut.get('max_notional_usdt', 500)}U 硬限"
                                 ),
                             },
                         ],
