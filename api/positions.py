@@ -448,7 +448,7 @@ def open_futures_manual(
                 base = float(
                     getattr(fut, "fixed_margin_usdt", 0)
                     or ((cfg.get("trading") or {}).get("futures_paper") or {}).get(
-                        "fixed_margin_usdt", 200
+                        "fixed_margin_usdt", 100
                     )
                 )
                 margin_usdt = base * float(stock_mult)
