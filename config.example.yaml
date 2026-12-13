@@ -337,8 +337,8 @@ trading:
   exchange_baseline_usdt: 5000
   replace_when_full:
     enabled: true
-    min_new_score: 70
-    score_edge: 0
+    min_new_score: 82
+    score_edge: 5
   mtf:
     enabled: true
     trend_interval: 4h
@@ -359,23 +359,23 @@ trading:
     rebound_long:
       enabled: true
       lookback_bars: 6
-      min_drop_pct: 5
+      min_drop_pct: 7
       patterns:
       - hammer
       - long_lower_shadow
       min_lower_shadow_body_ratio: 2.5
       max_hold_hours: 4
-      size_mult: 0.6
+      size_mult: 0.45
     exhaustion_short:
       enabled: true
       lookback_bars: 6
-      min_rally_pct: 5
+      min_rally_pct: 7
       patterns:
       - shooting_star
       - long_upper_shadow
       - dark_cloud_cover
       max_hold_hours: 4
-      size_mult: 0.6
+      size_mult: 0.45
   profit_management:
     futures:
       style: short_term
@@ -421,11 +421,11 @@ trading:
         close_pct: 100
       chase_entry:
         enabled: true
-        rsi_reduce: 80
-        size_mult_hot: 0.5
-        rsi_skip: 85
-        change_1h_reduce: 12
-        change_1h_skip: 22
+        rsi_reduce: 75
+        size_mult_hot: 0.45
+        rsi_skip: 80
+        change_1h_reduce: 8
+        change_1h_skip: 15
     sector_rotation:
       enabled: true
       top_n_sectors: 2
@@ -444,10 +444,11 @@ trading:
     maintenance_margin_rate: 0.004
     funding_enabled: true
     funding_check_seconds: 60
-    # TradFi 股票/ETF 永续：行情「股票」板块可交易；自动开仓更严
+    # 数字货币 + TradFi 股票共用总仓位上限
+    max_open_positions: 5
+    # TradFi 股票/ETF 永续：行情「股票」板块可交易；自动开仓更严（仓位计入上面的 5）
     stock_perps:
       enabled: true
-      max_open_positions: 2
       min_score: 88
       min_quote_volume_24h: 30000000
       size_mult: 0.4
@@ -470,7 +471,7 @@ trading:
         alert_levels:
         - A
         - S
-        min_score: 78
+        min_score: 85
       short:
         enabled: true
         modes:
@@ -482,10 +483,10 @@ trading:
         - PUMP_USDT_M
         - RESONANCE
         pump_lookback_hours: 12
-        min_pump_score: 60
-        min_score: 70
-        pullback_pct: 6
-        exhaustion_require_min_score: false
+        min_pump_score: 72
+        min_score: 80
+        pullback_pct: 8
+        exhaustion_require_min_score: true
     technical:
       enabled: true
       interval: 1h
@@ -493,12 +494,12 @@ trading:
       - 1h
       - 4h
       kline_limit: 140
-      cooldown_minutes: 45
+      cooldown_minutes: 60
       require_ma_and_pattern: true
-      min_confluence: 2.5
+      min_confluence: 3.0
       min_signal_count: 2
-      min_quote_volume_24h: 5000000
-      min_move_pct: 1.0
+      min_quote_volume_24h: 12000000
+      min_move_pct: 1.5
       patterns:
         enabled: true
       ma:
@@ -673,7 +674,7 @@ aggressive_mode:
     futures_paper:
       open_triggers:
         long:
-          min_score: 72
+          min_score: 80
     stop_buy_after_loss:
       enabled: true
       cooldown_hours: 24

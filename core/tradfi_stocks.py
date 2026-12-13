@@ -211,12 +211,13 @@ def stock_open_gate(
     alert_type: str = "",
     score: float = 0.0,
     quote_volume_24h: float | None = None,
-    open_stock_count: int | None = None,
+    open_stock_count: int | None = None,  # 保留兼容；仓位上限与加密共用 futures_paper.max_open_positions
 ) -> tuple[bool, str, float]:
     """股票永续开仓门禁。
 
     返回 (允许开仓, 拒绝原因, size_mult)。非股票恒为 (True, "", 1.0)。
-    手动开仓（MANUAL_*）默认放行（仍受 enabled / 仓位数限制）。
+    手动开仓（MANUAL_*）默认放行（仍受 enabled 限制）。
+    仓位数量与数字货币共用 futures_paper.max_open_positions（默认 5），不再单独限额。
     """
     if not is_stock_perp(symbol):
         return True, "", 1.0
@@ -225,9 +226,11 @@ def stock_open_gate(
         return False, "股票永续开仓已关闭", 0.0
     at = str(alert_type or "").upper()
     is_manual = at.startswith("MANUAL")
-    max_stock = int(cfg.get("max_open_positions", 2))
-    if open_stock_count is not None and int(open_stock_count) >= max_stock:
-        return False, f"股票永续仓位已满({open_stock_count}>={max_stock})", 0.0
+    # 兼容旧配置：仅当显式设置 max_open_positions>0 时才做股票单独限额
+    if "max_open_positions" in cfg and open_stock_count is not None:
+        max_stock = int(cfg.get("max_open_positions") or 0)
+        if max_stock > 0 and int(open_stock_count) >= max_stock:
+            return False, f"股票永续仓位已满({open_stock_count}>={max_stock})", 0.0
     if is_manual:
         size_mult = float(cfg.get("manual_size_mult", cfg.get("size_mult", 0.5)))
         return True, "", max(0.05, size_mult)

@@ -23,9 +23,9 @@ from core.tradfi_stocks import (
 CFG = {
     "trading": {
         "futures_paper": {
+            "max_open_positions": 5,
             "stock_perps": {
                 "enabled": True,
-                "max_open_positions": 2,
                 "min_score": 88,
                 "min_quote_volume_24h": 30_000_000,
                 "size_mult": 0.4,
@@ -135,25 +135,35 @@ def test_stock_open_gate_strict() -> None:
     )
     assert not ok and "成交额" in reason
 
+    # 默认与加密共用总仓位，不再单独因股票仓位数拒绝
     ok, reason, mult = stock_open_gate(
         "AAPLUSDT",
         config=CFG,
+        alert_type="FUT_TECH_LONG",
+        score=90,
+        quote_volume_24h=50_000_000,
+        open_stock_count=4,
+    )
+    assert ok and reason == "" and abs(mult - 0.4) < 1e-9
+
+    # 旧配置显式单独限额时仍生效
+    legacy = {
+        "trading": {
+            "futures_paper": {
+                "max_open_positions": 5,
+                "stock_perps": {**CFG["trading"]["futures_paper"]["stock_perps"], "max_open_positions": 2},
+            }
+        }
+    }
+    ok, reason, mult = stock_open_gate(
+        "AAPLUSDT",
+        config=legacy,
         alert_type="FUT_TECH_LONG",
         score=90,
         quote_volume_24h=50_000_000,
         open_stock_count=2,
     )
     assert not ok and "仓位" in reason
-
-    ok, reason, mult = stock_open_gate(
-        "AAPLUSDT",
-        config=CFG,
-        alert_type="FUT_TECH_LONG",
-        score=90,
-        quote_volume_24h=50_000_000,
-        open_stock_count=0,
-    )
-    assert ok and reason == "" and abs(mult - 0.4) < 1e-9
 
     ok, reason, mult = stock_open_gate(
         "BTCUSDT",
