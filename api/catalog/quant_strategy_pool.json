@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "hint": "本系统已落地的量化策略备选/说明池。后续可追加币安「量化策略」条目（status=candidate），仅作参考不直接实盘。",
+  "items": [
+    {
+      "id": "alert_scoring_6d",
+      "name": "六维告警评分",
+      "status": "live",
+      "category": "signal",
+      "summary": "动量/量能/技术/筹码/催化/资金流六维打分，输出 S/A/B 告警。",
+      "source": "system",
+      "refs": ["core/scoring/engine.py", "scoring.*"]
+    },
+    {
+      "id": "pump_hybrid_5m_1h",
+      "name": "异动混合确认",
+      "status": "live",
+      "category": "signal",
+      "summary": "5m 异动检测，可选 1h 确认后再跟单开多。",
+      "source": "system",
+      "refs": ["core/pump_detector.py"]
+    },
+    {
+      "id": "fut_alert_follow_long",
+      "name": "告警跟单做多",
+      "status": "live",
+      "category": "entry",
+      "summary": "PUMP_USDT_M / RESONANCE 达级别与分数门槛后开多。",
+      "source": "system",
+      "refs": ["core/futures_signals.py", "trading.futures_paper.open_triggers.long"]
+    },
+    {
+      "id": "fut_short_score_follow",
+      "name": "空头分数跟随 / 衰竭",
+      "status": "live",
+      "category": "entry",
+      "summary": "跟踪拉升峰值回撤后开空（alert_follow / exhaustion）。",
+      "source": "system",
+      "refs": ["core/futures_signals.py", "live/services/open_flow.py"]
+    },
+    {
+      "id": "fut_tech_structure",
+      "name": "FUT_TECH 结构多空",
+      "status": "live",
+      "category": "entry",
+      "summary": "MA25/MA99 与 K 线形态共振，发出 FUT_TECH_LONG / SHORT。",
+      "source": "system",
+      "refs": ["core/futures_strategy.py", "trading.futures_paper.technical"]
+    },
+    {
+      "id": "fut_scalp_reversal",
+      "name": "剥头皮反转",
+      "status": "live",
+      "category": "entry",
+      "summary": "急跌锤子做反弹、急涨流星做衰竭，短周期进出。",
+      "source": "system",
+      "refs": ["core/scalp_reversal.py", "trading.scalp_reversal"]
+    },
+    {
+      "id": "mtf_trend_filter",
+      "name": "多周期趋势过滤",
+      "status": "live",
+      "category": "filter",
+      "summary": "4h 趋势上下文，抑制顶部追多 / 底部追空。",
+      "source": "system",
+      "refs": ["core/trend_context.py", "trading.mtf"]
+    },
+    {
+      "id": "profit_mgmt_mid_trend",
+      "name": "中段盈利管理",
+      "status": "live",
+      "category": "exit",
+      "summary": "仅中段趋势持仓管理：阶梯止盈、脉冲剥头皮、均线失效离场。",
+      "source": "system",
+      "refs": ["core/profit_management.py", "trading.profit_management"]
+    },
+    {
+      "id": "hard_soft_sell",
+      "name": "硬软止盈止损",
+      "status": "live",
+      "category": "exit",
+      "summary": "固定止盈止损、移动止损、时效/停滞离场，可选软评分卖出。",
+      "source": "system",
+      "refs": ["core/sell_detector.py", "scoring.sell_risk"]
+    },
+    {
+      "id": "resonance_merge",
+      "name": "多窗共振",
+      "status": "live",
+      "category": "signal",
+      "summary": "多时间窗 USDT-M 信号合并为 RESONANCE 并加分。",
+      "source": "system",
+      "refs": ["core/resonance.py", "alerts.resonance"]
+    },
+    {
+      "id": "upbit_listing_force",
+      "name": "Upbit 上币强开",
+      "status": "live",
+      "category": "event",
+      "summary": "Upbit CMS/X 上币线索触发币安合约开仓。",
+      "source": "system",
+      "refs": ["core/upbit_listing.py", "core/upbit_x.py"]
+    },
+    {
+      "id": "tradfi_stock_perps_gate",
+      "name": "TradFi 股票永续门控",
+      "status": "live",
+      "category": "filter",
+      "summary": "股票类永续更严过滤；技术结构可开，剥头皮/告警常关。",
+      "source": "system",
+      "refs": ["core/tradfi_stocks.py", "futures_paper.stock_perps"]
+    },
+    {
+      "id": "aggressive_meme_mode",
+      "name": "妖币激进模式",
+      "status": "live",
+      "category": "overlay",
+      "summary": "--aggressive 时覆盖开仓分与止盈止损等阈值。",
+      "source": "system",
+      "refs": ["core/aggressive.py", "aggressive_mode"]
+    },
+    {
+      "id": "sector_rotation_sizing",
+      "name": "板块轮动加仓",
+      "status": "live",
+      "category": "sizing",
+      "summary": "热点板块提升分数/仓位权重。",
+      "source": "system",
+      "refs": ["core/market_sectors.py", "profit_management.sector_rotation"]
+    }
+  ]
+}

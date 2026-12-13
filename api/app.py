@@ -40,6 +40,8 @@ from trading.mode_util import is_exchange_execution
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
+from api.pattern_catalog import ACTIVE_KEY, build_active_list, list_patterns
+from api.quant_strategy_catalog import list_quant_strategies
 from api.venues import build_venues_balances, build_venues_list
 from api.venue_market import get_venue_klines, get_venue_ticker, list_venue_quotes
 from api.venue_portfolio import (
@@ -774,6 +776,50 @@ def create_app(
     async def strategy_docs():
         aggressive = bool(_monitor_ref and getattr(_monitor_ref, "aggressive", False))
         return await asyncio.to_thread(get_strategy_docs, _config, aggressive=aggressive)
+
+    @app.get("/api/strategy/patterns")
+    async def strategy_patterns_get():
+        cfg = _config_manager.get_effective() if _config_manager else _config
+        return list_patterns(cfg)
+
+    @app.patch("/api/strategy/patterns")
+    async def strategy_patterns_patch(request: Request):
+        if not _config_manager:
+            raise HTTPException(status_code=503, detail="Config manager unavailable")
+        body = await request.json()
+        pattern_id = str(body.get("id") or "").strip()
+        if not pattern_id:
+            raise HTTPException(status_code=400, detail="id required")
+        if "enabled" not in body:
+            raise HTTPException(status_code=400, detail="enabled required")
+        enabled = bool(body["enabled"])
+        file_cfg = _config_manager.get_file_values()
+        pat_cfg = (
+            file_cfg.get("scoring", {})
+            .get("dimensions", {})
+            .get("technical", {})
+            .get("patterns", {})
+            or {}
+        )
+        current_active = list(pat_cfg.get("active") or [])
+        try:
+            new_active = build_active_list(current_active, pattern_id, enabled=enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _config_manager.save_updates([{"key": ACTIVE_KEY, "value": new_active}])
+        update_runtime_config(_config_manager.get_effective())
+        return {
+            "ok": True,
+            "id": pattern_id,
+            "enabled": enabled,
+            "active": new_active,
+            "last_reload_at": _config_manager.last_reload_at,
+            "catalog": list_patterns(_config_manager.get_effective()),
+        }
+
+    @app.get("/api/strategy/quant-strategies")
+    async def strategy_quant_list():
+        return list_quant_strategies()
 
     @app.get("/api/strategy/config")
     async def strategy_config_get():

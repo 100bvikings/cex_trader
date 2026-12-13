@@ -18,6 +18,7 @@ WRITE_ROUTES = frozenset(
         ("POST", "/api/account/transfer"),
         ("POST", "/api/futures/open"),
         ("PATCH", "/api/strategy/config"),
+        ("PATCH", "/api/strategy/patterns"),
     }
 )
 

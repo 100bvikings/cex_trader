@@ -10,30 +10,12 @@ import numpy as np
 from binance.rest_client import BinanceRestClient
 from core.indicators import ema, macd, rsi
 from core.models import Candle, Market
-from core.patterns.builtin import detect_patterns
+from core.patterns.builtin import BUILTIN_PATTERNS, detect_patterns
 from core.klines_cache import get_cached_klines, get_cached_klines_parallel
 from core.pump_detector import compute_pump_metrics
+from api.pattern_catalog import pattern_labels_short
 
-PATTERN_LABELS: dict[str, str] = {
-    "bullish_engulfing": "阳吞",
-    "bearish_engulfing": "阴吞",
-    "hammer": "锤子",
-    "inverted_hammer": "倒锤",
-    "hanging_man": "吊颈",
-    "shooting_star": "流星",
-    "long_upper_shadow": "长上影",
-    "long_lower_shadow": "长下影",
-    "dark_cloud_cover": "乌云",
-    "piercing_line": "刺透",
-    "morning_star": "晨星",
-    "evening_star": "暮星",
-    "three_white_soldiers": "三兵",
-    "three_black_crows": "三鸦",
-    "breakout_high": "突破",
-    "breakdown_low": "跌破",
-    "double_top": "M顶",
-    "double_bottom": "W底",
-}
+PATTERN_LABELS: dict[str, str] = pattern_labels_short()
 
 
 def _series_points(times: list[int], values: np.ndarray) -> list[dict[str, float]]:
@@ -57,13 +39,16 @@ def _pattern_markers(
     times: list[int],
     config: dict[str, Any],
 ) -> list[dict[str, Any]]:
+    """标注全部已实现形态；仅 scoring.active 内的参与打分（marker.scoring=true）。"""
     pat_cfg = (
         config.get("scoring", {})
         .get("dimensions", {})
         .get("technical", {})
         .get("patterns", {})
     )
-    active = pat_cfg.get("active", [])
+    scoring_active = set(pat_cfg.get("active") or [])
+    # 停用仍图表标注：对全部 builtin 跑检测
+    chart_ids = list(BUILTIN_PATTERNS.keys())
     scores_map = pat_cfg.get("scores", {})
     params_map = pat_cfg.get("params", {})
     markers: list[dict[str, Any]] = []
@@ -74,20 +59,28 @@ def _pattern_markers(
         window = candles[: i + 1]
         if len(window) < 2:
             continue
-        for hit in detect_patterns(window, active, scores_map, params_map):
+        for hit in detect_patterns(window, chart_ids, scores_map, params_map):
             key = (times[i], hit.pattern_id)
             if key in seen:
                 continue
             seen.add(key)
             bull = hit.direction == "bull"
+            in_scoring = hit.pattern_id in scoring_active
+            # 打分启用：实心色；仅标注：半透明
+            if bull:
+                color = "#58a6ff" if in_scoring else "rgba(88,166,255,0.45)"
+            else:
+                color = "#f6465d" if in_scoring else "rgba(246,70,93,0.45)"
             markers.append(
                 {
                     "time": times[i],
                     "position": "belowBar" if bull else "aboveBar",
-                    "color": "#58a6ff" if bull else "#f6465d",
+                    "color": color,
                     "shape": "circle",
                     "text": PATTERN_LABELS.get(hit.pattern_id, hit.pattern_id[:4]),
                     "kind": "pattern",
+                    "pattern_id": hit.pattern_id,
+                    "scoring": in_scoring,
                 }
             )
     return markers
