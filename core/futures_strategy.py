@@ -91,7 +91,9 @@ def _pattern_hits(
     for k, v in (pat_cfg.get("params") or {}).items():
         params_map[k] = {**(params_map.get(k) or {}), **v}
     for h in detect_patterns(candles, active, scores_map, params_map):
-        weight = max(1.0, abs(float(h.score)) / 10.0) if h.score else 1.0
+        # 强度绝对值作权重：看跌形态进空头边，不因配置符号扣分
+        mag = abs(float(h.score)) if h.score else 0.0
+        weight = max(1.0, mag / 10.0) if mag else 1.0
         hit = ConfluenceHit("pattern", h.pattern_id, weight=weight)
         if h.direction == "bull":
             long_hits.append(hit)

@@ -270,7 +270,13 @@ def list_patterns(config: dict[str, Any]) -> dict[str, Any]:
                 "binance_name": meta.get("binance_name") or None,
                 "enabled": enabled,
                 "mode": "scoring" if enabled else "chart_only",
-                "score": float(scores.get(pid, 0) or 0),
+                "score": abs(float(scores.get(pid, 0) or 0)),
+                "score_is_magnitude": True,
+                "alert_delta": (
+                    abs(float(scores.get(pid, 0) or 0))
+                    if meta.get("direction") == "bull"
+                    else -abs(float(scores.get(pid, 0) or 0))
+                ),
                 "implemented": True,
                 "source": "binance" if meta.get("binance_name") else "system",
             }
@@ -311,7 +317,7 @@ def list_patterns(config: dict[str, Any]) -> dict[str, Any]:
             "pending": sum(1 for x in items if x.get("mode") == "pending"),
             "from_binance": sum(1 for x in items if x.get("binance_name")),
         },
-        "hint": "启用：参与技术面打分；停用：不参与打分，仍可在 K 线图标注。名称对齐币安「交易机会」并已去重。",
+        "hint": "启用：参与技术面打分；停用：仅 K 线标注。分值存强度（正数）：偏多告警看涨+/看跌-；合约空头共振用绝对值作权重。",
     }
 
 
