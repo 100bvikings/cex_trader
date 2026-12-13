@@ -210,19 +210,34 @@ def build_portfolio(
             if p.get("market") != "usdt_m":
                 continue
             open_fut_count += 1
-            futures_unrealized += float(p.get("pnl_usdt") or 0)
-            futures_margin += float(p.get("margin_usdt") or 0)
-            value = float(p.get("value_usdt") or p.get("margin_usdt") or 0)
+            pnl = float(p.get("pnl_usdt") or 0)
+            margin = float(p.get("margin_usdt") or 0)
+            qty = float(p.get("quantity") or 0)
+            mark = float(p.get("mark_price") or p.get("entry_price") or 0)
+            notional = float(p.get("value_usdt") or 0)
+            if notional <= 0 and qty > 0 and mark > 0:
+                notional = qty * mark
+            # 组合展示用「仓位权益」= 保证金 + 未实现；名义单独给前端
+            if margin <= 0 and notional > 0:
+                lev = float(p.get("leverage") or 0)
+                margin = (notional / lev) if lev > 0 else notional
+            equity_value = margin + pnl
+            futures_unrealized += pnl
+            futures_margin += margin
             coin_holdings.append(
                 {
                     "symbol": p["symbol"],
                     "market": "usdt_m",
-                    "quantity": float(p["quantity"]),
-                    "price": float(p.get("mark_price") or p.get("entry_price") or 0),
-                    "value_usdt": round(value, 2),
-                    "entry_cost_usdt": float(p.get("entry_cost_usdt") or value),
-                    "pnl_usdt": float(p.get("pnl_usdt") or 0),
+                    "quantity": qty,
+                    "price": mark,
+                    "value_usdt": round(equity_value, 2),
+                    "notional_usdt": round(notional, 2),
+                    "margin_usdt": round(margin, 2),
+                    "entry_cost_usdt": float(p.get("entry_cost_usdt") or margin or equity_value),
+                    "pnl_usdt": round(pnl, 2),
                     "pnl_pct": float(p.get("pnl_pct") or 0),
+                    "position_side": p.get("position_side"),
+                    "leverage": p.get("leverage"),
                 }
             )
         from trading.exchange_balances import fetch_futures_account_equity
@@ -252,49 +267,69 @@ def build_portfolio(
             if side not in ("LONG", "SHORT"):
                 side = "LONG"
             mark = fut_marks.get(pos["symbol"], float(pos["entry_price"]))
+            qty = float(pos["quantity"])
             pnl_usdt, _ = unrealized_pnl_futures(
                 side=side,  # type: ignore[arg-type]
                 entry_price=float(pos["entry_price"]),
                 mark_price=mark,
-                quantity=float(pos["quantity"]),
+                quantity=qty,
             )
+            margin = float(pos.get("margin_usdt") or pos["entry_cost_usdt"] or 0)
             futures_unrealized += pnl_usdt
-            futures_margin += float(pos.get("margin_usdt") or pos["entry_cost_usdt"] or 0)
+            futures_margin += margin
+            notional = abs(qty * mark)
             coin_holdings.append(
                 {
                     "symbol": pos["symbol"],
                     "market": "usdt_m",
-                    "quantity": float(pos["quantity"]),
+                    "quantity": qty,
                     "price": mark,
-                    "value_usdt": round(float(pos.get("margin_usdt") or 0) + pnl_usdt, 2),
+                    "value_usdt": round(margin + pnl_usdt, 2),
+                    "notional_usdt": round(notional, 2),
+                    "margin_usdt": round(margin, 2),
                     "entry_cost_usdt": float(pos.get("entry_cost_usdt") or 0),
                     "pnl_usdt": round(pnl_usdt, 2),
                     "pnl_pct": 0.0,
+                    "position_side": side,
                 }
             )
         futures_equity = futures_cash + futures_margin + futures_unrealized
 
     coin_holdings.sort(key=lambda h: h["value_usdt"], reverse=True)
     total = futures_equity
+    positions_equity = sum(float(h["value_usdt"]) for h in coin_holdings)
+    # USDT-M 行 = 可用保证金（现金），不是整户权益；避免与持仓重复加总的错觉
+    cash_row = float(futures_cash)
+    if total > 0 and open_fut_count > 0:
+        residual = total - positions_equity
+        # 交易所权益与「可用+仓位权益」偶有偏差（全仓/手续费）；用残差校准现金行
+        if residual >= 0 and (
+            cash_row <= 0
+            or abs((cash_row + positions_equity) - total) > max(1.0, 0.01 * total)
+        ):
+            cash_row = residual
 
     holdings: list[dict[str, Any]] = []
-    if futures_cash > 0 or open_fut_count > 0 or (exchange_mode and futures_equity > 0):
+    if cash_row > 0 or open_fut_count > 0 or (exchange_mode and futures_equity > 0):
         holdings.append(
             {
                 "symbol": "USDT-M",
                 "market": "usdt_m",
-                "quantity": round(futures_equity, 2),
+                "quantity": round(cash_row, 2),
                 "price": 1.0,
-                "value_usdt": round(futures_equity, 2),
-                "entry_cost_usdt": round(futures_cash + futures_margin, 2),
-                "pnl_usdt": round(futures_unrealized, 2),
+                "value_usdt": round(max(0.0, cash_row), 2),
+                "entry_cost_usdt": round(max(0.0, cash_row), 2),
+                "pnl_usdt": 0.0,
                 "pnl_pct": 0.0,
-                "weight_pct": 100.0 if total else 0.0,
+                "weight_pct": 0.0,
             }
         )
     for item in coin_holdings:
-        item["weight_pct"] = round(item["value_usdt"] / total * 100, 1) if total else 0.0
         holdings.append(item)
+    for item in holdings:
+        item["weight_pct"] = (
+            round(float(item["value_usdt"]) / total * 100, 1) if total else 0.0
+        )
 
     return {
         "cash_usdt": round(futures_cash, 2),

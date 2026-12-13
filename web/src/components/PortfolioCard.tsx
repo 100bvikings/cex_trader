@@ -1,17 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { fmtPct, fmtUsd, displaySymbol, isCashSymbol } from "@/lib/format";
+import { fmtPct, fmtPrice, fmtQty, fmtUsd, displaySymbol, isCashSymbol } from "@/lib/format";
 
 export type Holding = {
   symbol: string;
   quantity: number;
   price: number;
   value_usdt: number;
+  notional_usdt?: number;
+  margin_usdt?: number;
   entry_cost_usdt?: number;
   pnl_usdt?: number;
   pnl_pct?: number;
   weight_pct: number;
+  position_side?: string;
+  leverage?: number | null;
 };
 
 export default function PortfolioCard({
@@ -136,11 +140,12 @@ export default function PortfolioCard({
       </div>
       <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-bn-muted">
         <span>
-          合约 {fmtUsd(futuresEquity)}
-          {wallets && futuresEquity !== wallets.usdt_m && (
-            <span className="text-bn-muted/80"> （可用 {fmtUsd(wallets.usdt_m)}）</span>
+          合约权益 {fmtUsd(futuresEquity)}
+          {wallets && Math.abs(futuresEquity - wallets.usdt_m) > 0.01 && (
+            <span className="text-bn-muted/80"> · 可用 {fmtUsd(wallets.usdt_m)}</span>
           )}
         </span>
+        <span className="text-bn-muted/70">· 明细可加总</span>
       </div>
       {(openFuturesPositions != null || maxOpenPositions !== undefined) && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-bn-muted">
@@ -201,9 +206,12 @@ export default function PortfolioCard({
               </span>
             </div>
             {!cash && (
-              <div className="mt-0.5 flex justify-between text-xs text-bn-muted">
-                <span>
-                  {h.quantity.toPrecision(4)} @ {h.price > 0 ? h.price.toPrecision(6) : "—"}
+              <div className="mt-0.5 flex justify-between gap-2 text-xs text-bn-muted">
+                <span className="min-w-0 truncate">
+                  {fmtQty(h.quantity)} @ {h.price > 0 ? fmtPrice(h.price) : "—"}
+                  {h.notional_usdt != null && h.notional_usdt > 0 && (
+                    <span className="text-bn-muted/80"> · 名义 {fmtUsd(h.notional_usdt)}</span>
+                  )}
                 </span>
                 {h.pnl_pct !== undefined && (
                   <span className={h.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}>

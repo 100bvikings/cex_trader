@@ -6,7 +6,7 @@ import BalanceChart from "@/components/BalanceChart";
 import VenuesOverview from "@/components/VenuesOverview";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
-import { fmtPct, fmtTime, fmtUsd, displaySymbol } from "@/lib/format";
+import { fmtPct, fmtQty, fmtTime, fmtUsd, displaySymbol } from "@/lib/format";
 
 type Position = {
   id: number;
@@ -331,6 +331,10 @@ function PositionCard({
         <div>
           <div className="text-bn-muted">{isFutures ? "标记价" : "现价"}</div>
           <div className="font-mono">{mark.toPrecision(6)}</div>
+        </div>
+        <div>
+          <div className="text-bn-muted">数量</div>
+          <div className="font-mono">{fmtQty(p.quantity)}</div>
         </div>
         <div>
           <div className="text-bn-muted">{isFutures ? "名义价值" : "持仓市值"}</div>
