@@ -1,7 +1,12 @@
-"""盈利管理：亏小钱赚大钱 — 分批止盈、短时脉冲止盈、底仓保留、板块加权。
+"""盈利管理：只吃趋势中间段利润。
 
-现货偏长线：较宽止损、分批止盈后保留底仓，趋势+均线+形态仍有利时不急于清仓。
-合约偏短线：开仓即带紧止损，脉冲行情快进快出扩大优势。
+核心原则（复盘与开仓必须遵循）：
+1. 不吃开头：趋势刚启动、结构未确认时不开；等回撤到中段支撑/压力再进。
+2. 只吃中段：顺大趋势、在均线附近的健康延伸区交易，赚趋势体的一段。
+3. 不吃结尾：过热追高/末端延伸一律降仓或跳过；盈利后尽快分批锁定，不赌趋势走完。
+4. 止损要早：硬止损按保证金收益率收紧，宁可少赚，不许深亏拖延。
+
+合约短线：开仓即带紧止损；分批止盈 + 脉冲快盈；热点板块仅作加权，不改变中段原则。
 """
 
 from __future__ import annotations
@@ -44,11 +49,46 @@ def market_style_cfg(config: dict[str, Any], market: str) -> dict[str, Any]:
     return pm.get(key) or {}
 
 
-def effective_stop_loss_pct(config: dict[str, Any], market: str, fallback: float) -> float:
+def philosophy_text(config: dict[str, Any] | None = None) -> str:
+    """盈利管理总纲文案（Dashboard / 复盘共用）。"""
+    pm = _pm_cfg(config or {})
+    custom = str(pm.get("philosophy") or "").strip()
+    if custom:
+        return custom
+    return (
+        "只吃趋势中间那一段利润：不吃开头、不吃结尾。"
+        "开仓等结构确认后的回撤中段；过热末端不做；"
+        "盈利分批锁定中段，硬止损按 ROE 早砍，禁止深亏拖延。"
+    )
+
+
+def effective_stop_loss_pct(
+    config: dict[str, Any],
+    market: str,
+    fallback: float,
+    *,
+    leverage: int | None = None,
+) -> float:
+    """返回用于与「价格涨跌幅 %」比较的止损阈值。
+
+    stop_loss_basis:
+      - price: 配置值直接当价格 %（旧行为）
+      - roe: 配置值按保证金收益率，换算 price% = roe% / leverage
+    """
     style = market_style_cfg(config, market)
     if style.get("stop_loss_pct") is not None:
-        return float(style["stop_loss_pct"])
-    return float(fallback)
+        raw = float(style["stop_loss_pct"])
+    else:
+        raw = float(fallback)
+    basis = str(style.get("stop_loss_basis") or "price").strip().lower()
+    if basis in ("roe", "margin", "equity"):
+        lev = int(leverage or 0)
+        if lev <= 0:
+            fut = (config.get("trading") or {}).get("futures_paper") or {}
+            lev = int(fut.get("default_leverage") or 5)
+        lev = max(1, lev)
+        return raw / float(lev)
+    return raw
 
 
 def _taken_keys(taken: set[str] | None) -> set[str]:

@@ -337,8 +337,9 @@ trading:
   exchange_baseline_usdt: 5000
   replace_when_full:
     enabled: true
-    min_new_score: 82
-    score_edge: 5
+    min_new_score: 90
+    score_edge: 10
+    max_victim_loss_pct: -1.5
   mtf:
     enabled: true
     trend_interval: 4h
@@ -377,55 +378,66 @@ trading:
       max_hold_hours: 4
       size_mult: 0.45
   profit_management:
+    philosophy: >
+      只吃趋势中间那一段利润：不吃开头、不吃结尾。
+      开仓等 4h 趋势确认后的回撤中段；过热/末端延伸跳过；
+      盈利分批锁定中段；硬止损按 ROE 早砍，禁止深亏拖延。
+    mid_trend:
+      enabled: true
+      min_htf_bars_in_trend: 3
+      max_extension_from_ma_pct: 3.5
+      swing_lookback: 24
+      min_swing_progress_pct: 22
+      max_swing_progress_pct: 72
     futures:
       style: short_term
-      stop_loss_pct: 3
-      max_hold_hours: 24
-      patrol_interval: 15m
+      stop_loss_pct: 5
+      stop_loss_basis: roe
+      max_hold_hours: 18
+      patrol_interval: 5m
       patrol_kline_limit: 80
       breakeven_after_partial:
         enabled: true
-        buffer_pct: 0.2
+        buffer_pct: 0.15
       breakeven_after_peak:
         enabled: true
-        arm_peak_pnl_pct: 1.5
-        buffer_pct: 0.2
+        arm_peak_pnl_pct: 1.2
+        buffer_pct: 0.15
       take_profit_ladder:
         enabled: true
         levels:
-        - pnl_pct: 2
+        - pnl_pct: 1.5
           close_pct: 50
-        - pnl_pct: 6
+        - pnl_pct: 4
           close_pct: 35
-        peak_arm_min_mark_pnl_pct: 0.5
-      keep_core_pct: 15
-      trailing_after_partial_pct: 5
+        peak_arm_min_mark_pnl_pct: 0.4
+      keep_core_pct: 10
+      trailing_after_partial_pct: 3.5
       core_exit_require_ma_and_pattern: true
-      core_exit_min_pnl_pct: -1
-      # 开仓后宽限期，避免立刻被 CORE_TREND_EXIT 砍掉
-      core_exit_min_hold_minutes: 20
+      core_exit_min_pnl_pct: 0
+      core_exit_min_hold_minutes: 12
       core_ma_period: 25
       core_ma_kind: sma
       spike_scalp:
         enabled: true
-        min_pnl_pct: 2
+        min_pnl_pct: 1.5
         lookback_bars: 3
-        long_spike_pct: 4
-        short_dump_pct: 4
+        long_spike_pct: 3.5
+        short_dump_pct: 3.5
         rsi_oversold: 30
         close_pct: 50
       stale_entry_exit:
         enabled: true
-        max_minutes: 45
-        min_peak_pnl_pct: 0.4
+        max_minutes: 40
+        min_peak_pnl_pct: 0.5
         close_pct: 100
       chase_entry:
         enabled: true
-        rsi_reduce: 75
-        size_mult_hot: 0.45
-        rsi_skip: 80
-        change_1h_reduce: 8
-        change_1h_skip: 15
+        rsi_reduce: 70
+        size_mult_hot: 0.35
+        rsi_skip: 76
+        change_1h_reduce: 6
+        change_1h_skip: 12
     sector_rotation:
       enabled: true
       top_n_sectors: 2
@@ -498,12 +510,12 @@ trading:
       - 1h
       - 4h
       kline_limit: 140
-      cooldown_minutes: 60
+      cooldown_minutes: 90
       require_ma_and_pattern: true
-      min_confluence: 3.0
-      min_signal_count: 2
-      min_quote_volume_24h: 12000000
-      min_move_pct: 1.5
+      min_confluence: 4.0
+      min_signal_count: 3
+      min_quote_volume_24h: 25000000
+      min_move_pct: 2.0
       patterns:
         enabled: true
       ma:
@@ -555,11 +567,11 @@ trading:
         shrink_decline_long: true
         dry_up_rise_short: true
     risk:
-      stop_loss_pct: 4
+      stop_loss_pct: 5
       take_profit_pct: 9000
-      trailing_stop_pct: 6
-      min_peak_arm_pct: 4
-      max_hold_hours: 24
+      trailing_stop_pct: 4
+      min_peak_arm_pct: 3
+      max_hold_hours: 18
       hard_rules_override: true
       ma_invalidation:
         enabled: true
@@ -568,9 +580,8 @@ trading:
         kind: sma
         break_tol_pct: 0.3
         kline_limit: 80
-        # 开仓前若已失效则不开；开仓后 20 分钟内不因 MA 失效平仓
         reject_entry_if_invalid: true
-        min_hold_minutes: 20
+        min_hold_minutes: 12
   live:
     enabled: false
     api_key: ''

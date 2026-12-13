@@ -54,6 +54,38 @@ def test_should_replace() -> None:
     assert not should_replace_with_signal(new_score=60, victim_entry_score=65, policy=pol)
 
 
+def test_skip_deep_loss_replace() -> None:
+    pol = ReplacePolicy(
+        enabled=True, min_new_score=50, score_edge=0, max_victim_loss_pct=-1.5
+    )
+    # A 浮亏 -10% → 禁止替换
+    victim = try_free_slot_for_better_signal(
+        positions=[
+            {"id": 1, "symbol": "A", "entry_price": 10, "quantity": 1},
+            {"id": 2, "symbol": "B", "entry_price": 10, "quantity": 1},
+        ],
+        max_open=2,
+        new_score=95,
+        mark_prices={"A": 9, "B": 11},
+        market="spot",
+        policy=pol,
+    )
+    assert victim is None
+    # 仅微亏 -1% → 允许
+    victim2 = try_free_slot_for_better_signal(
+        positions=[
+            {"id": 1, "symbol": "A", "entry_price": 10, "quantity": 1},
+            {"id": 2, "symbol": "B", "entry_price": 10, "quantity": 1},
+        ],
+        max_open=2,
+        new_score=95,
+        mark_prices={"A": 9.9, "B": 11},
+        market="spot",
+        policy=pol,
+    )
+    assert victim2 and victim2["symbol"] == "A"
+
+
 def test_paper_spot_replace() -> None:
     config = {
         "trading": {
@@ -141,6 +173,7 @@ def test_paper_futures_replace() -> None:
 def main() -> None:
     test_select_lowest()
     test_should_replace()
+    test_skip_deep_loss_replace()
     test_paper_spot_replace()
     test_paper_futures_replace()
     # helper smoke
