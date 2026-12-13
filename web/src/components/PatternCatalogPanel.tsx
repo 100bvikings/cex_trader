@@ -9,6 +9,7 @@ type PatternItem = {
   short: string;
   direction: string;
   description: string;
+  binance_name?: string | null;
   enabled: boolean;
   mode: "scoring" | "chart_only" | "pending";
   score: number;
@@ -25,6 +26,7 @@ type PatternCatalog = {
     enabled: number;
     chart_only: number;
     pending: number;
+    from_binance?: number;
   };
 };
 
@@ -99,6 +101,9 @@ export function PatternCatalogPanel() {
             <p className="text-xs text-bn-muted">
               共 {data.stats.total} · 打分 {data.stats.enabled} · 仅标注{" "}
               {data.stats.chart_only}
+              {data.stats.from_binance
+                ? ` · 对齐币安 ${data.stats.from_binance}`
+                : ""}
               {data.stats.pending > 0 ? ` · 待实现 ${data.stats.pending}` : ""}
               {!data.master_enabled ? " · 技术形态总开关已关" : ""}
             </p>
@@ -131,6 +136,15 @@ export function PatternCatalogPanel() {
                   <span className="rounded border border-bn-border px-1.5 py-0.5 text-[10px] text-bn-muted">
                     {item.short}
                   </span>
+                  {item.binance_name ? (
+                    <span className="rounded border border-bn-yellow/40 px-1.5 py-0.5 text-[10px] text-bn-yellow">
+                      币安
+                    </span>
+                  ) : (
+                    <span className="rounded border border-bn-border px-1.5 py-0.5 text-[10px] text-bn-muted">
+                      系统
+                    </span>
+                  )}
                   {!item.implemented && (
                     <span className="text-[10px] text-bn-yellow">待实现</span>
                   )}
