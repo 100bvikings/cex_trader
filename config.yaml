@@ -218,37 +218,37 @@ scoring:
         - falling_flag
         scores:
           bullish_engulfing: 12
-          bearish_engulfing: -8
+          bearish_engulfing: 8
           hammer: 8
           inverted_hammer: 8
-          hanging_man: -8
-          shooting_star: -10
-          long_upper_shadow: -8
+          hanging_man: 8
+          shooting_star: 10
+          long_upper_shadow: 8
           long_lower_shadow: 8
-          dark_cloud_cover: -12
+          dark_cloud_cover: 12
           piercing_line: 12
           morning_star: 12
-          evening_star: -12
+          evening_star: 12
           three_white_soldiers: 10
-          three_black_crows: -10
+          three_black_crows: 10
           three_outside_up: 12
-          three_outside_down: -12
+          three_outside_down: 12
           rising_three_methods: 10
-          falling_three_methods: -10
+          falling_three_methods: 10
           breakout_high: 10
-          breakdown_low: -10
-          double_top: -14
+          breakdown_low: 10
+          double_top: 14
           double_bottom: 14
-          triple_top: -14
+          triple_top: 14
           triple_bottom: 14
-          head_and_shoulders: -14
+          head_and_shoulders: 14
           inverse_head_and_shoulders: 14
-          rising_wedge: -12
+          rising_wedge: 12
           falling_wedge: 12
           ascending_triangle: 10
-          descending_triangle: -10
+          descending_triangle: 10
           rising_flag: 10
-          falling_flag: -10
+          falling_flag: 10
         params:
           hammer:
             min_lower_shadow_body_ratio: 2.0

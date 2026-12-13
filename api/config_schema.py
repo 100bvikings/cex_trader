@@ -531,10 +531,31 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         "id": "patterns",
         "title": "K 线形态 · 分值",
         "fields": [
-            _f("scoring.dimensions.technical.patterns.scores.three_white_soldiers", "三白兵加分", step=1),
-            _f("scoring.dimensions.technical.patterns.scores.breakout_high", "突破前高加分", step=1),
-            _f("scoring.dimensions.technical.patterns.scores.bullish_engulfing", "看涨吞没加分", step=1),
-            _f("scoring.dimensions.technical.patterns.scores.hammer", "锤子线加分", step=1),
+            _f(
+                "scoring.dimensions.technical.patterns.scores.three_white_soldiers",
+                "三白兵强度",
+                step=1,
+                min=0,
+                hint="绝对值强度；多头告警看涨加分，空头共振用强度作权重",
+            ),
+            _f(
+                "scoring.dimensions.technical.patterns.scores.breakout_high",
+                "突破前高强度",
+                step=1,
+                min=0,
+            ),
+            _f(
+                "scoring.dimensions.technical.patterns.scores.bullish_engulfing",
+                "阳包阴强度",
+                step=1,
+                min=0,
+            ),
+            _f(
+                "scoring.dimensions.technical.patterns.scores.hammer",
+                "锤子线强度",
+                step=1,
+                min=0,
+            ),
         ],
     },
     {

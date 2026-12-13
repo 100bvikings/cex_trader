@@ -1066,6 +1066,28 @@ BUILTIN_PATTERNS: dict[str, PatternDetector] = {
 }
 
 
+def pattern_magnitude(score: float | int | None) -> float:
+    """形态强度：配置一律按绝对值理解（兼容历史负数写法）。"""
+    try:
+        return abs(float(score or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def pattern_score_delta(direction: str, score: float | int | None, *, mode: str = "buy") -> float:
+    """按用途把强度换成带符号贡献。
+
+    - buy（偏多告警）：看涨 +强度，看跌 -强度
+    - sell（卖出确认）：看跌 +强度，看涨 -0.5*强度
+    - short / weight：调用方直接用 pattern_magnitude
+    """
+    mag = pattern_magnitude(score)
+    if mode == "sell":
+        return mag if direction == "bear" else -mag * 0.5
+    # buy / long-biased
+    return mag if direction == "bull" else -mag
+
+
 def detect_patterns(
     candles: list[Candle],
     active: list[str],
@@ -1080,6 +1102,7 @@ def detect_patterns(
             continue
         hit = detector.detect(candles, pattern_params.get(pid))
         if hit:
-            hit.score = scores.get(pid, 0)
+            # 命中结果只携带强度（正数）；正负由 direction + 调用场景决定
+            hit.score = pattern_magnitude(scores.get(pid, 0))
             results.append(hit)
     return results

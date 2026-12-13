@@ -13,6 +13,8 @@ type PatternItem = {
   enabled: boolean;
   mode: "scoring" | "chart_only" | "pending";
   score: number;
+  score_is_magnitude?: boolean;
+  alert_delta?: number;
   implemented: boolean;
   source: string;
 };
@@ -117,10 +119,10 @@ export function PatternCatalogPanel() {
       </div>
 
       <div className="overflow-hidden rounded border border-bn-border">
-        <div className="hidden grid-cols-[1fr_72px_72px_88px_100px] gap-2 border-b border-bn-border bg-bn-panel px-4 py-2 text-xs text-bn-muted sm:grid">
+        <div className="hidden grid-cols-[1fr_72px_88px_88px_100px] gap-2 border-b border-bn-border bg-bn-panel px-4 py-2 text-xs text-bn-muted sm:grid">
           <span>形态</span>
           <span>方向</span>
-          <span>分值</span>
+          <span>强度</span>
           <span>模式</span>
           <span className="text-right">启停</span>
         </div>
@@ -128,7 +130,7 @@ export function PatternCatalogPanel() {
           {(data?.items ?? []).map((item) => (
             <li
               key={item.id}
-              className="grid gap-2 px-4 py-3 sm:grid-cols-[1fr_72px_72px_88px_100px] sm:items-center sm:gap-2"
+              className="grid gap-2 px-4 py-3 sm:grid-cols-[1fr_72px_88px_88px_100px] sm:items-center sm:gap-2"
             >
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -157,8 +159,15 @@ export function PatternCatalogPanel() {
               <div className={`text-sm ${dirClass(item.direction)}`}>
                 {dirLabel(item.direction)}
               </div>
-              <div className="font-mono text-sm tabular-nums">
-                {item.score > 0 ? `+${item.score}` : item.score}
+              <div className="text-sm">
+                <div className="font-mono tabular-nums">{item.score}</div>
+                <div className="text-[10px] text-bn-muted">
+                  告警
+                  {(item.alert_delta ?? 0) >= 0
+                    ? `+${item.alert_delta ?? item.score}`
+                    : `${item.alert_delta}`}
+                  · 空头用强度
+                </div>
               </div>
               <div className="text-sm text-bn-muted">{modeLabel(item.mode)}</div>
               <div className="flex justify-end">

@@ -269,19 +269,24 @@ Spot / USDT-M 分开配置阈值（合约默认更高）。
 
 **K 线形态（插件式，默认启用常用高胜率反转/延续形态）：**
 
-| ID | 形态 | 方向 | 典型得分 |
-|----|------|------|----------|
-| `bullish_engulfing` / `bearish_engulfing` | 吞没 | 多/空 | +12 / -8 |
-| `hammer` / `inverted_hammer` | 锤子 / 倒锤（底部） | 多 | +8 |
-| `hanging_man` / `shooting_star` | 吊颈 / 流星（顶部） | 空 | -8 / -10 |
-| `long_lower_shadow` / `long_upper_shadow` | 长下影 / 长上影 | 多/空 | ±8 |
-| `piercing_line` / `dark_cloud_cover` | 刺透 / 乌云盖顶 | 多/空 | ±12 |
-| `morning_star` / `evening_star` | 晨星 / 暮星 | 多/空 | ±12 |
-| `three_white_soldiers` / `three_black_crows` | 三白兵 / 三乌鸦 | 多/空 | ±10 |
-| `breakout_high` / `breakdown_low` | 突破前高 / 跌破前低 | 多/空 | ±10 |
-| `double_bottom` / `double_top` | W 底 / M 顶 | 多/空 | ±14 |
+`patterns.scores` 存**强度（正数）**。用法：
+- **偏多告警** `score_buy`：看涨 `+强度`，看跌 `-强度`
+- **卖出确认** `score_sell`：看跌 `+强度`，看涨 `-0.5×强度`
+- **合约多空共振** `FUT_TECH_*`：按 `direction` 分边，权重用 `abs(强度)/10`（空头不因「负数配置」扣分）
 
-各形态检测阈值在 `patterns.params.<pattern_id>` 配置（分值在 `patterns.scores`）。
+| ID | 形态 | 方向 | 典型强度 |
+|----|------|------|----------|
+| `bullish_engulfing` / `bearish_engulfing` | 阳包阴 / 阴包阳 | 多/空 | 12 / 8 |
+| `hammer` / `inverted_hammer` | 锤子 / 倒锤（底部） | 多 | 8 |
+| `hanging_man` / `shooting_star` | 上吊 / 流星（顶部） | 空 | 8 / 10 |
+| `long_lower_shadow` / `long_upper_shadow` | 长下影 / 长上影 | 多/空 | 8 |
+| `piercing_line` / `dark_cloud_cover` | 刺透 / 乌云盖顶 | 多/空 | 12 |
+| `morning_star` / `evening_star` | 晨星 / 暮星 | 多/空 | 12 |
+| `three_white_soldiers` / `three_black_crows` | 三白兵 / 三乌鸦 | 多/空 | 10 |
+| `breakout_high` / `breakdown_low` | 突破前高 / 跌破前低 | 多/空 | 10 |
+| `double_bottom` / `double_top` | W 底 / M 顶 | 多/空 | 14 |
+
+各形态检测阈值在 `patterns.params.<pattern_id>` 配置（强度在 `patterns.scores`）。
 
 扩展方式：实现 `PatternDetector` 接口 → 注册到 registry → 在 config `active` 列表启用。
 

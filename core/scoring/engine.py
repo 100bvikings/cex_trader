@@ -8,7 +8,7 @@ import numpy as np
 
 from core.indicators import macd, obv, rsi, volume_ratio, window_change
 from core.models import Candle, Market, PumpMetrics, ScoreBreakdown
-from core.patterns.builtin import detect_patterns
+from core.patterns.builtin import detect_patterns, pattern_score_delta
 
 
 class ScoringEngine:
@@ -414,13 +414,10 @@ class ScoringEngine:
             params_map = pat_cfg.get("params", {})
             for p in detect_patterns(candles, active, scores_map, params_map):
                 patterns_hit.append(p.pattern_id)
-                if sell_mode:
-                    if p.direction == "bear":
-                        score += abs(p.score)
-                    else:
-                        score -= abs(p.score) * 0.5
-                else:
-                    score += p.score
+                # 配置存强度；多头告警按方向加减，卖出确认看跌加分
+                score += pattern_score_delta(
+                    p.direction, p.score, mode="sell" if sell_mode else "buy"
+                )
 
         return {
             "score": max(0.0, score),
