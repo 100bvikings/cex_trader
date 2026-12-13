@@ -1646,6 +1646,45 @@ class Database:
         placeholders = ",".join("?" for _ in use)
         return f"mode IN ({placeholders})", use
 
+    def _trades_filter_clause(
+        self,
+        *,
+        symbol: str | None = None,
+        mode: str | None = None,
+        modes: list[str] | tuple[str, ...] | None = None,
+        market: str | None = None,
+        exchange: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        """交易记录筛选：mode + 可选币种 / 市场 / 交易所 / 北京日期区间。"""
+        from core.timezone_util import sqlite_shanghai_date
+
+        mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
+        q = f"{mode_sql}"
+        params: list[Any] = list(mode_params)
+        if symbol:
+            sym = str(symbol).strip().upper()
+            if sym and not sym.endswith("USDT") and sym not in ("USDT", "USDT-M"):
+                sym = f"{sym}USDT"
+            if sym:
+                q += " AND UPPER(symbol)=?"
+                params.append(sym)
+        if market:
+            q += " AND market=?"
+            params.append(market)
+        if exchange and exchange not in ("all", ""):
+            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
+            params.append(exchange.lower())
+        sh_date = sqlite_shanghai_date("signal_time")
+        if start_date:
+            q += f" AND {sh_date} >= ?"
+            params.append(str(start_date).strip()[:10])
+        if end_date:
+            q += f" AND {sh_date} <= ?"
+            params.append(str(end_date).strip()[:10])
+        return q, params
+
     def count_trades(
         self,
         conn: sqlite3.Connection,
@@ -1655,20 +1694,21 @@ class Database:
         modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
         exchange: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> int:
-        mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
-        q = f"SELECT COUNT(*) AS n FROM trade_records WHERE {mode_sql}"
-        params: list[Any] = list(mode_params)
-        if symbol:
-            q += " AND symbol=?"
-            params.append(symbol)
-        if market:
-            q += " AND market=?"
-            params.append(market)
-        if exchange and exchange not in ("all", ""):
-            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
-            params.append(exchange.lower())
-        row = conn.execute(q, params).fetchone()
+        where, params = self._trades_filter_clause(
+            symbol=symbol,
+            mode=mode,
+            modes=modes,
+            market=market,
+            exchange=exchange,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM trade_records WHERE {where}", params
+        ).fetchone()
         return int(row["n"]) if row else 0
 
     def get_trades(
@@ -1680,22 +1720,24 @@ class Database:
         modes: list[str] | tuple[str, ...] | None = None,
         market: str | None = None,
         exchange: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
-        mode_sql, mode_params = self._trade_mode_clause(mode=mode, modes=modes)
-        q = f"SELECT * FROM trade_records WHERE {mode_sql}"
-        params: list[Any] = list(mode_params)
-        if symbol:
-            q += " AND symbol=?"
-            params.append(symbol)
-        if market:
-            q += " AND market=?"
-            params.append(market)
-        if exchange and exchange not in ("all", ""):
-            q += " AND LOWER(COALESCE(exchange, 'binance'))=?"
-            params.append(exchange.lower())
-        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        where, params = self._trades_filter_clause(
+            symbol=symbol,
+            mode=mode,
+            modes=modes,
+            market=market,
+            exchange=exchange,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        q = (
+            f"SELECT * FROM trade_records WHERE {where} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?"
+        )
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()
 

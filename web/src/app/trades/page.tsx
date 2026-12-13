@@ -5,7 +5,16 @@ import Link from "next/link";
 import ListPagination, { Paginated, PageSize } from "@/components/ListPagination";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
-import { alertAnchor, fmtPct, fmtUsd, fmtTime, levelClass, displaySymbol, orderAnchor } from "@/lib/format";
+import {
+  alertAnchor,
+  fmtPct,
+  fmtUsd,
+  fmtTime,
+  levelClass,
+  displaySymbol,
+  orderAnchor,
+  tradingPair,
+} from "@/lib/format";
 
 type Trade = {
   id: number;
@@ -110,9 +119,16 @@ export default function TradesPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSize>(10);
+  const [symbolInput, setSymbolInput] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [appliedSymbol, setAppliedSymbol] = useState("");
+  const [appliedStart, setAppliedStart] = useState("");
+  const [appliedEnd, setAppliedEnd] = useState("");
+
   useEffect(() => {
     setPage(1);
-  }, [pageSize, venueQuery]);
+  }, [pageSize, venueQuery, appliedSymbol, appliedStart, appliedEnd]);
 
   useEffect(() => {
     const offset = (page - 1) * pageSize;
@@ -122,11 +138,14 @@ export default function TradesPage() {
       venue: venueQuery,
       market: "usdt_m",
     });
+    if (appliedSymbol) params.set("symbol", appliedSymbol);
+    if (appliedStart) params.set("start_date", appliedStart);
+    if (appliedEnd) params.set("end_date", appliedEnd);
     apiFetch<Paginated<Trade>>(`/api/trades?${params}`).then((res) => {
       setTrades(res.items);
       setTotal(res.total);
     });
-  }, [page, pageSize, venueQuery]);
+  }, [page, pageSize, venueQuery, appliedSymbol, appliedStart, appliedEnd]);
 
   useEffect(() => {
     if (!trades.length || typeof window === "undefined") return;
@@ -137,6 +156,24 @@ export default function TradesPage() {
     el?.classList.add("ring-1", "ring-bn-yellow");
   }, [trades]);
 
+  function applyFilters() {
+    const sym = symbolInput.trim();
+    setAppliedSymbol(sym ? tradingPair(sym) : "");
+    setAppliedStart(startDate.trim());
+    setAppliedEnd(endDate.trim());
+  }
+
+  function clearFilters() {
+    setSymbolInput("");
+    setStartDate("");
+    setEndDate("");
+    setAppliedSymbol("");
+    setAppliedStart("");
+    setAppliedEnd("");
+  }
+
+  const hasFilters = Boolean(appliedSymbol || appliedStart || appliedEnd);
+
   return (
     <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
@@ -144,6 +181,7 @@ export default function TradesPage() {
           <h1 className="text-xl font-semibold sm:text-2xl">交易记录</h1>
           <p className="mt-1 text-sm text-bn-muted">
             {venueTitle} · 共 {total} 条
+            {hasFilters ? "（已筛选）" : ""}
           </p>
         </div>
         <div className="flex gap-2">
@@ -155,6 +193,62 @@ export default function TradesPage() {
           </button>
         </div>
       </div>
+
+      <div className="card p-3 sm:p-4">
+        <form
+          className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end"
+          onSubmit={(e) => {
+            e.preventDefault();
+            applyFilters();
+          }}
+        >
+          <label className="flex min-w-[8rem] flex-1 flex-col gap-1 text-xs text-bn-muted">
+            币种
+            <input
+              type="text"
+              value={symbolInput}
+              onChange={(e) => setSymbolInput(e.target.value)}
+              placeholder="如 OG / OGUSDT"
+              className="min-h-9 rounded border border-bn-border bg-bn-bg px-3 py-1.5 font-mono text-sm text-bn-text outline-none focus:border-bn-yellow/50"
+            />
+          </label>
+          <label className="flex min-w-[9rem] flex-col gap-1 text-xs text-bn-muted">
+            开始日期
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="min-h-9 rounded border border-bn-border bg-bn-bg px-3 py-1.5 font-mono text-sm text-bn-text outline-none focus:border-bn-yellow/50"
+            />
+          </label>
+          <label className="flex min-w-[9rem] flex-col gap-1 text-xs text-bn-muted">
+            结束日期
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="min-h-9 rounded border border-bn-border bg-bn-bg px-3 py-1.5 font-mono text-sm text-bn-text outline-none focus:border-bn-yellow/50"
+            />
+          </label>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="min-h-9 flex-1 rounded bg-bn-yellow px-4 py-1.5 text-sm text-bn-bg sm:flex-none"
+            >
+              查询
+            </button>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="min-h-9 flex-1 rounded border border-bn-border px-4 py-1.5 text-sm text-bn-muted sm:flex-none"
+            >
+              重置
+            </button>
+          </div>
+        </form>
+        <p className="mt-2 text-[11px] text-bn-muted">日期按北京时间自然日筛选</p>
+      </div>
+
       <div className="card overflow-hidden">
         <div className="space-y-2 p-3 md:hidden">
           {trades.map((t) => (

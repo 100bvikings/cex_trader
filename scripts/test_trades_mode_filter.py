@@ -30,10 +30,11 @@ def main() -> None:
         );
         INSERT INTO trade_records (id, mode, symbol, market, side, price, quantity, cost_usdt, signal_time, exchange)
         VALUES
-          (1, 'paper', 'AAAUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-01T00:00:00', 'binance'),
-          (2, 'binance_demo', 'BBBUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-02T00:00:00', 'binance'),
-          (3, 'live_futures', 'CCCUSDT', 'usdt_m', 'close_long', 1, 1, 1, '2026-01-03T00:00:00', 'binance'),
-          (4, 'venue', 'DDDUSDT', 'spot', 'buy', 1, 1, 1, '2026-01-04T00:00:00', 'bitget');
+          (1, 'paper', 'AAAUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-01T00:00:00+00:00', 'binance'),
+          (2, 'binance_demo', 'BBBUSDT', 'spot', 'sell', 1, 1, 1, '2026-01-02T00:00:00+00:00', 'binance'),
+          (3, 'live_futures', 'CCCUSDT', 'usdt_m', 'close_long', 1, 1, 1, '2026-01-03T00:00:00+00:00', 'binance'),
+          (4, 'venue', 'DDDUSDT', 'spot', 'buy', 1, 1, 1, '2026-01-04T00:00:00+00:00', 'bitget'),
+          (5, 'live_futures', 'OGUSDT', 'usdt_m', 'open_long', 1, 1, 1, '2026-12-12T16:30:00+00:00', 'binance');
         """
     )
     db = Database.__new__(Database)
@@ -43,12 +44,18 @@ def main() -> None:
     assert "binance_demo" in modes, modes
     assert "paper" in modes, modes
     assert "venue" in modes, modes
-    assert db.count_trades(conn) == 4
+    assert db.count_trades(conn) == 5
     assert db.count_trades(conn, exchange="bitget") == 1
     assert [r["symbol"] for r in db.get_trades(conn, exchange="bitget")] == ["DDDUSDT"]
     # explicit paper-only still works
     assert db.count_trades(conn, mode="paper") == 1
     assert [r["symbol"] for r in db.get_trades(conn, mode="paper")] == ["AAAUSDT"]
+    # symbol + Shanghai date range (UTC 16:30 → SH 2026-12-13)
+    assert db.count_trades(conn, symbol="OG") == 1
+    assert db.count_trades(conn, symbol="ogusdt", start_date="2026-12-13", end_date="2026-12-13") == 1
+    assert db.count_trades(conn, start_date="2026-12-13", end_date="2026-12-13") == 1
+    assert db.count_trades(conn, start_date="2026-12-12", end_date="2026-12-12") == 0
+    assert [r["symbol"] for r in db.get_trades(conn, symbol="CCC", market="usdt_m")] == ["CCCUSDT"]
     print("test_trades_mode_filter: OK")
 
 
