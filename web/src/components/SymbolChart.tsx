@@ -331,7 +331,7 @@ export default function SymbolChart({
             <span>▲ 告警</span>
             <span className="text-bn-green">▲ 买入</span>
             <span className="text-bn-red">▼ 卖出</span>
-            <span>○ 形态 / 金叉死叉</span>
+            <span>○ 形态(实心打分/半透明仅标) / 金叉死叉</span>
           </div>
         </>
       ) : (

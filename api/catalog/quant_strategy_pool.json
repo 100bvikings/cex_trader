@@ -1,0 +1,792 @@
+{
+  "version": 2,
+  "hint": "本系统已落地策略 + 币安「量化策略」备选池。币安条目 status=candidate 且 enabled=false，仅作研究参考，不参与实盘；后续按需再启用。",
+  "items": [
+    {
+      "id": "alert_scoring_6d",
+      "name": "六维告警评分",
+      "status": "live",
+      "category": "signal",
+      "summary": "动量/量能/技术/筹码/催化/资金流六维打分，输出 S/A/B 告警。",
+      "source": "system",
+      "refs": [
+        "core/scoring/engine.py",
+        "scoring.*"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "pump_hybrid_5m_1h",
+      "name": "异动混合确认",
+      "status": "live",
+      "category": "signal",
+      "summary": "5m 异动检测，可选 1h 确认后再跟单开多。",
+      "source": "system",
+      "refs": [
+        "core/pump_detector.py"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "fut_alert_follow_long",
+      "name": "告警跟单做多",
+      "status": "live",
+      "category": "entry",
+      "summary": "PUMP_USDT_M / RESONANCE 达级别与分数门槛后开多。",
+      "source": "system",
+      "refs": [
+        "core/futures_signals.py",
+        "trading.futures_paper.open_triggers.long"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "fut_short_score_follow",
+      "name": "空头分数跟随 / 衰竭",
+      "status": "live",
+      "category": "entry",
+      "summary": "跟踪拉升峰值回撤后开空（alert_follow / exhaustion）。",
+      "source": "system",
+      "refs": [
+        "core/futures_signals.py",
+        "live/services/open_flow.py"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "fut_tech_structure",
+      "name": "FUT_TECH 结构多空",
+      "status": "live",
+      "category": "entry",
+      "summary": "MA25/MA99 与 K 线形态共振，发出 FUT_TECH_LONG / SHORT。",
+      "source": "system",
+      "refs": [
+        "core/futures_strategy.py",
+        "trading.futures_paper.technical"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "fut_scalp_reversal",
+      "name": "剥头皮反转",
+      "status": "live",
+      "category": "entry",
+      "summary": "急跌锤子做反弹、急涨流星做衰竭，短周期进出。",
+      "source": "system",
+      "refs": [
+        "core/scalp_reversal.py",
+        "trading.scalp_reversal"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "mtf_trend_filter",
+      "name": "多周期趋势过滤",
+      "status": "live",
+      "category": "filter",
+      "summary": "4h 趋势上下文，抑制顶部追多 / 底部追空。",
+      "source": "system",
+      "refs": [
+        "core/trend_context.py",
+        "trading.mtf"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "profit_mgmt_mid_trend",
+      "name": "中段盈利管理",
+      "status": "live",
+      "category": "exit",
+      "summary": "仅中段趋势持仓管理：阶梯止盈、脉冲剥头皮、均线失效离场。",
+      "source": "system",
+      "refs": [
+        "core/profit_management.py",
+        "trading.profit_management"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "hard_soft_sell",
+      "name": "硬软止盈止损",
+      "status": "live",
+      "category": "exit",
+      "summary": "固定止盈止损、移动止损、时效/停滞离场，可选软评分卖出。",
+      "source": "system",
+      "refs": [
+        "core/sell_detector.py",
+        "scoring.sell_risk"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "resonance_merge",
+      "name": "多窗共振",
+      "status": "live",
+      "category": "signal",
+      "summary": "多时间窗 USDT-M 信号合并为 RESONANCE 并加分。",
+      "source": "system",
+      "refs": [
+        "core/resonance.py",
+        "alerts.resonance"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "upbit_listing_force",
+      "name": "Upbit 上币强开",
+      "status": "live",
+      "category": "event",
+      "summary": "Upbit CMS/X 上币线索触发币安合约开仓。",
+      "source": "system",
+      "refs": [
+        "core/upbit_listing.py",
+        "core/upbit_x.py"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "tradfi_stock_perps_gate",
+      "name": "TradFi 股票永续门控",
+      "status": "live",
+      "category": "filter",
+      "summary": "股票类永续更严过滤；技术结构可开，剥头皮/告警常关。",
+      "source": "system",
+      "refs": [
+        "core/tradfi_stocks.py",
+        "futures_paper.stock_perps"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "aggressive_meme_mode",
+      "name": "妖币激进模式",
+      "status": "live",
+      "category": "overlay",
+      "summary": "--aggressive 时覆盖开仓分与止盈止损等阈值。",
+      "source": "system",
+      "refs": [
+        "core/aggressive.py",
+        "aggressive_mode"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "sector_rotation_sizing",
+      "name": "板块轮动加仓",
+      "status": "live",
+      "category": "sizing",
+      "summary": "热点板块提升分数/仓位权重。",
+      "source": "system",
+      "refs": [
+        "core/market_sectors.py",
+        "profit_management.sector_rotation"
+      ],
+      "enabled": true,
+      "market": "系统",
+      "direction": "多空",
+      "impl_notes": ""
+    },
+    {
+      "id": "bn_cvar_2p5_stock_spot",
+      "name": "尾部风险控制：2.5% 尾部均值-CVaR 组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "在组合优化中加入 CVaR/Expected Shortfall 约束，控制最差 2.5% 情景的平均损失。",
+      "impl_notes": "估计收益/协方差 → 用历史模拟或情景集算 CVaR@2.5% → 凸优化（如 CVXPY）求权重；周期再平衡。不对实盘接线。",
+      "source": "binance",
+      "refs": [
+        "Rockafellar-Uryasev CVaR",
+        "portfolio optimization"
+      ]
+    },
+    {
+      "id": "bn_inv_vol_top20_avg_ret",
+      "name": "平均收益率排名前 20 逆波动率组合：波动越低权重越高",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "按历史均值收益取前 20，再按逆波动率加权。",
+      "impl_notes": "universe 算 mean return 排序 topN；σ=近窗收益标准差；w_i ∝ 1/σ_i 并归一化。",
+      "source": "binance",
+      "refs": [
+        "inverse volatility weighting"
+      ]
+    },
+    {
+      "id": "bn_max_sharpe_top5_recent",
+      "name": "集中型最大夏普配置：近期加权收益估计前 5 持仓",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "近期加权收益估计选前 5，再最大夏普配置。",
+      "impl_notes": "EWMA/近期加权 μ → top5；Σ 收缩或样本；max (μ-rf)/√(wΣw) s.t. Σw=1,w≥0。",
+      "source": "binance",
+      "refs": [
+        "maximum Sharpe ratio"
+      ]
+    },
+    {
+      "id": "bn_max_sharpe_hist_mean_stock_perp",
+      "name": "最大夏普配置：历史均值收益估计组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "历史均值收益估计 + 最大夏普权重。",
+      "impl_notes": "μ=历史均值，Σ=协方差；最大夏普优化；股票永续宇宙。",
+      "source": "binance",
+      "refs": [
+        "maximum Sharpe ratio"
+      ]
+    },
+    {
+      "id": "bn_bluechip_erc_shrink",
+      "name": "蓝筹等风险贡献组合：ERC 收缩协方差",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "蓝筹宇宙内 ERC 风险平价，协方差用收缩估计。",
+      "impl_notes": "Ledoit-Wolf/对角收缩估 Σ；数值求解使边际风险贡献相等（risk parity）。",
+      "source": "binance",
+      "refs": [
+        "Equal Risk Contribution",
+        "Ledoit-Wolf shrinkage"
+      ]
+    },
+    {
+      "id": "bn_bluechip_max_sharpe_recent",
+      "name": "蓝筹最大夏普配置：近期加权收益估计组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "蓝筹池 + 近期加权收益估计 + 最大夏普。",
+      "impl_notes": "限定大市值/蓝筹 universe；EWMA μ + max Sharpe。",
+      "source": "binance",
+      "refs": [
+        "maximum Sharpe ratio"
+      ]
+    },
+    {
+      "id": "bn_hi_liq_erc_top30_vol",
+      "name": "高流动性等风险贡献：成交量前 30，ERC 收缩协方差",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "成交量前 30 作宇宙，ERC + 收缩协方差。",
+      "impl_notes": "按 quote volume 筛 top30；收缩 Σ + ERC。",
+      "source": "binance",
+      "refs": [
+        "ERC",
+        "liquidity filter"
+      ]
+    },
+    {
+      "id": "bn_dd25_top10_eq",
+      "name": "25% 回撤过滤后平均收益率排名前 10 等权篮子",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "剔除最大回撤>25% 后，按均值收益取前 10 等权。",
+      "impl_notes": "算 rolling max DD；过滤 DD≤25%；mean return top10；等权 1/N。",
+      "source": "binance",
+      "refs": [
+        "drawdown filter",
+        "equal weight"
+      ]
+    },
+    {
+      "id": "bn_avg_ret_top30_eq_balanced",
+      "name": "平均收益率排名前 30 等权篮子：均衡预筛版本",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "均衡预筛后按均值收益取前 30 等权。",
+      "impl_notes": "预筛（流动性/波动/行业均衡）→ mean return top30 → 等权。",
+      "source": "binance",
+      "refs": [
+        "equal weight basket"
+      ]
+    },
+    {
+      "id": "bn_midcap_mom_30bars_top30_eq",
+      "name": "中等市值动量因子：近 30 根K线涨幅前 30 等权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "中等市值宇宙，近 30 根K涨幅前 30 等权。",
+      "impl_notes": "市值分位取中盘；ret_30 = close/close[-30]-1；top30 等权。",
+      "source": "binance",
+      "refs": [
+        "momentum factor"
+      ]
+    },
+    {
+      "id": "bn_broad_lowvol_30bars_bottom25",
+      "name": "宽基低波动因子：30 根K线波动最低前 25",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "宽基池中取近 30 根K波动最低的 25 只。",
+      "impl_notes": "σ=近30根收益标准差；升序取25；默认可等权或逆波加权。",
+      "source": "binance",
+      "refs": [
+        "low volatility anomaly"
+      ]
+    },
+    {
+      "id": "bn_mom_30bars_top10_invvol_crypto_perp",
+      "name": "动量因子：近 30 根K线涨幅前 10，逆波动率加权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "近 30 根K涨幅前 10，再逆波动率加权。",
+      "impl_notes": "ret_30 top10；w∝1/σ。",
+      "source": "binance",
+      "refs": [
+        "momentum",
+        "inverse volatility"
+      ]
+    },
+    {
+      "id": "bn_proxy_lowvol_30bars_top15_spot",
+      "name": "收益代理低波动因子：30 根K线波动最低前 15",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "近 30 根K波动最低前 15（收益代理低波）。",
+      "impl_notes": "低波选股 top15；等权或逆波加权。",
+      "source": "binance",
+      "refs": [
+        "low volatility"
+      ]
+    },
+    {
+      "id": "bn_full_invvol_30bars_spot",
+      "name": "全量逆波动率组合：近 30 根K线波动越低权重越高",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "全宇宙按近 30 根K逆波动率加权。",
+      "impl_notes": "对全量可交易标的 w∝1/σ_30，归一化；可加流动性下限。",
+      "source": "binance",
+      "refs": [
+        "inverse volatility"
+      ]
+    },
+    {
+      "id": "bn_hrp_avg_linkage_spot",
+      "name": "HRP 平均链接风险平价组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "层次风险平价（平均链接聚类）分配权重。",
+      "impl_notes": "相关矩阵距离 → average-linkage 层次聚类 → 递归二分风险平价（Lopez de Prado HRP）。",
+      "source": "binance",
+      "refs": [
+        "Hierarchical Risk Parity"
+      ]
+    },
+    {
+      "id": "bn_gmv_shrink_crypto_perp",
+      "name": "最低波动配置：GMV 收缩协方差最小方差组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "收缩协方差下的全局最小方差（GMV）。",
+      "impl_notes": "min wΣw s.t. Σw=1,w≥0；Σ 用收缩估计。",
+      "source": "binance",
+      "refs": [
+        "Global Minimum Variance"
+      ]
+    },
+    {
+      "id": "bn_lowvol_dom_60mom_1p5x",
+      "name": "低波主导模型：60 根K线动量 + 1.5 倍低波动",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "60 根K动量筛选，并结合 1.5 倍低波动主导加权。",
+      "impl_notes": "先按 60 根动量排序/过滤；再对低波标的给予约 1.5x 权重倾斜或阈值。",
+      "source": "binance",
+      "refs": [
+        "momentum",
+        "low volatility blend"
+      ]
+    },
+    {
+      "id": "bn_hrp_complete_linkage_perp",
+      "name": "HRP 完全链接风险平价组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "层次风险平价，完全链接聚类。",
+      "impl_notes": "同 HRP，linkage=complete。",
+      "source": "binance",
+      "refs": [
+        "Hierarchical Risk Parity"
+      ]
+    },
+    {
+      "id": "bn_vol_target_30_stock_spot",
+      "name": "波动率目标配置：年化 30% 目标波动率",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "组合杠杆/权重缩放到年化目标波动 30%。",
+      "impl_notes": "先得基础组合权重，估 σ_ann；scale = target/σ_ann（可夹紧杠杆上下限）。",
+      "source": "binance",
+      "refs": [
+        "volatility targeting"
+      ]
+    },
+    {
+      "id": "bn_dd15_top10_eq_crypto_spot",
+      "name": "15% 回撤过滤后平均收益率排名前 10 等权篮子",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "剔除回撤>15% 后均值收益前 10 等权。",
+      "impl_notes": "maxDD≤15% 过滤 → mean return top10 → 1/N。",
+      "source": "binance",
+      "refs": [
+        "drawdown filter"
+      ]
+    },
+    {
+      "id": "bn_erc_sample_cov_stock_spot",
+      "name": "等风险贡献配置：ERC 原始样本协方差组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "原始样本协方差估计下的 ERC。",
+      "impl_notes": "Σ=样本协方差；ERC 求解；无收缩。",
+      "source": "binance",
+      "refs": [
+        "Equal Risk Contribution"
+      ]
+    },
+    {
+      "id": "bn_vol_target_50_crypto_perp",
+      "name": "波动率目标配置：年化 50% 目标波动率",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "年化目标波动 50% 的波动目标配置。",
+      "impl_notes": "同波动目标，target=50%（偏激进，合约可用杠杆）。",
+      "source": "binance",
+      "refs": [
+        "volatility targeting"
+      ]
+    },
+    {
+      "id": "bn_cvar_1pct_stock_perp",
+      "name": "极端尾部风险控制：1% 尾部均值-CVaR 组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "1% 尾部 CVaR/ES 约束的极端尾部控制组合。",
+      "impl_notes": "CVaR@1% 优化；样本要求更大、更保守。",
+      "source": "binance",
+      "refs": [
+        "CVaR"
+      ]
+    },
+    {
+      "id": "bn_avg_ret_top50_eq_broad_spot",
+      "name": "平均收益率排名前 50 等权篮子：宽基预筛版本",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "宽基预筛后均值收益前 50 等权。",
+      "impl_notes": "宽基流动性预筛 → mean return top50 → 等权。",
+      "source": "binance",
+      "refs": [
+        "equal weight"
+      ]
+    },
+    {
+      "id": "bn_dd10_top15_eq_stock_perp",
+      "name": "10% 回撤过滤后平均收益率排名前 15 等权篮子",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "回撤≤10% 过滤后均值收益前 15 等权。",
+      "impl_notes": "maxDD≤10% → top15 mean return → 1/N。",
+      "source": "binance",
+      "refs": [
+        "drawdown filter"
+      ]
+    },
+    {
+      "id": "bn_sat_mom_14bars_top5_score_w",
+      "name": "激进卫星动量因子：近 14 根K线涨幅前 5，动量得分加权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "近 14 根K涨幅前 5，按动量得分加权（卫星仓）。",
+      "impl_notes": "ret_14 top5；w∝动量得分（可标准化收益）；宜作卫星仓而非核心。",
+      "source": "binance",
+      "refs": [
+        "satellite momentum"
+      ]
+    },
+    {
+      "id": "bn_btc_eth_anchor_eq",
+      "name": "BTC + ETH 锚定篮子：双资产等权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-现货",
+      "direction": "看涨",
+      "summary": "BTC/ETH（或相关锚定主题）双资产等权篮子。",
+      "impl_notes": "固定两标的 50/50；截图示例标的可能为关联展示，实现时以 BTCUSDT/ETHUSDT 或配置对为准。",
+      "source": "binance",
+      "refs": [
+        "two-asset equal weight"
+      ]
+    },
+    {
+      "id": "bn_mdp_shrink_stock_perp",
+      "name": "最大分散化配置：MDP 收缩协方差组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "最大分散化比率（MDP）+ 收缩协方差。",
+      "impl_notes": "最大化 (w·σ) / √(wΣw)；Σ 收缩；Choueifaty MDP。",
+      "source": "binance",
+      "refs": [
+        "Maximum Diversification Portfolio"
+      ]
+    },
+    {
+      "id": "bn_mom_14bars_top10_eq_crypto_spot",
+      "name": "动量因子：近 14 根K线涨幅前 10 等权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "近 14 根K涨幅前 10 等权。",
+      "impl_notes": "ret_14 top10；等权；定期轮动。",
+      "source": "binance",
+      "refs": [
+        "momentum"
+      ]
+    },
+    {
+      "id": "bn_lowvol_30bars_top5_invvol_perp",
+      "name": "低波动因子：近 30 根K线波动最低前 5，逆波动率加权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "近 30 根K最低波前 5，逆波动率加权。",
+      "impl_notes": "σ_30 升序 top5；w∝1/σ。",
+      "source": "binance",
+      "refs": [
+        "low volatility"
+      ]
+    },
+    {
+      "id": "bn_rev_7bars_top10_eq_stock_perp",
+      "name": "反转因子：近 7 根K线跌幅前 10 等权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "近 7 根K跌幅最大前 10 等权（反转做多）。",
+      "impl_notes": "ret_7 升序（跌最多）取10；等权做多反转。",
+      "source": "binance",
+      "refs": [
+        "short-term reversal"
+      ]
+    },
+    {
+      "id": "bn_gmv_sample_cov_stock_perp",
+      "name": "最低波动配置：GMV 原始样本协方差最小方差组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "股票-永续",
+      "direction": "看涨",
+      "summary": "原始样本协方差下的 GMV 最小方差。",
+      "impl_notes": "min wΣ_sample w；无收缩。",
+      "source": "binance",
+      "refs": [
+        "GMV"
+      ]
+    },
+    {
+      "id": "bn_cvar_5pct_crypto_perp_short",
+      "name": "尾部风险控制：5% 尾部均值-CVaR 组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看跌",
+      "summary": "5% 尾部 CVaR 组合（截图方向为看跌）。",
+      "impl_notes": "CVaR@5% 优化；方向看跌时可用空头篮子或对冲表达，仅文档化不启用。",
+      "source": "binance",
+      "refs": [
+        "CVaR"
+      ]
+    },
+    {
+      "id": "bn_hi_liq_gmv_top30_shrink_spot",
+      "name": "高流动性最低波动配置：成交量前 30，GMV 收缩协方差组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "成交量前 30 + GMV 收缩协方差。",
+      "impl_notes": "volume top30 universe → 收缩 Σ → GMV。",
+      "source": "binance",
+      "refs": [
+        "GMV",
+        "liquidity filter"
+      ]
+    },
+    {
+      "id": "bn_vol_target_20_crypto_spot",
+      "name": "波动率目标配置：年化 20% 目标波动率",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "年化目标波动 20%。",
+      "impl_notes": "波动目标 scale，target=20%。",
+      "source": "binance",
+      "refs": [
+        "volatility targeting"
+      ]
+    },
+    {
+      "id": "bn_rev_1bar_top20_eq_crypto_spot",
+      "name": "反转因子：单根K线跌幅前 20 等权",
+      "status": "candidate",
+      "enabled": false,
+      "category": "factor",
+      "market": "加密货币-现货",
+      "direction": "看涨",
+      "summary": "单根K跌幅最大前 20 等权反转。",
+      "impl_notes": "上一根K return 升序 top20；等权做多；短周期轮动。",
+      "source": "binance",
+      "refs": [
+        "1-bar reversal"
+      ]
+    },
+    {
+      "id": "bn_mkt_state_top15_invvol_perp",
+      "name": "市场状态调仓：平均收益率排名前 15 逆波动率组合",
+      "status": "candidate",
+      "enabled": false,
+      "category": "portfolio",
+      "market": "加密货币-永续",
+      "direction": "看涨",
+      "summary": "按市场状态调仓；均值收益前 15 + 逆波动率加权。",
+      "impl_notes": "先判 market regime（趋势/波动状态）再决定是否调仓；选 mean return top15，w∝1/σ。",
+      "source": "binance",
+      "refs": [
+        "regime",
+        "inverse volatility"
+      ]
+    }
+  ]
+}

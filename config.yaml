@@ -198,10 +198,24 @@ scoring:
         - evening_star
         - three_white_soldiers
         - three_black_crows
+        - three_outside_up
+        - three_outside_down
+        - rising_three_methods
+        - falling_three_methods
         - breakout_high
         - breakdown_low
         - double_top
         - double_bottom
+        - triple_top
+        - triple_bottom
+        - head_and_shoulders
+        - inverse_head_and_shoulders
+        - rising_wedge
+        - falling_wedge
+        - ascending_triangle
+        - descending_triangle
+        - rising_flag
+        - falling_flag
         scores:
           bullish_engulfing: 12
           bearish_engulfing: -8
@@ -217,10 +231,24 @@ scoring:
           evening_star: -12
           three_white_soldiers: 10
           three_black_crows: -10
+          three_outside_up: 12
+          three_outside_down: -12
+          rising_three_methods: 10
+          falling_three_methods: -10
           breakout_high: 10
           breakdown_low: -10
           double_top: -14
           double_bottom: 14
+          triple_top: -14
+          triple_bottom: 14
+          head_and_shoulders: -14
+          inverse_head_and_shoulders: 14
+          rising_wedge: -12
+          falling_wedge: 12
+          ascending_triangle: 10
+          descending_triangle: -10
+          rising_flag: 10
+          falling_flag: -10
         params:
           hammer:
             min_lower_shadow_body_ratio: 2.0
@@ -275,6 +303,46 @@ scoring:
           double_bottom:
             lookback_bars: 30
             trough_tolerance_pct: 1.5
+            min_trough_separation: 3
+          rising_three_methods:
+            min_body_range_ratio: 0.5
+            max_mid_body_ratio: 0.55
+          falling_three_methods:
+            min_body_range_ratio: 0.5
+            max_mid_body_ratio: 0.55
+          rising_flag:
+            pole_bars: 5
+            flag_bars: 5
+            min_pole_pct: 3.0
+          falling_flag:
+            pole_bars: 5
+            flag_bars: 5
+            min_pole_pct: 3.0
+          rising_wedge:
+            lookback_bars: 20
+          falling_wedge:
+            lookback_bars: 20
+          ascending_triangle:
+            lookback_bars: 24
+            flat_tolerance_pct: 1.2
+          descending_triangle:
+            lookback_bars: 24
+            flat_tolerance_pct: 1.2
+          head_and_shoulders:
+            lookback_bars: 40
+            shoulder_tolerance_pct: 2.5
+            min_peak_separation: 3
+          inverse_head_and_shoulders:
+            lookback_bars: 40
+            shoulder_tolerance_pct: 2.5
+            min_trough_separation: 3
+          triple_top:
+            lookback_bars: 40
+            peak_tolerance_pct: 1.8
+            min_peak_separation: 3
+          triple_bottom:
+            lookback_bars: 40
+            trough_tolerance_pct: 1.8
             min_trough_separation: 3
     chip_leverage:
       usdt_m:

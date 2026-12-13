@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import Link from "next/link";
 import { StrategyConfigEditor } from "@/components/StrategyConfigEditor";
+import { PatternCatalogPanel } from "@/components/PatternCatalogPanel";
+import { QuantStrategyCatalogPanel } from "@/components/QuantStrategyCatalogPanel";
 import { useVenueTitle } from "@/context/VenueContext";
 
 type DocItem = { label: string; value: string };
@@ -20,7 +22,11 @@ type StrategyDocs = {
   dimension_labels: Record<string, string>;
 };
 
-const STATIC_TABS = [{ id: "config", title: "策略配置" }];
+const STATIC_TABS = [
+  { id: "config", title: "策略配置" },
+  { id: "patterns", title: "K线形态" },
+  { id: "quant", title: "量化策略" },
+];
 
 export default function StrategyPage() {
   const venueTitle = useVenueTitle();
@@ -34,6 +40,7 @@ export default function StrategyPage() {
   const docTabs = docs?.tabs ?? [];
   const allTabs = [...STATIC_TABS, ...docTabs];
   const activeDoc = docTabs.find((t) => t.id === tab);
+  const isStaticPanel = tab === "config" || tab === "patterns" || tab === "quant";
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -66,8 +73,10 @@ export default function StrategyPage() {
       </div>
 
       {tab === "config" && <StrategyConfigEditor />}
+      {tab === "patterns" && <PatternCatalogPanel />}
+      {tab === "quant" && <QuantStrategyCatalogPanel />}
 
-      {tab !== "config" && !activeDoc && (
+      {!isStaticPanel && !activeDoc && (
         <div className="card py-16 text-center text-bn-muted">加载中…</div>
       )}
 
@@ -79,7 +88,7 @@ export default function StrategyPage() {
         </div>
       )}
 
-      {tab !== "config" && (
+      {!isStaticPanel && (
         <div className="card border-dashed p-4 text-sm text-bn-muted">
           告警卡片上的六维分数可在
           <Link href="/alerts" className="mx-1 text-bn-yellow hover:underline">
