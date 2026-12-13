@@ -301,8 +301,9 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                                 "label": "满仓替换",
                                 "value": (
                                     (
-                                        f"启用：新信号分≥{(trading.get('replace_when_full') or {}).get('min_new_score', 58)} "
-                                        "且不低于被替仓入场分时，平掉盈利最低仓再开新仓"
+                                        f"启用：新信号分≥{(trading.get('replace_when_full') or {}).get('min_new_score', 90)} "
+                                        f"且优于被替仓≥{(trading.get('replace_when_full') or {}).get('score_edge', 10)}；"
+                                        f"被替仓浮亏深于{(trading.get('replace_when_full') or {}).get('max_victim_loss_pct', -1.5)}% 不腾槽"
                                     )
                                     if (trading.get("replace_when_full") or {}).get("enabled", True)
                                     else "关闭：满仓后跳过新开仓"
@@ -522,7 +523,9 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "body": (
                             f"{'已启用' if fut_tech.get('enabled', True) else '未启用'} · "
                             f"周期 {', '.join(fut_tech.get('intervals') or [fut_tech.get('interval', '1h')])} · "
-                            f"冷却 {fut_tech.get('cooldown_minutes', 45)} 分钟 · "
+                            f"冷却 {fut_tech.get('cooldown_minutes', 90)} 分钟 · "
+                            f"共振≥{fut_tech.get('min_confluence', 4.0)}/"
+                            f"信号≥{fut_tech.get('min_signal_count', 3)} · "
                             f"{'强制均线+形态' if fut_tech.get('require_ma_and_pattern', True) else '宽松共振'}。"
                         ),
                         "items": [

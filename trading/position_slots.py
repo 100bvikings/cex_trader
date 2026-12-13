@@ -18,14 +18,24 @@ class ReplacePolicy:
     enabled: bool = True
     min_new_score: float = 58.0
     score_edge: float = 0.0  # new_score >= victim_entry_score + edge
+    # 被替仓浮亏已深于该阈值（%）则禁止替换，避免「亏更多换仓」
+    # 例如 -1.5 表示 pnl_pct < -1.5 时不腾槽；None 关闭此限制
+    max_victim_loss_pct: float | None = None
 
 
 def load_replace_policy(config: dict[str, Any] | None) -> ReplacePolicy:
     cfg = (config or {}).get("trading", {}).get("replace_when_full") or {}
+    max_loss: float | None = None
+    if "max_victim_loss_pct" in cfg and cfg.get("max_victim_loss_pct") is not None:
+        try:
+            max_loss = float(cfg.get("max_victim_loss_pct"))
+        except (TypeError, ValueError):
+            max_loss = None
     return ReplacePolicy(
         enabled=bool(cfg.get("enabled", True)),
         min_new_score=float(cfg.get("min_new_score", 58)),
         score_edge=float(cfg.get("score_edge", 0)),
+        max_victim_loss_pct=max_loss,
     )
 
 
@@ -128,6 +138,15 @@ def try_free_slot_for_better_signal(
     if not picked:
         return None
     victim, pnl_pct = picked
+    max_loss = policy.max_victim_loss_pct
+    if max_loss is not None and float(max_loss) < 0 and float(pnl_pct) < float(max_loss):
+        logger.info(
+            "Skip replace %s: victim already deep loss pnl=%+.1f%% < max_victim_loss=%g%%",
+            victim.get("symbol"),
+            pnl_pct,
+            max_loss,
+        )
+        return None
     victim_score = entry_score_for_position(db, conn, int(victim.get("id") or 0))
     if not should_replace_with_signal(
         new_score=new_score,
