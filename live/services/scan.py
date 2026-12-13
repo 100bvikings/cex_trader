@@ -32,6 +32,7 @@ class ScanService:
 
     def __init__(self, host: "MonitorHost") -> None:
         self._h = host
+        self._last_stock_perp_refresh: datetime | None = None
 
     async def on_ticker(self, ticker: dict, market: str) -> None:
         self._h.state.stats["tickers"] += 1
@@ -369,8 +370,25 @@ class ScanService:
                 logger.warning("Market quotes refresh error: %s", exc)
             interval = float(self._h.config.get("runtime", {}).get("market_quotes_refresh_seconds", 15))
 
+    def _maybe_refresh_stock_perps(self) -> None:
+        """周期性从 exchangeInfo 刷新 TradFi 股票永续集合。"""
+        from core.tradfi_stocks import refresh_stock_perp_symbols_from_rest, stock_perps_cfg
+
+        cfg = stock_perps_cfg(self._h.config)
+        interval = float(cfg.get("refresh_seconds", 3600) or 3600)
+        now = datetime.now(timezone.utc)
+        last = self._last_stock_perp_refresh
+        if last and (now - last).total_seconds() < interval:
+            return
+        try:
+            refresh_stock_perp_symbols_from_rest(self._h.rest, self._h.config)
+            self._last_stock_perp_refresh = now
+        except Exception as exc:
+            logger.debug("stock perps refresh skipped: %s", exc)
+
     async def refresh_market_quotes_once(self) -> int:
         """仅刷新币安 USDT-M 行情快照；现货 / OKX / Bitget 已停用。"""
+        self._maybe_refresh_stock_perps()
         tickers = await asyncio.to_thread(self._h.rest.get_futures_tickers_24hr)
         exclude = set(
             (self._h.config.get("filters") or {}).get("usdt_m", {}).get("exclude_symbols")

@@ -71,7 +71,7 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=1,
                 min=0,
                 max=100,
-                hint="告警跟多时分数门槛，建议≥70",
+                hint="告警跟多时分数门槛，建议≥85",
             ),
             _f(
                 "trading.futures_paper.open_triggers.short.min_score",
@@ -79,7 +79,7 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=1,
                 min=0,
                 max=100,
-                hint="打分跟空：泵后回撤算出的 short 分门槛，对称做多 min_score",
+                hint="打分跟空：泵后回撤算出的 short 分门槛，建议≥80",
             ),
             _f(
                 "trading.futures_paper.open_triggers.short.min_pump_score",
@@ -87,7 +87,7 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=1,
                 min=0,
                 max=100,
-                hint="泵告警≥此分才记入跟空候选峰",
+                hint="泵告警≥此分才记入跟空候选峰，建议≥70",
             ),
             _f(
                 "trading.futures_paper.open_triggers.short.pullback_pct",
@@ -95,6 +95,20 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=0.5,
                 min=1,
                 max=30,
+            ),
+            _f(
+                "trading.futures_paper.technical.min_confluence",
+                "技术开仓 · 最低共振分",
+                step=0.5,
+                min=1,
+                max=10,
+                hint="1h/4h 结构共振门槛，建议≥3",
+            ),
+            _f(
+                "trading.futures_paper.technical.min_quote_volume_24h",
+                "技术开仓 · 最低24h成交额",
+                step=1000000,
+                min=0,
             ),
             _f(
                 "trading.futures_paper.fixed_margin_usdt",
@@ -108,6 +122,50 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=1,
                 min=1,
                 max=125,
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.enabled",
+                "股票永续开仓",
+                type="boolean",
+                hint="TradFi 股票/ETF 永续；关闭后行情仍可看，禁止新开仓",
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.min_score",
+                "股票永续最低开仓分",
+                step=1,
+                min=0,
+                max=100,
+                hint="仅技术结构路径；建议≥85；仓位与数字货币共用总上限",
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.min_quote_volume_24h",
+                "股票永续最低24h成交额",
+                step=1000000,
+                min=0,
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.size_mult",
+                "股票永续仓位倍数",
+                step=0.05,
+                min=0.05,
+                max=1,
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.allow_technical",
+                "股票允许技术开仓",
+                type="boolean",
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.allow_scalp",
+                "股票允许 scalp",
+                type="boolean",
+                hint="默认关：股票波动与加密不同",
+            ),
+            _f(
+                "trading.futures_paper.stock_perps.allow_alert_follow",
+                "股票允许泵告警跟多",
+                type="boolean",
+                hint="默认关",
             ),
             _f(
                 "trading.exchange_baseline_usdt",
@@ -197,7 +255,14 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         "title": "盈利管理 · 合约（短线）",
         "hint": "开仓即止损；脉冲快进快出",
         "fields": [
-            _f("trading.futures_paper.max_open_positions", "合约最大持仓数", step=1, min=1, max=50),
+            _f(
+                "trading.futures_paper.max_open_positions",
+                "合约最大持仓数（数字货币+股票共用）",
+                step=1,
+                min=1,
+                max=50,
+                hint="TradFi 股票与加密合约共享此上限，默认 5",
+            ),
             _f("trading.profit_management.futures.stop_loss_pct", "合约止损 %", step=0.5, min=1),
             _f(
                 "trading.profit_management.futures.breakeven_after_partial.enabled",

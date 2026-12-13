@@ -9,7 +9,7 @@ from core.market_display import passes_gainer_display
 from core.market_sectors import filter_rows_by_tab
 from core.market_stats import from_ath_pct
 
-_LEGACY_TABS = frozenset({"meme", "ai", "active"})
+_LEGACY_TABS = frozenset({"meme", "ai", "active", "stock", "stocks", "股票"})
 _LEGACY_ORDER = frozenset({"from_ath_pct"})
 
 

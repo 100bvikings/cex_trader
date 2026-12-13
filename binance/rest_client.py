@@ -105,6 +105,11 @@ class BinanceRestClient:
         data = self._get(self.futures_base_url, "/fapi/v1/ticker/24hr", None)
         return data if isinstance(data, list) else [data]
 
+    def get_futures_exchange_info(self) -> dict[str, Any]:
+        """USDT-M exchangeInfo（含 TradFi 永续 contractType / underlyingType）。"""
+        data = self._get(self.futures_base_url, "/fapi/v1/exchangeInfo", None)
+        return data if isinstance(data, dict) else {}
+
     def get_spot_prices(self, symbols: list[str]) -> dict[str, float]:
         prices: dict[str, float] = {}
         for symbol in symbols:

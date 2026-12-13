@@ -421,6 +421,42 @@ def open_futures_manual(
     if not symbol.endswith("USDT"):
         raise ValueError("symbol must be USDT-quoted")
 
+    # TradFi 股票：手动开仓也受 enabled / 仓位上限约束
+    try:
+        from core.tradfi_stocks import (
+            count_open_stock_positions,
+            is_stock_perp,
+            stock_open_gate,
+        )
+
+        if is_stock_perp(symbol):
+            cfg = getattr(monitor_ref, "config", None) or {}
+            open_n = None
+            try:
+                open_n = count_open_stock_positions(fut.get_open_positions())
+            except Exception:
+                open_n = None
+            ok, reason, stock_mult = stock_open_gate(
+                symbol,
+                config=cfg,
+                alert_type="MANUAL_OPEN",
+                open_stock_count=open_n,
+            )
+            if not ok:
+                raise ValueError(reason)
+            if margin_usdt is None and stock_mult and abs(float(stock_mult) - 1.0) > 1e-9:
+                base = float(
+                    getattr(fut, "fixed_margin_usdt", 0)
+                    or ((cfg.get("trading") or {}).get("futures_paper") or {}).get(
+                        "fixed_margin_usdt", 200
+                    )
+                )
+                margin_usdt = base * float(stock_mult)
+    except ValueError:
+        raise
+    except Exception:
+        pass
+
     with db.session() as conn:
         if price_mode == "market" or price is None:
             marks = resolve_mark_prices(conn, [symbol], rest, {}, market="usdt_m")

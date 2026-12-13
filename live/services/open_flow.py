@@ -15,6 +15,11 @@ from core.futures_strategy import intents_from_technical
 from core.models import AlertLevel, Candle, Market, ScoreBreakdown
 from core.profit_management import chase_entry_adjustment, sector_of_symbol
 from core.strategy_log import log_strategy_event
+from core.tradfi_stocks import (
+    count_open_stock_positions,
+    is_stock_perp,
+    stock_open_gate,
+)
 from exchanges.venue_exec import (
     extract_venue_buy_fill,
     place_venue_futures_market_open,
@@ -409,6 +414,52 @@ class OpenFlowService:
         if price <= 0:
             return False
         now = signal_time or datetime.now(timezone.utc)
+
+        # TradFi 股票永续：更严格门禁（路径/分数/成交额/仓位数）
+        qvol = None
+        try:
+            qvol = float(self._h.state.volume_cache.get(symbol) or 0) or None
+        except (TypeError, ValueError):
+            qvol = None
+        open_stock_n = None
+        if is_stock_perp(symbol):
+            try:
+                open_stock_n = count_open_stock_positions(
+                    self._h.futures_paper.get_open_positions()
+                )
+            except Exception:
+                open_stock_n = None
+        stock_ok, stock_reason, stock_mult = stock_open_gate(
+            symbol,
+            config=self._h.config,
+            alert_type=alert_type,
+            score=float(score or 0),
+            quote_volume_24h=qvol,
+            open_stock_count=open_stock_n,
+        )
+        if not stock_ok:
+            logger.info("Skip stock futures %s %s: %s", side, symbol, stock_reason)
+            log_strategy_event(
+                self._h.db,
+                event_type="open_skip",
+                symbol=symbol,
+                side=side,
+                alert_type=alert_type,
+                score=float(score or 0),
+                price=float(price),
+                reason=stock_reason,
+                details={
+                    "size_mult": size_mult,
+                    "quote_volume_24h": qvol,
+                    "open_stock_count": open_stock_n,
+                    **(entry_details or {}),
+                },
+                event_time=now,
+            )
+            return False
+        if is_stock_perp(symbol) and stock_mult and abs(float(stock_mult) - 1.0) > 1e-9:
+            size_mult = float(size_mult or 1.0) * float(stock_mult)
+
         base = float(
             getattr(self._h.futures_paper, "fixed_margin_usdt", 0)
             or (self._h.config.get("trading", {}).get("futures_paper", {}) or {}).get(
@@ -422,7 +473,8 @@ class OpenFlowService:
             .get("sector_rotation", {})
             or {}
         )
-        if rot.get("enabled", True):
+        # 股票不参与加密热点板块加仓
+        if rot.get("enabled", True) and not is_stock_perp(symbol):
             sec = sector_of_symbol(symbol)
             ranked = sorted(self._h.state.sector_heat.items(), key=lambda kv: kv[1], reverse=True)
             hot = [
@@ -676,6 +728,15 @@ class OpenFlowService:
         tech = self._h.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
         min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
         min_move = float(tech.get("min_move_pct", 1.0))
+        # 股票永续：更高成交额门槛，避免广谱标的空转扫 K 线
+        if is_stock_perp(symbol):
+            from core.tradfi_stocks import stock_perps_cfg
+
+            scfg = stock_perps_cfg(self._h.config)
+            if not bool(scfg.get("enabled", True)) or not bool(scfg.get("allow_technical", True)):
+                return
+            min_qvol = max(min_qvol, float(scfg.get("min_quote_volume_24h", 30_000_000)))
+            min_move = max(min_move, float(scfg.get("min_move_pct", 1.5)))
         qvol = float(quote_volume_24h or 0)
         tracked = symbol in self._h.state.futures_pump_store or symbol in self._h.state.hot_symbols
         if qvol < min_qvol and not tracked:
