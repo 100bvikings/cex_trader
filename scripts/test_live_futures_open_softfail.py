@@ -139,6 +139,14 @@ def test_ensure_tradable_ok() -> None:
     assert fut.ensure_futures_tradable("WOOUSDT", side="LONG") is True
 
 
+def test_close_qty_bump_when_floor_zero() -> None:
+    """尘仓分批后 raw<step 时，平仓数量抬到 1 step，避免下单 qty=0。"""
+    fut = _bare_executor(step="0.01", qp=2)
+    assert fut._fmt_qty(0.005, step=0.01, precision=2) == "0"
+    assert fut._order_qty_str("WOOUSDT", 0.005, for_close=True) == "0.01"
+    assert fut._order_qty_str("WOOUSDT", 0.01, for_close=True) == "0.01"
+
+
 if __name__ == "__main__":
     test_set_margin_type_soft_fail()
     test_floor_and_market_qty_integer_step()
@@ -148,4 +156,5 @@ if __name__ == "__main__":
     test_ensure_tradable_pending()
     test_ensure_tradable_missing()
     test_ensure_tradable_ok()
+    test_close_qty_bump_when_floor_zero()
     print("ok")

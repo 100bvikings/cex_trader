@@ -448,6 +448,45 @@ class LiveFuturesExecutor:
             )
         return q
 
+    def _order_qty_str(
+        self,
+        symbol: str,
+        quantity: float,
+        *,
+        for_close: bool = False,
+    ) -> str:
+        """格式化下单数量；平仓时若向下取整为 0 则抬到 1 个 step（清尘仓）。"""
+        filt = self._futures_lot_filters(symbol)
+        step = float(filt["step"])
+        qp = int(filt["quantity_precision"])
+        qty = float(quantity)
+        qty_str = self._fmt_qty(
+            qty,
+            step=step,
+            precision=qp if qp >= 0 else None,
+        )
+        if float(qty_str) > 0:
+            return qty_str
+        if for_close and qty > 0 and step > 0:
+            # 0.01 仓位被分批平仓成 0.005 → 取整为 0；改为按整步长一次清掉
+            bumped = self._fmt_qty(
+                max(qty, step),
+                step=step,
+                precision=qp if qp >= 0 else None,
+            )
+            if float(bumped) > 0:
+                logger.info(
+                    "Close qty floored to 0 for %s (raw=%s step=%s); bump to %s",
+                    symbol,
+                    qty,
+                    step,
+                    bumped,
+                )
+                return bumped
+        raise ValueError(
+            f"{symbol} order qty formats to 0 (raw={qty}, step={step}, qp={qp})"
+        )
+
     def place_market_order(
         self,
         *,
@@ -455,6 +494,7 @@ class LiveFuturesExecutor:
         side: str,
         position_side: str,
         quantity: float,
+        for_close: bool = False,
     ) -> dict[str, Any]:
         if not self.enabled:
             raise RuntimeError("Live USDT-M trading is disabled")
@@ -462,11 +502,7 @@ class LiveFuturesExecutor:
             raise RuntimeError("Missing Binance futures API credentials")
         filt = self._futures_lot_filters(symbol)
         qp = int(filt["quantity_precision"])
-        qty_str = self._fmt_qty(
-            float(quantity),
-            step=float(filt["step"]),
-            precision=qp if qp >= 0 else None,
-        )
+        qty_str = self._order_qty_str(symbol, float(quantity), for_close=for_close)
         params: dict[str, Any] = {
             "symbol": symbol.upper(),
             "side": side.upper(),
@@ -626,6 +662,46 @@ class LiveFuturesExecutor:
                 {k: order.get(k) for k in ("orderId", "status", "avgPrice", "executedQty")},
             )
             return None
+        # 拒绝「开了尘仓」：成交名义远小于目标（如 OG 目标 ~1000U 却只成交 0.01）
+        intended_notional = margin * lev
+        filled_notional = float(filled) * float(avg)
+        try:
+            min_n = float(self._futures_lot_filters(symbol).get("min_notional") or 5)
+        except Exception:
+            min_n = 5.0
+        min_fill = max(min_n, intended_notional * 0.2)
+        if filled_notional + 1e-9 < min_fill:
+            logger.warning(
+                "Live futures OPEN undersize fill %s %s filled_notional=%.4f "
+                "< min_fill=%.4f (intended=%.2f); reversing dust",
+                symbol,
+                side,
+                filled_notional,
+                min_fill,
+                intended_notional,
+            )
+            try:
+                if side == "LONG":
+                    self.place_market_order(
+                        symbol=symbol,
+                        side="SELL",
+                        position_side="LONG",
+                        quantity=filled,
+                        for_close=True,
+                    )
+                else:
+                    self.place_market_order(
+                        symbol=symbol,
+                        side="BUY",
+                        position_side="SHORT",
+                        quantity=filled,
+                        for_close=True,
+                    )
+            except Exception as rev_exc:
+                logger.warning(
+                    "Reverse undersize open failed %s %s: %s", symbol, side, rev_exc
+                )
+            return None
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
         # 实际占用保证金 ≈ 名义 / 杠杆
@@ -752,15 +828,39 @@ class LiveFuturesExecutor:
         sell_qty = total_qty * ratio
         if sell_qty <= 0:
             return None
+        # 尘仓 / 分批后不足 1 step：改为全平，避免 qty 取整成 0 反复失败
+        try:
+            filt = self._futures_lot_filters(str(pos["symbol"]))
+            step = float(filt["step"])
+            min_n = float(filt.get("min_notional") or 5)
+        except Exception:
+            step, min_n = 0.0, 5.0
+        mark_px = float(price or pos.get("entry_price") or 0)
+        notional = abs(total_qty * mark_px) if mark_px > 0 else 0.0
+        floored = self._floor_to_step(sell_qty, step) if step > 0 else sell_qty
+        if floored <= 0 and total_qty > 0:
+            sell_qty = total_qty
+            pct_clamped = 100.0
+        elif notional > 0 and notional < min_n and pct_clamped < 99.9:
+            sell_qty = total_qty
+            pct_clamped = 100.0
 
         try:
             if side == "LONG":
                 order = self.place_market_order(
-                    symbol=pos["symbol"], side="SELL", position_side="LONG", quantity=sell_qty
+                    symbol=pos["symbol"],
+                    side="SELL",
+                    position_side="LONG",
+                    quantity=sell_qty,
+                    for_close=True,
                 )
             else:
                 order = self.place_market_order(
-                    symbol=pos["symbol"], side="BUY", position_side="SHORT", quantity=sell_qty
+                    symbol=pos["symbol"],
+                    side="BUY",
+                    position_side="SHORT",
+                    quantity=sell_qty,
+                    for_close=True,
                 )
         except Exception as exc:
             logger.warning("Live futures CLOSE failed %s: %s", pos["symbol"], exc)
@@ -901,13 +1001,33 @@ class LiveFuturesExecutor:
         if sell_qty <= 0:
             return None
         try:
+            filt = self._futures_lot_filters(symbol)
+            step = float(filt["step"])
+            min_n = float(filt.get("min_notional") or 5)
+        except Exception:
+            step, min_n = 0.0, 5.0
+        mark_px = float(price or entry or 0)
+        notional = abs(qty * mark_px) if mark_px > 0 else 0.0
+        floored = self._floor_to_step(sell_qty, step) if step > 0 else sell_qty
+        if (floored <= 0 and qty > 0) or (notional > 0 and notional < min_n):
+            sell_qty = qty
+            pct_clamped = 100.0
+        try:
             if side_u == "LONG":
                 order = self.place_market_order(
-                    symbol=symbol, side="SELL", position_side="LONG", quantity=sell_qty
+                    symbol=symbol,
+                    side="SELL",
+                    position_side="LONG",
+                    quantity=sell_qty,
+                    for_close=True,
                 )
             else:
                 order = self.place_market_order(
-                    symbol=symbol, side="BUY", position_side="SHORT", quantity=sell_qty
+                    symbol=symbol,
+                    side="BUY",
+                    position_side="SHORT",
+                    quantity=sell_qty,
+                    for_close=True,
                 )
         except Exception as exc:
             logger.warning("Live futures exchange CLOSE failed %s: %s", symbol, exc)
@@ -967,6 +1087,71 @@ class LiveFuturesExecutor:
             order_no=order_no,
             fee_usdt=fee,
         )
+
+    def sweep_dust_positions(
+        self,
+        conn: Any,
+        *,
+        signal_time: datetime | None = None,
+    ) -> list[TradeRecord]:
+        """平掉名义低于交易所 MIN_NOTIONAL 的尘仓（如 OG 0.01 张），并释放仓位槽。"""
+        if not self.enabled:
+            return []
+        now = signal_time or datetime.now(timezone.utc)
+        records: list[TradeRecord] = []
+        try:
+            rows = self.client.request("GET", "/fapi/v2/positionRisk", signed=True)
+        except Exception as exc:
+            logger.warning("sweep_dust positionRisk failed: %s", exc)
+            return []
+        for row in rows if isinstance(rows, list) else []:
+            amt = float(row.get("positionAmt") or 0)
+            if abs(amt) <= 0:
+                continue
+            symbol = str(row.get("symbol") or "").upper()
+            mark = float(row.get("markPrice") or row.get("entryPrice") or 0)
+            if not symbol or mark <= 0:
+                continue
+            notional = abs(amt) * mark
+            try:
+                min_n = float(self._futures_lot_filters(symbol).get("min_notional") or 5)
+            except Exception:
+                min_n = 5.0
+            if notional + 1e-9 >= min_n:
+                continue
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            if pos_side == "BOTH":
+                side = "LONG" if amt > 0 else "SHORT"
+            else:
+                side = pos_side
+            logger.info(
+                "Sweep dust futures %s %s amt=%s notional=%.4f < minNotional=%g",
+                side,
+                symbol,
+                amt,
+                notional,
+                min_n,
+            )
+            rec = self.close_exchange_position(
+                conn,
+                symbol=symbol,
+                side=side,
+                price=mark,
+                pct=100.0,
+                signal_time=now,
+                alert_type="DUST_SWEEP",
+            )
+            if rec:
+                records.append(rec)
+                # 同步关掉本地镜像
+                local = self._find_open(symbol, side)  # type: ignore[arg-type]
+                if local and local.get("id") is not None:
+                    try:
+                        self.db.close_position(conn, int(local["id"]), now)
+                        self._positions.pop(int(local["id"]), None)
+                    except Exception:
+                        pass
+        return records
 
     def close_all(
         self,

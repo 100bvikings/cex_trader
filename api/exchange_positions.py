@@ -125,6 +125,12 @@ def list_exchange_open_positions(
             if abs(unrealized) > 0:
                 pnl_usdt = unrealized
             pid = int(local["id"]) if local else _synthetic_id("fut", symbol, side)
+            # 交易所 MIN_NOTIONAL 默认 5；低于此视为尘仓（展示用）
+            try:
+                min_notional = float(row.get("minNotional") or 5)
+            except (TypeError, ValueError):
+                min_notional = 5.0
+            is_dust = notional + 1e-9 < min_notional
             out.append(
                 {
                     "id": pid,
@@ -149,6 +155,7 @@ def list_exchange_open_positions(
                     "margin_type": str(row.get("marginType") or "").upper() or None,
                     "margin_usdt": round(margin, 2) if margin else None,
                     "liquidation_price": liq_f,
+                    "is_dust": is_dust,
                     "funding_paid_usdt": (
                         float(local["funding_paid_usdt"])
                         if local and local.get("funding_paid_usdt") is not None
