@@ -444,6 +444,20 @@ trading:
     maintenance_margin_rate: 0.004
     funding_enabled: true
     funding_check_seconds: 60
+    # TradFi 股票/ETF 永续：行情「股票」板块可交易；自动开仓更严
+    stock_perps:
+      enabled: true
+      max_open_positions: 2
+      min_score: 88
+      min_quote_volume_24h: 30000000
+      size_mult: 0.4
+      manual_size_mult: 0.5
+      allow_technical: true
+      allow_scalp: false
+      allow_alert_follow: false
+      allow_exhaustion: false
+      allow_listing: false
+      refresh_seconds: 3600
     open_triggers:
       long:
         enabled: true

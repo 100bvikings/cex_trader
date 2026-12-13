@@ -748,6 +748,18 @@ class LiveMonitor:
         except Exception as exc:
             logger.warning("Initial exchange position reconcile failed: %s", exc)
 
+        # TradFi 股票永续名单：缓存优先，再尝试 exchangeInfo 刷新
+        try:
+            from core.tradfi_stocks import (
+                load_stock_perp_cache,
+                refresh_stock_perp_symbols_from_rest,
+            )
+
+            load_stock_perp_cache(self.config)
+            refresh_stock_perp_symbols_from_rest(self.rest, self.config)
+        except Exception as exc:
+            logger.warning("TradFi stock perps bootstrap failed: %s", exc)
+
         # 启动即写入信号源快照，避免只读 API 总览空白等待首轮 persist_loop
         try:
             self._persist_runtime_state()

@@ -177,18 +177,22 @@ def test_actions_priority() -> None:
 def test_sector_bias() -> None:
     assert sector_of_symbol("PEPEUSDT") == "meme"
     assert sector_of_symbol("FETUSDT") == "ai"
+    assert sector_of_symbol("AAPLUSDT") == "stock"
     bias = compute_sector_bias(
         [
             {"symbol": "PEPEUSDT", "change_24h_pct": 12},
             {"symbol": "DOGEUSDT", "change_24h_pct": 8},
             {"symbol": "FETUSDT", "change_24h_pct": 1},
             {"symbol": "BTCUSDT", "change_24h_pct": 0.5},
+            {"symbol": "AAPLUSDT", "change_24h_pct": 20},
         ],
         CFG,
     )
     assert "meme" in bias.hot_sectors
+    assert "stock" not in bias.hot_sectors
     assert sector_score_bonus("PEPEUSDT", bias) == 8
     assert sector_score_bonus("BTCUSDT", bias) == 0
+    assert sector_score_bonus("AAPLUSDT", bias) == 0
 
 
 def test_hedge_default_off() -> None:

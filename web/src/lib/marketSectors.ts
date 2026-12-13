@@ -6,6 +6,7 @@ export type MarketTabId =
   | "mainstream"
   | "meme"
   | "ai"
+  | "stock"
   | "hot"
   | "active";
 
@@ -15,11 +16,12 @@ export const ACTIVE_TOP_N = 120;
 export const HOT_MIN_24H_PCT = 5;
 
 export const MARKET_TABS: { id: MarketTabId; label: string; desc: string }[] = [
-  { id: "all", label: "全部", desc: "币安全部 USDT 现货" },
+  { id: "all", label: "全部", desc: "币安 USDT-M 合约全部" },
   { id: "small_cap", label: "小市值", desc: "市值 < 1 亿美元" },
   { id: "mainstream", label: "主流", desc: "市值 ≥ 10 亿美元" },
   { id: "meme", label: "Meme", desc: "Meme / 社区叙事类" },
   { id: "ai", label: "AI", desc: "AI / Agent / 算力相关" },
+  { id: "stock", label: "股票", desc: "TradFi 股票/ETF 永续" },
   { id: "hot", label: "热门", desc: "24h 涨幅 ≥ 5%" },
   { id: "active", label: "活跃", desc: "24h 成交额 Top 120" },
 ];
@@ -170,6 +172,57 @@ export function isAiSymbol(symbol: string) {
   return AI_SYMBOLS.has(base) || matchesKeywords(base, AI_KEYWORDS);
 }
 
+/** 与后端 SEED_STOCK_PERPS 对齐的常见 TradFi 股票/ETF（客户端辅助；权威过滤在 API）。 */
+const STOCK_SYMBOLS = new Set([
+  "AAPL",
+  "MSFT",
+  "NVDA",
+  "TSLA",
+  "META",
+  "AMZN",
+  "GOOGL",
+  "NFLX",
+  "AMD",
+  "INTC",
+  "COIN",
+  "HOOD",
+  "MSTR",
+  "ARM",
+  "PLTR",
+  "BABA",
+  "SPY",
+  "QQQ",
+  "TSM",
+  "AVGO",
+  "ORCL",
+  "DIS",
+  "UBER",
+  "JPM",
+  "V",
+  "WMT",
+  "COST",
+  "CRM",
+  "ADBE",
+  "CSCO",
+  "QCOM",
+  "MU",
+  "SMCI",
+  "SOFI",
+  "RIVN",
+  "RDDT",
+  "IBIT",
+  "IWM",
+  "TQQQ",
+  "SQQQ",
+]);
+
+export function isStockSymbol(symbol: string) {
+  const base = baseSymbol(symbol);
+  if (STOCK_SYMBOLS.has(base)) return true;
+  // 后端权威；前端仅作常见名单提示，未知股票仍由 API tab=stock 返回
+  return false;
+}
+
 export function filterQuotesByTab(quotes: MarketQuote[], tab: MarketTabId): MarketQuote[] {
   switch (tab) {
     case "all":
@@ -184,6 +237,8 @@ export function filterQuotesByTab(quotes: MarketQuote[], tab: MarketTabId): Mark
       return quotes.filter((q) => isMemeSymbol(q.symbol));
     case "ai":
       return quotes.filter((q) => isAiSymbol(q.symbol));
+    case "stock":
+      return quotes.filter((q) => isStockSymbol(q.symbol));
     case "hot":
       return quotes.filter((q) => (q.change_24h_pct ?? 0) >= HOT_MIN_24H_PCT);
     case "active": {

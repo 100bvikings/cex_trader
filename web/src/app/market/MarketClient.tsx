@@ -200,7 +200,7 @@ export default function MarketClient({
         </div>
         <input
           type="search"
-          placeholder="搜索币种…"
+          placeholder="搜索币种 / 股票…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="min-h-11 w-full rounded border border-bn-border bg-bn-bg px-3 py-2.5 text-base sm:min-h-0 sm:max-w-xs sm:text-sm"

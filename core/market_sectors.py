@@ -53,6 +53,13 @@ def is_ai_symbol(symbol: str) -> bool:
     return base in AI_SYMBOLS or _matches_keywords(base, AI_KEYWORDS)
 
 
+def is_stock_symbol(symbol: str) -> bool:
+    """币安 Futures TradFi 股票/ETF 永续。"""
+    from core.tradfi_stocks import is_stock_perp
+
+    return is_stock_perp(symbol)
+
+
 def filter_rows_by_tab(rows: list[dict], tab: str) -> list[dict]:
     if tab == "all":
         return rows
@@ -73,6 +80,8 @@ def filter_rows_by_tab(rows: list[dict], tab: str) -> list[dict]:
         return [r for r in rows if is_meme_symbol(str(r.get("symbol", "")))]
     if tab == "ai":
         return [r for r in rows if is_ai_symbol(str(r.get("symbol", "")))]
+    if tab in ("stock", "stocks", "股票"):
+        return [r for r in rows if is_stock_symbol(str(r.get("symbol", "")))]
     if tab == "hot":
         return [
             r for r in rows

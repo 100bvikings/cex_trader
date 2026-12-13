@@ -424,8 +424,10 @@ def evaluate_profit_actions(
 
 
 def sector_of_symbol(symbol: str) -> str:
-    from core.market_sectors import is_ai_symbol, is_meme_symbol
+    from core.market_sectors import is_ai_symbol, is_meme_symbol, is_stock_symbol
 
+    if is_stock_symbol(symbol):
+        return "stock"
     if is_meme_symbol(symbol):
         return "meme"
     if is_ai_symbol(symbol):
@@ -441,17 +443,18 @@ def compute_sector_bias(
     rot = _pm_cfg(config).get("sector_rotation") or {}
     if not rot.get("enabled", True):
         return SectorBias()
-    buckets: dict[str, list[float]] = {"meme": [], "ai": [], "other": []}
+    buckets: dict[str, list[float]] = {"meme": [], "ai": [], "stock": [], "other": []}
     for row in market_rows:
         sym = str(row.get("symbol") or "")
         if not sym:
             continue
         chg = float(row.get("change_24h_pct") or 0)
         buckets[sector_of_symbol(sym)].append(chg)
+    # 股票永续不参与热点加仓（波动与加密不同，避免放大）
     avg = {
         k: (sum(v) / len(v) if v else 0.0)
         for k, v in buckets.items()
-        if k != "other"
+        if k not in ("other", "stock")
     }
     if not avg:
         return SectorBias()
