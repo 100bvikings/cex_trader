@@ -92,6 +92,17 @@ export function fmtUsd(n: number) {
   return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
+/** 合约数量：避免 toPrecision 科学计数，保留足够有效位 */
+export function fmtQty(n: number) {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs === 0) return "0";
+  if (abs >= 1000) return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (abs >= 1) return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  if (abs >= 0.01) return n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+  return n.toFixed(8).replace(/\.?0+$/, "");
+}
+
 const CASH_SYMBOLS = new Set([
   "USDT",
   "USDT-M",
