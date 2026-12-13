@@ -44,7 +44,7 @@ jobs:
           from trading.live_futures import LiveFuturesExecutor
           from trading.exchange_balances import fetch_futures_position_risk
           from api.exchange_positions import list_exchange_open_positions
-          from analysis.db import TradeDB
+          from analysis.db import Database
 
           print("mode", trading_mode(cfg), "demo", is_binance_demo(cfg))
           fut = LiveFuturesExecutor(cfg)
@@ -89,12 +89,12 @@ jobs:
           print("=== fetch_futures_position_risk helper ===")
           rows = fetch_futures_position_risk(cfg) or []
           for r in rows:
-              if str(r.get("symbol") or "").upper() in ("OGUSDT", "OG"):
-                  print("OG_ROW", json.dumps(r, ensure_ascii=False)[:800])
+              if "OG" in str(r.get("symbol") or "").upper():
+                  print("OG_ROW", json.dumps(r, ensure_ascii=False)[:1200])
 
           print("=== list_exchange_open_positions ===")
           db_path = (cfg.get("runtime") or {}).get("db_path") or "data/trades.db"
-          db = TradeDB(db_path)
+          db = Database(db_path)
           with db.session() as conn:
               pos = list_exchange_open_positions(conn, rest=None, config=cfg, market="usdt_m")
               for p in pos:
@@ -118,6 +118,13 @@ jobs:
               rows = conn.execute(
                   """SELECT id,symbol,quantity,entry_price,margin_usdt,entry_cost_usdt,position_side,leverage,status
                      FROM positions WHERE status='open' AND symbol LIKE '%OG%'"""
+              ).fetchall()
+              for r in rows:
+                  print(dict(r))
+              print("=== local DB all open futures ===")
+              rows = conn.execute(
+                  """SELECT id,symbol,quantity,entry_price,margin_usdt,position_side,leverage
+                     FROM positions WHERE status='open' AND market='usdt_m' ORDER BY id DESC LIMIT 20"""
               ).fetchall()
               for r in rows:
                   print(dict(r))
