@@ -1,0 +1,182 @@
+# 诊断：OGUSDT 交易所真实仓位 vs 本地/API 展示
+name: Diagnose OG position qty
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/fix-og-qty-notional-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe OG / open positions on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          cat > /tmp/diag_og_pos.py <<'PY'
+          import json
+          import os
+          import traceback
+          from pathlib import Path
+
+          import yaml
+
+          cfg = yaml.safe_load(Path("/app/config.yaml").read_text())
+          from trading.mode_util import trading_mode, is_binance_demo
+          from trading.live_futures import LiveFuturesExecutor
+          from trading.exchange_balances import fetch_futures_position_risk
+          from api.exchange_positions import list_exchange_open_positions
+          from analysis.db import Database
+
+          print("mode", trading_mode(cfg), "demo", is_binance_demo(cfg))
+          fut = LiveFuturesExecutor(cfg)
+          print("base_url", fut.client.base_url)
+          print("wallet", fut.get_wallet_balance(), "equity", fut.get_wallet_equity())
+
+          print("=== raw positionRisk (non-zero) ===")
+          try:
+              risk = fut.client.request("GET", "/fapi/v2/positionRisk", signed=True)
+              live = [r for r in (risk or []) if abs(float(r.get("positionAmt") or 0)) > 0]
+              print("count", len(live))
+              for r in live:
+                  amt = float(r.get("positionAmt") or 0)
+                  mark = float(r.get("markPrice") or 0)
+                  entry = float(r.get("entryPrice") or 0)
+                  upnl = float(r.get("unRealizedProfit") or 0)
+                  lev = float(r.get("leverage") or 0)
+                  im = float(r.get("isolatedMargin") or r.get("initialMargin") or 0)
+                  notional = abs(amt) * mark
+                  print(
+                      json.dumps(
+                          {
+                              "symbol": r.get("symbol"),
+                              "side": r.get("positionSide"),
+                              "positionAmt": r.get("positionAmt"),
+                              "amt_f": amt,
+                              "entryPrice": entry,
+                              "markPrice": mark,
+                              "notional": round(notional, 6),
+                              "isolatedMargin": im,
+                              "unRealizedProfit": upnl,
+                              "leverage": lev,
+                              "marginType": r.get("marginType"),
+                          },
+                          ensure_ascii=False,
+                      )
+                  )
+          except Exception as e:
+              print("positionRisk_FAIL", type(e).__name__, e)
+              traceback.print_exc()
+
+          print("=== fetch_futures_position_risk helper ===")
+          rows = fetch_futures_position_risk(cfg) or []
+          for r in rows:
+              if "OG" in str(r.get("symbol") or "").upper():
+                  print("OG_ROW", json.dumps(r, ensure_ascii=False)[:1200])
+
+          print("=== list_exchange_open_positions ===")
+          db_path = (cfg.get("runtime") or {}).get("db_path") or "data/trades.db"
+          db = Database(db_path)
+          with db.session() as conn:
+              pos = list_exchange_open_positions(conn, rest=None, config=cfg, market="usdt_m")
+              for p in pos:
+                  print(
+                      json.dumps(
+                          {
+                              "symbol": p.get("symbol"),
+                              "quantity": p.get("quantity"),
+                              "value_usdt": p.get("value_usdt"),
+                              "margin_usdt": p.get("margin_usdt"),
+                              "mark_price": p.get("mark_price"),
+                              "entry_price": p.get("entry_price"),
+                              "pnl_usdt": p.get("pnl_usdt"),
+                              "side": p.get("position_side"),
+                              "leverage": p.get("leverage"),
+                          },
+                          ensure_ascii=False,
+                      )
+                  )
+              print("=== local DB open OG ===")
+              rows = conn.execute(
+                  """SELECT id,symbol,quantity,entry_price,margin_usdt,entry_cost_usdt,position_side,leverage,status
+                     FROM positions WHERE status='open' AND symbol LIKE '%OG%'"""
+              ).fetchall()
+              for r in rows:
+                  print(dict(r))
+              print("=== local DB all open futures ===")
+              rows = conn.execute(
+                  """SELECT id,symbol,quantity,entry_price,margin_usdt,position_side,leverage
+                     FROM positions WHERE status='open' AND market='usdt_m' ORDER BY id DESC LIMIT 20"""
+              ).fetchall()
+              for r in rows:
+                  print(dict(r))
+
+          # OG filters / expected qty for 200u * 5x
+          print("=== OG exchangeInfo filters / expected size ===")
+          try:
+              info = fut.client.request("GET", "/fapi/v1/exchangeInfo", {"symbol": "OGUSDT"}, signed=False)
+              syms = (info or {}).get("symbols") or []
+              row = next((s for s in syms if s.get("symbol") == "OGUSDT"), {})
+              print("contractType", row.get("contractType"), "underlying", row.get("underlyingType"))
+              print("qtyPrecision", row.get("quantityPrecision"))
+              for f in row.get("filters") or []:
+                  if f.get("filterType") in ("LOT_SIZE", "MARKET_LOT_SIZE", "MIN_NOTIONAL"):
+                      print(f)
+              px = float(fut.client.request("GET", "/fapi/v1/ticker/price", {"symbol": "OGUSDT"}, signed=False).get("price") or 0)
+              margin = float(fut.fixed_margin_usdt)
+              lev = int(fut.default_leverage)
+              raw_qty = (margin * lev) / px if px else 0
+              print("price", px, "fixed_margin", margin, "lev", lev, "raw_qty", raw_qty)
+              try:
+                  print("market_qty", fut._market_qty("OGUSDT", raw_qty, price=px))
+              except Exception as e:
+                  print("market_qty_FAIL", e)
+          except Exception as e:
+              print("exchangeInfo_FAIL", e)
+              traceback.print_exc()
+          PY
+
+          python3 - <<'FIX'
+          from pathlib import Path
+          p = Path("/tmp/diag_og_pos.py")
+          lines = p.read_text().splitlines()
+          while lines and not lines[0].strip():
+              lines.pop(0)
+          if lines and lines[0].startswith(" "):
+              indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+              n = min(indents) if indents else 0
+              if n:
+                  lines = [l[n:] if len(l) >= n else l for l in lines]
+          p.write_text("\n".join(lines) + "\n")
+          FIX
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" /tmp/diag_og_pos.py "$SSH_USER@$HOST:/tmp/diag_og_pos.py"
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             docker cp /tmp/diag_og_pos.py binance-pump-monitor:/tmp/diag_og_pos.py
+             docker exec -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_og_pos.py
+             echo
+             echo '=== recent OG open logs ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -iE 'OGUSDT|OG ' | tail -n 80 || true
+            "

@@ -28,6 +28,7 @@ type Position = {
   margin_type?: string | null;
   margin_usdt?: number | null;
   liquidation_price?: number | null;
+  is_dust?: boolean;
   funding_paid_usdt?: number | null;
   exchange_sourced?: boolean;
   local_mirrored?: boolean;
@@ -319,6 +320,11 @@ function PositionCard({
             >
               {side === "SHORT" ? "空" : "多"}
               {p.leverage ? ` ${p.leverage}x` : ""}
+            </span>
+          )}
+          {p.is_dust && (
+            <span className="rounded bg-bn-yellow/15 px-2 py-0.5 text-xs text-bn-yellow">
+              尘仓
             </span>
           )}
         </div>

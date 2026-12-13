@@ -168,14 +168,42 @@ class PatrolService:
 
     async def run_futures_patrol(self) -> None:
         positions = self._h.futures_paper.get_open_positions()
-        if not positions:
-            return
         risk = self._h.config.get("scoring", {}).get("sell_risk", {})
         fut_risk = {
             **risk,
             **(self._h.config.get("trading", {}).get("futures_paper", {}).get("risk") or {}),
         }
         with self._h.db.session() as conn:
+            # 先清交易所尘仓（名义 < MIN_NOTIONAL），避免占槽且平仓 qty=0 刷屏
+            sweeper = getattr(self._h.futures_paper, "sweep_dust_positions", None)
+            if callable(sweeper):
+                try:
+                    dust_recs = sweeper(conn)
+                    for rec in dust_recs or []:
+                        logger.info(
+                            "Dust FUT CLOSE %s qty=%s [%s]",
+                            rec.symbol,
+                            rec.quantity,
+                            rec.order_no,
+                        )
+                        try:
+                            self._h.notify.notify_trade(
+                                action="close",
+                                symbol=rec.symbol,
+                                market="usdt_m",
+                                side="LONG" if "long" in str(rec.side) else "SHORT",
+                                price=float(rec.price or 0),
+                                rec=rec,
+                                alert_type="DUST_SWEEP",
+                                reason="名义低于交易所最小名义，清尘仓",
+                            )
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    logger.debug("sweep_dust_positions skipped: %s", exc)
+            positions = self._h.futures_paper.get_open_positions()
+            if not positions:
+                return
             # 先刷新极值
             marks = self._h.rest.get_futures_prices(sorted({p["symbol"] for p in positions}))
             for pos in positions:
