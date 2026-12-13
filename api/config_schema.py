@@ -292,7 +292,24 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 max=50,
                 hint="TradFi 股票与加密合约共享此上限，默认 5",
             ),
-            _f("trading.profit_management.futures.stop_loss_pct", "合约止损 %", step=0.5, min=1),
+            _f(
+                "trading.profit_management.futures.stop_loss_pct",
+                "合约止损 %",
+                step=0.5,
+                min=0.5,
+                hint="配合 stop_loss_basis；roe 时为保证金收益率",
+            ),
+            _f(
+                "trading.profit_management.futures.stop_loss_basis",
+                "止损口径",
+                hint="roe=按保证金收益÷杠杆换算价格%；price=直接价格%",
+            ),
+            _f(
+                "trading.profit_management.mid_trend.enabled",
+                "只吃趋势中段",
+                type="boolean",
+                hint="拒绝趋势开头与末端开仓",
+            ),
             _f(
                 "trading.profit_management.futures.breakeven_after_partial.enabled",
                 "分批后保本止损",

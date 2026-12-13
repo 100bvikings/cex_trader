@@ -421,21 +421,41 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                     {
                         "title": "总体思想",
                         "body": (
-                            "不追求每单必盈。亏损果断止损（亏小钱）；盈利时结合均线与 K 线分批止盈，"
-                            "趋势仍有利则保留底仓，短时脉冲可快进快出扩大优势（赚大钱、抓爆款）。"
-                            "仅做币安 USDT-M 合约短线；热点板块加权。"
-                        ),
+                            ((trading.get("profit_management") or {}).get("philosophy") or "").strip()
+                            or (
+                                "只吃趋势中间那一段利润：不吃开头、不吃结尾。"
+                                "开仓等结构确认后的回撤中段；过热末端不做；"
+                                "盈利分批锁定中段，硬止损按 ROE 早砍。"
+                            )
+                        )
+                        + " 仅做币安 USDT-M 合约短线；热点板块加权但不改变中段原则。"
+                        + " 复盘与策略开仓必须对照本总纲。",
                     },
                     {
                         "title": "合约（短线）",
                         "items": [
                             {
                                 "label": "开仓止损",
-                                "value": f"{(trading.get('profit_management') or {}).get('futures', {}).get('stop_loss_pct', 4)}%（开仓即生效）",
+                                "value": (
+                                    f"{(trading.get('profit_management') or {}).get('futures', {}).get('stop_loss_pct', 5)}%"
+                                    f"{' ROE' if str((trading.get('profit_management') or {}).get('futures', {}).get('stop_loss_basis', 'price')).lower()=='roe' else ' 价格'}"
+                                    f"（÷杠杆→价格阈值；开仓即生效）"
+                                ),
+                            },
+                            {
+                                "label": "中段过滤",
+                                "value": (
+                                    "启用"
+                                    if ((trading.get("profit_management") or {}).get("mid_trend") or {}).get(
+                                        "enabled", True
+                                    )
+                                    else "关闭"
+                                )
+                                + "：趋势过早/末端延伸/波段位置极端则跳过",
                             },
                             {
                                 "label": "分批 / 脉冲",
-                                "value": "多头急拉、空头暴跌进超卖时可分批快盈",
+                                "value": "中段尽早分批锁定；脉冲快盈；少留结尾底仓",
                             },
                             {
                                 "label": "均线失效",
@@ -454,13 +474,15 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                         "body": (
                             "风险厌恶：少赚可以，大亏不行。顶部做多、底部开空一律禁止。"
                             "优先选风险更小的一侧；不确定时宁可空仓。"
+                            "总纲：只吃趋势中段，不吃开头也不吃结尾。"
                         ),
                     },
                     {
-                        "title": "4h 定趋势 · 1h 找点",
+                        "title": "4h 定趋势 · 1h 找中段点",
                         "body": (
                             "4 小时 K 线与均线确认上行/下跌大趋势；"
-                            "1 小时线在大前提内找开仓点。1h 均线易反转，须结合 4h 看。"
+                            "1 小时线在大前提内找中段开仓点（回撤支撑/反弹压力），"
+                            "拒绝刚启动的开头与延伸过大的结尾。"
                             "结构单默认不得逆 4h 趋势；不用 4h 单独开单。"
                         ),
                     },

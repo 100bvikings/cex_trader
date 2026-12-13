@@ -1,6 +1,7 @@
 """多周期趋势与风险厌恶过滤。
 
-原则：保住本金优先。4h 定大趋势，1h 找点位；禁止顶部做多、底部开空。
+原则：保住本金优先；只吃趋势中段（不吃开头、不吃结尾）。
+4h 定大趋势，1h 找点位；禁止顶部做多、底部开空。
 """
 
 from __future__ import annotations
@@ -97,6 +98,82 @@ def bottom_support_pattern(candles: list[Candle], config: dict[str, Any]) -> str
     return _pattern_hit(candles, config, ids, direction="bull")
 
 
+def _mid_trend_cfg(config: dict[str, Any]) -> dict[str, Any]:
+    pm = (config.get("trading") or {}).get("profit_management") or {}
+    return pm.get("mid_trend") or {}
+
+
+def mid_trend_entry_ok(
+    *,
+    side: Literal["LONG", "SHORT"],
+    entry_candles: list[Candle],
+    trend_candles: list[Candle] | None,
+    config: dict[str, Any],
+) -> tuple[bool, str]:
+    """只吃趋势中段：太早（刚启动）/ 太晚（末端延伸）都拒绝。"""
+    cfg = _mid_trend_cfg(config)
+    if not cfg.get("enabled", True):
+        return True, ""
+    htf_bars = trend_candles or entry_candles
+    period = int(_mtf_cfg(config).get("trend_ma_period", 25))
+    kind = str(_mtf_cfg(config).get("trend_ma_kind", "sma"))
+    if len(htf_bars) < period + 5 or len(entry_candles) < 20:
+        return False, "中段过滤K线不足"
+
+    htf_closes = np.array([c.close for c in htf_bars], dtype=float)
+    mid = ma_line(htf_closes, period, kind=kind)
+    if np.isnan(mid[-1]):
+        return False, "中段过滤均线无效"
+    price = float(htf_closes[-1])
+    ma = float(mid[-1])
+    if ma <= 0 or price <= 0:
+        return False, "中段过滤价格无效"
+
+    # 趋势持续根数：价在均线「正确一侧」连续多久
+    min_bars = int(cfg.get("min_htf_bars_in_trend", 3))
+    side_u = str(side).upper()
+    streak = 0
+    for i in range(1, len(mid) + 1):
+        m = mid[-i]
+        p = htf_closes[-i]
+        if np.isnan(m):
+            break
+        ok = (p >= m) if side_u == "LONG" else (p <= m)
+        if not ok:
+            break
+        streak += 1
+    if streak < min_bars:
+        return False, f"趋势过早(连续{streak}<{min_bars}根)不吃开头"
+
+    # 末端：相对 HTF MA 延伸过大
+    ext_pct = (price / ma - 1.0) * 100.0 if side_u == "LONG" else (ma / price - 1.0) * 100.0
+    max_ext = float(cfg.get("max_extension_from_ma_pct", 4.0))
+    if ext_pct > max_ext:
+        return False, f"趋势末端延伸{ext_pct:.1f}%>{max_ext:g}%不吃结尾"
+
+    # 1h 波段位置：离近期摆动极值太近=开头，太远=结尾
+    lookback = int(cfg.get("swing_lookback", 24))
+    window = entry_candles[-lookback:] if len(entry_candles) >= lookback else entry_candles
+    highs = [float(c.high) for c in window if c.high]
+    lows = [float(c.low) for c in window if c.low]
+    px = float(entry_candles[-1].close)
+    if highs and lows and px > 0:
+        lo, hi = min(lows), max(highs)
+        span = hi - lo
+        if span > 0:
+            if side_u == "LONG":
+                lift = (px - lo) / span * 100.0
+            else:
+                lift = (hi - px) / span * 100.0
+            min_lift = float(cfg.get("min_swing_progress_pct", 20))
+            max_lift = float(cfg.get("max_swing_progress_pct", 75))
+            if lift < min_lift:
+                return False, f"波段过早({lift:.0f}%<{min_lift:g}%)不吃开头"
+            if lift > max_lift:
+                return False, f"波段过晚({lift:.0f}%>{max_lift:g}%)不吃结尾"
+    return True, "mid_trend"
+
+
 def allow_long(
     *,
     entry_candles: list[Candle],
@@ -104,7 +181,7 @@ def allow_long(
     config: dict[str, Any],
     style: str = "structure",
 ) -> tuple[bool, str]:
-    """风险厌恶：顶部不做多；结构单须对齐 4h 上行（或 RANGE 谨慎允许）。"""
+    """风险厌恶：顶部不做多；结构单须对齐 4h 上行；只要中段。"""
     mtf = _mtf_cfg(config)
     if not mtf.get("enabled", True):
         return True, ""
@@ -128,6 +205,14 @@ def allow_long(
             return False, f"4h非上行禁结构做多({htf})"
     elif mtf.get("require_htf_align", True) and htf == "DOWN":
         return False, "4h下跌趋势禁结构做多"
+    mid_ok, mid_why = mid_trend_entry_ok(
+        side="LONG",
+        entry_candles=entry_candles,
+        trend_candles=trend_candles,
+        config=config,
+    )
+    if not mid_ok:
+        return False, mid_why
     return True, htf
 
 
@@ -138,7 +223,7 @@ def allow_short(
     config: dict[str, Any],
     style: str = "structure",
 ) -> tuple[bool, str]:
-    """风险厌恶：底部不开空；结构单须对齐 4h 下行。"""
+    """风险厌恶：底部不开空；结构单须对齐 4h 下行；只要中段。"""
     mtf = _mtf_cfg(config)
     if not mtf.get("enabled", True):
         return True, ""
@@ -160,4 +245,12 @@ def allow_short(
             return False, f"4h非下行禁结构做空({htf})"
     elif mtf.get("require_htf_align", True) and htf == "UP":
         return False, "4h上涨趋势禁结构做空"
+    mid_ok, mid_why = mid_trend_entry_ok(
+        side="SHORT",
+        entry_candles=entry_candles,
+        trend_candles=trend_candles,
+        config=config,
+    )
+    if not mid_ok:
+        return False, mid_why
     return True, htf

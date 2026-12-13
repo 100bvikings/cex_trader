@@ -94,7 +94,6 @@ def evaluate_futures_positions(
     hard = bool(risk.get("hard_rules_override", True))
     tp = risk.get("take_profit_pct")
     cfg = config or {}
-    sl = effective_stop_loss_pct(cfg, "futures", float(risk.get("stop_loss_pct", 8)))
     trail_default = float(risk.get("trailing_stop_pct", 12))
     max_hold = float(risk.get("max_hold_hours", 48))
     min_peak_arm = float(risk.get("min_peak_arm_pct") or risk.get("min_trail_profit_pct") or 0)
@@ -102,6 +101,8 @@ def evaluate_futures_positions(
     ma_inv_enabled = bool(ma_inv.get("enabled", True))
     # 合约偏短线：默认更短持仓上限可被 profit_management.futures.max_hold_hours 覆盖
     fut_style = (cfg.get("trading") or {}).get("profit_management", {}).get("futures") or {}
+    fut_paper = (cfg.get("trading") or {}).get("futures_paper") or {}
+    default_lev = int(fut_paper.get("default_leverage") or 5)
     if fut_style.get("max_hold_hours") is not None:
         max_hold = float(fut_style["max_hold_hours"])
     scalp_default_hold = float(
@@ -176,6 +177,14 @@ def evaluate_futures_positions(
             peak_pnl = (peak - entry) / entry * 100 if entry > 0 else 0.0
 
         if hard:
+            # 仓位杠杆（无则用默认）换算 ROE 止损
+            pos_lev = int(pos.get("leverage") or default_lev or 5)
+            pos_sl = effective_stop_loss_pct(
+                cfg,
+                "futures",
+                float(risk.get("stop_loss_pct", 8)),
+                leverage=pos_lev,
+            )
             # 开仓宽限期：给 1h 结构单喘息，避免开完当根就被 MA 失效砍掉
             ma_grace = float(ma_inv.get("min_hold_minutes", 20) or 0)
             if (
@@ -207,10 +216,10 @@ def evaluate_futures_positions(
             be_cfg = fut_style.get("breakeven_after_partial") or {}
             be_enabled = bool(be_cfg.get("enabled", True))
             be_buffer = float(be_cfg.get("buffer_pct", 0.2))
-            effective_sl = sl
+            effective_sl = pos_sl
             if be_enabled and taken_early:
                 # 价格相对开仓的浮盈% ≤ buffer 即视为失守成本区
-                effective_sl = min(sl, max(0.0, be_buffer))
+                effective_sl = min(pos_sl, max(0.0, be_buffer))
 
             # 分批后移动止盈更紧（专治底仓回吐）
             trail = trail_default
@@ -233,19 +242,19 @@ def evaluate_futures_positions(
                 effective_sl = min(effective_sl, max(0.0, peak_buf))
 
             if reason is None and pnl <= -effective_sl:
-                if be_enabled and taken_early and effective_sl < sl:
+                if be_enabled and taken_early and effective_sl < pos_sl:
                     reason = f"合约保本止损 {pnl:+.1f}%（已分批）"
                     alert_type = "FUT_BREAKEVEN_STOP"
                 elif (
                     be_peak_cfg.get("enabled", False)
                     and not taken_early
                     and peak_pnl >= float(be_peak_cfg.get("arm_peak_pnl_pct", 1.5))
-                    and effective_sl < sl
+                    and effective_sl < pos_sl
                 ):
                     reason = f"合约峰值保本止损 {pnl:+.1f}%（峰值{peak_pnl:+.1f}%）"
                     alert_type = "FUT_BREAKEVEN_STOP"
                 else:
-                    reason = f"合约止损 {pnl:+.1f}%"
+                    reason = f"合约止损 {pnl:+.1f}%（价）"
                     alert_type = "FUT_STOP_LOSS"
 
             # 分批/脉冲/底仓/时间止损（开仓即进入可止盈状态）
