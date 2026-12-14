@@ -25,6 +25,7 @@ from backtest.replay import (  # noqa: E402
     _stop_fill_price,
     load_strategy_config,
 )
+from core.futures_signals import FuturesOpenIntent  # noqa: E402
 from core.models import Candle  # noqa: E402
 from core.rolling_window import RollingWindow  # noqa: E402
 
@@ -131,10 +132,9 @@ def test_live_entry_and_historical_clock() -> None:
     ds = _dataset(cs)
     ds.eval_start_ms = cs[2400].open_time
     ds.eval_end_ms = cs[2490].close_time + 1
-    cfg = load_strategy_config()
-    cfg["trading"]["futures_paper"]["technical"].update(
-        min_move_pct=2.0, cooldown_minutes=90, min_quote_volume_24h=1,
-    )
+    cfg = {"trading": {"futures_paper": {"technical": {
+        "min_move_pct": 2, "cooldown_minutes": 90, "min_quote_volume_24h": 1,
+    }}}}
     rp = StrategyReplay(ds, config=cfg)
     with patch("live.services.open_flow.intents_from_technical", return_value=[]) as intents:
         res = rp.run()
@@ -142,6 +142,39 @@ def test_live_entry_and_historical_clock() -> None:
     assert intents.call_count == 2
     assert intents.call_args.args[0][-1].close == 103
     assert rp.host.state.futures_tech_last["TESTUSDT"].timestamp() * 1000 == ds.eval_end_ms
+
+
+def test_window_boundary_keeps_state() -> None:
+    # 5 月最后一分钟开仓，6 月第一分钟跳空止损。跨段不能强平、重复开仓或漏记资金费。
+    sym = "TESTUSDT"
+    before = _candles(2400, start=T0 - 2400 * BAR_MS)
+    before[-1].close = before[-1].high = 103
+    after = _candles(1, base=95)
+    ds = _dataset(before + after, [(T0 + 1, 0.001)])
+    ds.spec = copy.deepcopy(SPEC)
+    ds.spec["dataset"]["months"] = ["2026-03", "2026-04", "2026-05", "2026-06"]
+    ds.archives = {sym: {"2026-05": Path("may"), "2026-06": Path("june")}}
+    ds.symbols[sym].candles = []
+    rows = [SymbolSeries(SymbolData(sym, bars)).rows for bars in (before, after)]
+    cfg = {"trading": {
+        "futures_paper": {
+            "technical": {"min_move_pct": 2, "cooldown_minutes": 90},
+            "risk": {"stop_loss_pct": 1},
+        },
+        "profit_management": {"sector_rotation": {"enabled": False}},
+    }}
+    intent = FuturesOpenIntent(sym, "LONG", "test", "FUT_TECH_LONG", score=90)
+    with (
+        patch("backtest.dataset._parse_klines", side_effect=rows),
+        patch("live.services.open_flow.intents_from_technical", return_value=[intent]) as intents,
+    ):
+        result = StrategyReplay(ds, config=cfg).run()
+    assert intents.call_count == 1
+    assert result["diagnostics"]["move_candidates"] == 2
+    assert result["metrics"]["trades"] == 1 and result["metrics"]["funding_usdt"] > 0
+    trip = result["worst_trades"][0]
+    assert trip["entry_price"] == 103 and trip["exit_price"] == 95
+    assert trip["exit_type"] == "FUT_STOP_LOSS"
 
 
 def test_stop_fill_price() -> None:
@@ -236,6 +269,7 @@ def test_gate_rebaseline() -> None:
     assert verdict["status"] == "rebaseline" and verdict["delta"] is None
     base = _record(BASE_M, "aaa", engine=0)
     assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+    assert evaluate(_result({**BASE_M, "trades": 2}, "bbb"), base, SPEC)["status"] == "rejected"
 
 
 def test_gate_rechecks_archives_and_summary() -> None:
@@ -268,6 +302,7 @@ if __name__ == "__main__":
     test_forming_hour_candle()
     test_minute_trigger_matches_ticker_samples()
     test_live_entry_and_historical_clock()
+    test_window_boundary_keeps_state()
     test_stop_fill_price()
     test_funding_settles_open_position()
     test_replay_runs_end_to_end()

@@ -124,6 +124,11 @@ def evaluate(
             f"回测引擎版本 {base_res.get('engine_version')} → {result.get('engine_version')}"
         )
     if rebase:
+        minimum = int(gate.get("min_trades", 0))
+        count = result["metrics"]["trades"]
+        if count < minimum:
+            rebase.append(f"重建基线成交 {count} 笔 < 最低 {minimum} 笔，样本不足")
+            return {"status": "rejected", "reasons": rebase, "delta": None}
         rebase.append("新旧基线口径不同，不判定策略表现提升或下降，请人工审阅")
         return {"status": "rebaseline", "reasons": rebase, "delta": None}
     if base_res.get("trades_hash") == result.get("trades_hash"):
