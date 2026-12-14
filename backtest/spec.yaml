@@ -1,0 +1,99 @@
+# 策略回测门禁：固定考卷 + 合并规则。
+#
+# 数据集和模拟参数一旦改动，历史记录就不再可比（等于换了考卷），
+# 门禁会把该次记录标记为「基线重建」，需要人工审阅后再合并。
+
+dataset:
+  # Binance 公共历史归档（不受 fapi 地区限制，GitHub Actions 可直接下载）
+  source: https://data.binance.vision
+  market: usdt_m
+  interval: 5m
+  # 预热月份：只用来计算均线 / 4h 趋势，不开仓、不计入成绩
+  warmup_months: ["2026-05"]
+  # 考核月份
+  months: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+  # 实盘扫描全部成交额达标的永续；这里固定一组流动性好的主流 + 中盘币，按实盘同样的 24h 成交额门槛过滤
+  symbols:
+    - BTCUSDT
+    - ETHUSDT
+    - SOLUSDT
+    - BNBUSDT
+    - XRPUSDT
+    - DOGEUSDT
+    - ADAUSDT
+    - AVAXUSDT
+    - LINKUSDT
+    - LTCUSDT
+    - DOTUSDT
+    - TRXUSDT
+    - SUIUSDT
+    - NEARUSDT
+    - APTUSDT
+    - ARBUSDT
+    - OPUSDT
+    - FILUSDT
+    - 1000PEPEUSDT
+    - WIFUSDT
+    - BCHUSDT
+    - ETCUSDT
+    - UNIUSDT
+    - AAVEUSDT
+    - ATOMUSDT
+    - INJUSDT
+    - TIAUSDT
+    - SEIUSDT
+    - JUPUSDT
+    - ENAUSDT
+    - ONDOUSDT
+    - WLDUSDT
+    - TAOUSDT
+    - RENDERUSDT
+    - FETUSDT
+    - 1000BONKUSDT
+    - 1000SHIBUSDT
+    - HBARUSDT
+    - ICPUSDT
+    - STXUSDT
+    - LDOUSDT
+    - CRVUSDT
+    - TONUSDT
+    - ORDIUSDT
+    - PENDLEUSDT
+    - GALAUSDT
+    - SANDUSDT
+    - AXSUSDT
+    - APEUSDT
+    - DYDXUSDT
+    - PYTHUSDT
+    - JTOUSDT
+    - STRKUSDT
+    - ZROUSDT
+    - EIGENUSDT
+    - TRUMPUSDT
+    - PENGUUSDT
+    - VIRTUALUSDT
+    - HYPEUSDT
+    - KAITOUSDT
+    - FARTCOINUSDT
+    - POPCATUSDT
+    - MOODENGUSDT
+    - GOATUSDT
+    - NEIROUSDT
+    - TURBOUSDT
+    - 1000FLOKIUSDT
+    - BOMEUSDT
+
+simulation:
+  initial_balance_usdt: 2000
+  # 每边滑点（基点），并入 taker 手续费
+  slippage_bps: 5
+  # 资金费按归档里的真实费率结算
+  funding: true
+
+gate:
+  # 净盈利必须严格提升
+  require_net_pnl_increase: true
+  # true：胜率必须严格提升；false：胜率不得下降
+  require_win_rate_increase: false
+  # 成交笔数过少时，胜率没有统计意义，直接拒绝
+  min_trades: 15

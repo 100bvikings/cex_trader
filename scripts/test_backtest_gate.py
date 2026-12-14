@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""策略回测门禁：K 线切片、止损成交价、资金费、门禁判定（合成数据，不联网）。"""
+
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backtest.dataset import Dataset, SymbolData, spec_hash  # noqa: E402
+from backtest.gate import evaluate  # noqa: E402
+from backtest.replay import (  # noqa: E402
+    BAR_MS,
+    StrategyReplay,
+    SymbolSeries,
+    _stop_fill_price,
+    load_strategy_config,
+)
+from core.models import Candle  # noqa: E402
+
+T0 = 1_780_272_000_000  # 2026-06-01 00:00 UTC，整 4h 对齐
+
+
+def _candles(n: int, *, start: int = T0, base: float = 100.0, step: float = 0.0) -> list[Candle]:
+    out = []
+    for i in range(n):
+        o = base + step * i
+        c = o + step
+        out.append(
+            Candle(
+                open_time=start + i * BAR_MS,
+                open=o,
+                high=max(o, c) + 0.5,
+                low=min(o, c) - 0.5,
+                close=c,
+                volume=10.0,
+                close_time=start + (i + 1) * BAR_MS - 1,
+                quote_volume=1_000_000.0,
+                trades=5,
+                taker_buy_volume=5.0,
+                taker_buy_quote_volume=500_000.0,
+            )
+        )
+    return out
+
+
+SPEC = {
+    "dataset": {"months": ["2026-06"], "symbols": ["TESTUSDT"], "interval": "5m"},
+    "simulation": {"initial_balance_usdt": 2000, "slippage_bps": 5, "funding": True},
+    "gate": {"require_net_pnl_increase": True, "require_win_rate_increase": False, "min_trades": 3},
+}
+
+
+def _dataset(candles: list[Candle], funding: list[tuple[int, float]] | None = None) -> Dataset:
+    return Dataset(
+        spec=SPEC,
+        symbols={"TESTUSDT": SymbolData("TESTUSDT", candles, funding or [])},
+        checksums={"x": "y"},
+        eval_start_ms=candles[0].open_time,
+        eval_end_ms=candles[-1].close_time + 1,
+    )
+
+
+def test_forming_hour_candle() -> None:
+    s = SymbolSeries(SymbolData("TESTUSDT", _candles(36, step=1.0)))
+    # 第 2 小时第 3 根 5m（索引 14）：最后一根 1h 是未收盘的当前根，只含 12..14
+    rows = s.klines(14, "1h", 10)
+    assert len(rows) == 2
+    first, forming = rows
+    assert first[0] == T0 and first[1] == 100.0 and first[4] == 112.0
+    assert forming[0] == T0 + 12 * BAR_MS
+    assert forming[1] == 112.0 and forming[4] == 115.0
+    assert forming[5] == 30.0
+    # 小时最后一根 5m：当前根即完整小时
+    rows = s.klines(23, "1h", 10)
+    assert rows[-1][4] == 124.0 and rows[-1][5] == 120.0
+    # 5m 直接切片，且不越过游标
+    rows5 = s.klines(14, "5m", 5)
+    assert [r[0] for r in rows5] == [T0 + k * BAR_MS for k in range(10, 15)]
+
+
+def test_stop_fill_price() -> None:
+    cfg = load_strategy_config()
+    risk = {"stop_loss_pct": 5}
+    pos = {"position_side": "LONG", "entry_price": 100.0, "leverage": 5}
+    # ROE 5% / 5x = 价格 1%
+    assert abs(_stop_fill_price(pos, "FUT_STOP_LOSS", bar_open=100.0, config=cfg, risk=risk) - 99.0) < 1e-9
+    # 跳空低开越过止损线：按开盘价成交
+    assert _stop_fill_price(pos, "FUT_STOP_LOSS", bar_open=98.0, config=cfg, risk=risk) == 98.0
+    short = {"position_side": "SHORT", "entry_price": 100.0, "leverage": 5}
+    assert abs(_stop_fill_price(short, "FUT_STOP_LOSS", bar_open=100.0, config=cfg, risk=risk) - 101.0) < 1e-9
+    assert _stop_fill_price(short, "FUT_STOP_LOSS", bar_open=102.0, config=cfg, risk=risk) == 102.0
+
+
+def test_funding_settles_open_position() -> None:
+    cs = _candles(24)
+    ft = T0 + 6 * BAR_MS + 1
+    rp = StrategyReplay(_dataset(cs, [(ft, 0.001)]))
+    with rp.db.session() as conn:
+        rp.wallets.init_if_needed(conn, spot_initial=0.0, futures_initial=rp.initial)
+        rp.fut.open_position(conn, symbol="TESTUSDT", side="LONG", price=100.0, margin_usdt=100.0)
+    before = rp.wallets.get("usdt_m")
+    with rp.db.session() as conn:
+        rp._settle_funding(conn, T0 + 5 * BAR_MS, None)  # type: ignore[arg-type]
+        assert rp.wallets.get("usdt_m") == before
+        rp._settle_funding(conn, T0 + 6 * BAR_MS, None)  # type: ignore[arg-type]
+    paid = before - rp.wallets.get("usdt_m")
+    # 名义 500U × 0.1% = 0.5U，多头支付
+    assert abs(paid - 0.5) < 1e-6, paid
+    rp.loop.close()
+
+
+def test_replay_runs_end_to_end() -> None:
+    cs = _candles(600, step=0.01)
+    res = StrategyReplay(_dataset(cs)).run()
+    m = res["metrics"]
+    assert m["trades"] == 0 and m["final_equity_usdt"] == 2000.0
+    assert res["engine_version"] >= 1 and len(res["trades_hash"]) == 16
+    assert res["equity_curve"]
+
+
+def _record(metrics: dict, trades_hash: str, *, engine: int = 1, spec: dict | None = None) -> dict:
+    return {
+        "id": "base",
+        "spec_hash": spec_hash(spec or SPEC),
+        "result": {"metrics": metrics, "trades_hash": trades_hash, "engine_version": engine},
+    }
+
+
+def _result(metrics: dict, trades_hash: str, engine: int = 1) -> dict:
+    return {"metrics": metrics, "trades_hash": trades_hash, "engine_version": engine}
+
+
+BASE_M = {"trades": 20, "win_rate": 30.0, "net_pnl_usdt": -29.0, "max_drawdown_pct": 1.7, "profit_factor": 0.3}
+
+
+def test_gate_verdicts() -> None:
+    base = _record(BASE_M, "aaa")
+    assert evaluate(_result(BASE_M, "aaa"), None, SPEC)["status"] == "bootstrap"
+    assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "unchanged"
+
+    better = {**BASE_M, "net_pnl_usdt": 10.0, "win_rate": 35.0}
+    assert evaluate(_result(better, "bbb"), base, SPEC)["status"] == "improved"
+
+    same_wr_more_pnl = {**BASE_M, "net_pnl_usdt": 5.0}
+    assert evaluate(_result(same_wr_more_pnl, "bbb"), base, SPEC)["status"] == "improved"
+
+    lower_wr = {**BASE_M, "net_pnl_usdt": 50.0, "win_rate": 25.0}
+    v = evaluate(_result(lower_wr, "bbb"), base, SPEC)
+    assert v["status"] == "rejected" and any("胜率" in r and "下降" in r for r in v["reasons"])
+
+    less_pnl = {**BASE_M, "net_pnl_usdt": -40.0, "win_rate": 50.0}
+    assert evaluate(_result(less_pnl, "bbb"), base, SPEC)["status"] == "rejected"
+
+    few = {**BASE_M, "trades": 2, "net_pnl_usdt": 100.0, "win_rate": 100.0}
+    v = evaluate(_result(few, "bbb"), base, SPEC)
+    assert v["status"] == "rejected" and any("样本不足" in r for r in v["reasons"])
+
+    strict = copy.deepcopy(SPEC)
+    strict["gate"]["require_win_rate_increase"] = True
+    base_strict = _record(BASE_M, "aaa", spec=strict)
+    assert evaluate(_result(same_wr_more_pnl, "bbb"), base_strict, strict)["status"] == "rejected"
+
+
+def test_gate_rebaseline() -> None:
+    other = copy.deepcopy(SPEC)
+    other["simulation"]["slippage_bps"] = 10
+    base = _record(BASE_M, "aaa", spec=other)
+    assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+    base = _record(BASE_M, "aaa", engine=0)
+    assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+
+
+if __name__ == "__main__":
+    test_forming_hour_candle()
+    test_stop_fill_price()
+    test_funding_settles_open_position()
+    test_replay_runs_end_to_end()
+    test_gate_verdicts()
+    test_gate_rebaseline()
+    print("ok")

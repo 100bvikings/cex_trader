@@ -1,0 +1,52 @@
+# 策略回测门禁：PR 合并到 main 前必须通过。
+#
+# - 策略行为未变化（回测成交明细与基线一致）→ 直接通过
+# - 策略行为有变化 → PR 必须带 backtest/history/ 下的新记录，且净盈利提升、胜率不下降
+#
+# 要让它成为强制要求：Settings → Branches → main 的保护规则里，
+# 勾选 Require status checks to pass，并把「回测门禁」加为必需检查；
+# 同时勾选 Require branches to be up to date，避免两个策略 PR 基于同一旧基线先后合并。
+
+name: Backtest Gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: backtest-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: 回测门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Cache backtest dataset
+        uses: actions/cache@v4
+        with:
+          path: data/backtest_cache
+          key: backtest-data-${{ hashFiles('backtest/spec.yaml') }}
+          restore-keys: backtest-data-
+
+      - name: Unit tests
+        run: python scripts/test_backtest_gate.py
+
+      - name: Backtest gate
+        env:
+          BASE_REF: origin/${{ github.base_ref || 'main' }}
+        run: python -m backtest.gate check --base-ref "$BASE_REF" --summary "$GITHUB_STEP_SUMMARY"

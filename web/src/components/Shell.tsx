@@ -21,6 +21,7 @@ const nav = [
   { href: "/trades", label: "交易" },
   { href: "/reports", label: "报表" },
   { href: "/strategy", label: "策略" },
+  { href: "/backtest", label: "回测" },
 ];
 
 function navActive(pathname: string, href: string) {
