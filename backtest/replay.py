@@ -1,7 +1,7 @@
-"""门禁回测：按 5m 回放历史行情，直接调用实盘的合约开仓与巡检代码。
+"""门禁回测：逐分钟回放历史行情，直接调用实盘的合约开仓与巡检代码。
 
 覆盖路径（与 monitor 共用同一份代码）：
-- 开仓：``intents_from_technical``（1h 结构 + 4h 趋势 + 急跌急拉 scalp）→ ``OpenFlowService.open_futures_intent``
+- 开仓：``OpenFlowService.maybe_open_futures_technical``（1h 结构 + 4h 趋势 + 急跌急拉 scalp）
 - 平仓：``evaluate_futures_positions``（ROE 止损、保本、分批、脉冲、均线失效、移动止盈、超时）
 - 执行：``PaperFuturesExecutor``（名义区间、槽位替换、手续费、资金费）
 
@@ -14,6 +14,7 @@ import asyncio
 import bisect
 import copy
 import hashlib
+import heapq
 import json
 import logging
 import tempfile
@@ -21,8 +22,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterator
 
+import numpy as np
 import yaml
 
 from analysis.db import Database
@@ -30,7 +32,6 @@ from analysis.trip_metrics import summarize_trips
 from backtest.dataset import ROOT, Dataset, SymbolData
 from core.futures_patrol import evaluate_futures_positions
 from core.futures_signals import technical_opens_enabled
-from core.futures_strategy import intents_from_technical
 from core.models import Candle
 from core.profit_management import effective_stop_loss_pct
 from live.services.open_flow import OpenFlowService
@@ -41,12 +42,14 @@ from trading.wallets import DualWalletLedger
 logger = logging.getLogger(__name__)
 
 # 模拟器语义（撮合、止损成交价、时间推进）变化时递增；会触发「基线重建」
-ENGINE_VERSION = 1
+ENGINE_VERSION = 2
 
-BAR_MS = 5 * 60_000
+BAR_MS = 60_000
 STOP_TYPES = {"FUT_STOP_LOSS", "FUT_BREAKEVEN_STOP"}
 SHANGHAI = timezone(timedelta(hours=8))
 INTERVAL_MIN = {
+    "1m": 1,
+    "3m": 3,
     "5m": 5,
     "15m": 15,
     "30m": 30,
@@ -76,36 +79,19 @@ def _raw(c: Candle) -> list[Any]:
     ]
 
 
-def _merge(rows: list[list[Any]], open_time: int, ms: int) -> list[Any]:
-    return [
-        open_time,
-        rows[0][1],
-        max(r[2] for r in rows),
-        min(r[3] for r in rows),
-        rows[-1][4],
-        sum(r[5] for r in rows),
-        open_time + ms - 1,
-        sum(r[7] for r in rows),
-        sum(r[8] for r in rows),
-        sum(r[9] for r in rows),
-        sum(r[10] for r in rows),
-    ]
-
-
 class SymbolSeries:
-    """单个合约的 5m 序列，按任意时点切出「当时交易所会返回的」K 线（含未收盘的当前根）。"""
+    """按分钟收盘游标提供行情；当前高周期 K 线只能合并至游标。"""
 
     def __init__(self, data: SymbolData) -> None:
         self.symbol = data.symbol
-        self.candles = data.candles
-        self.rows = [_raw(c) for c in data.candles]
-        self.open_times = [c.open_time for c in data.candles]
+        self.rows = (
+            data.candles if isinstance(data.candles, np.ndarray)
+            else np.asarray([_raw(c) for c in data.candles], dtype=np.float64)
+        )
+        self.open_times = self.rows[:, 0].astype(np.int64)
         self.funding = data.funding
-        self._qv_prefix = [0.0]
-        for c in data.candles:
-            self._qv_prefix.append(self._qv_prefix[-1] + c.quote_volume)
-        self._agg: dict[int, tuple[list[list[Any]], list[int], list[int]]] = {}
-        self._forming: dict[tuple[int, int], list[Any]] = {}
+        self._qv_prefix = np.cumsum(self.rows[:, 7])
+        self._agg: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     def index_at(self, t_ms: int) -> int | None:
         i = bisect.bisect_right(self.open_times, t_ms) - 1
@@ -118,49 +104,64 @@ class SymbolSeries:
         return i
 
     def quote_volume_24h(self, i: int) -> float:
-        lo = max(0, i + 1 - 288)
-        return self._qv_prefix[i + 1] - self._qv_prefix[lo]
+        lo = self.open_times.searchsorted(self.open_times[i] - 1440 * BAR_MS, side="right")
+        return float(self._qv_prefix[i] - (self._qv_prefix[lo - 1] if lo else 0))
 
-    def _aggregated(self, minutes: int) -> tuple[list[list[Any]], list[int], list[int]]:
+    def candidates(self, start: int, end: int, min_move: float) -> Iterator[tuple[int, str, int, float, float]]:
+        """无热点豁免的回放只把达标分钟送入实盘入口。缺失的窗口不跨缺口按行数凑齐。"""
+        prices = self.rows[:, 4]
+
+        def change(n: int) -> np.ndarray:
+            out = np.zeros(len(prices))
+            valid = self.open_times[n:] - self.open_times[:-n] == n * BAR_MS
+            np.divide(prices[n:] - prices[:-n], prices[:-n], out=out[n:], where=valid & (prices[:-n] > 0))
+            return out * 100
+
+        one, five = change(1), change(5)
+        idx = np.flatnonzero(
+            (self.open_times >= start) & (self.open_times < end)
+            & ((np.abs(one) >= min_move) | (np.abs(five) >= min_move))
+        )
+        # 归并多个币种时不为每个币常驻两列全量涨跌幅。
+        moves = np.column_stack((one[idx], five[idx]))
+        del one, five
+        for i, (chg1, chg5) in zip(idx, moves):
+            yield int(self.open_times[i]), self.symbol, int(i), float(chg1), float(chg5)
+
+    def _aggregated(self, minutes: int) -> tuple[np.ndarray, np.ndarray]:
         if minutes in self._agg:
             return self._agg[minutes]
-        ms = minutes * 60_000
-        full: list[list[Any]] = []
-        bucket_of: list[int] = []
-        bucket_start: list[int] = []
-        key: int | None = None
-        start = 0
-        for i, row in enumerate(self.rows):
-            k = row[0] // ms
-            if k != key:
-                if key is not None:
-                    full.append(_merge(self.rows[start:i], key * ms, ms))
-                key = k
-                start = i
-            bucket_of.append(len(full))
-            bucket_start.append(start)
-        if key is not None:
-            full.append(_merge(self.rows[start:], key * ms, ms))
-        self._agg[minutes] = (full, bucket_of, bucket_start)
+        ms = minutes * BAR_MS
+        starts = np.r_[0, np.flatnonzero(np.diff(self.open_times // ms)) + 1]
+        full = np.empty((len(starts), 11))
+        full[:, 0] = self.open_times[starts] // ms * ms
+        full[:, 1] = self.rows[starts, 1]
+        full[:, 2] = np.maximum.reduceat(self.rows[:, 2], starts)
+        full[:, 3] = np.minimum.reduceat(self.rows[:, 3], starts)
+        full[:, 4] = self.rows[np.r_[starts[1:], len(self.rows)] - 1, 4]
+        full[:, 6] = full[:, 0] + ms - 1
+        for col in (5, 7, 8, 9, 10):
+            full[:, col] = np.add.reduceat(self.rows[:, col], starts)
+        self._agg[minutes] = full, starts
         return self._agg[minutes]
 
     def klines(self, i: int, interval: str, limit: int) -> list[list[Any]]:
         minutes = INTERVAL_MIN[interval]
-        if minutes == 5:
-            return self.rows[max(0, i + 1 - limit) : i + 1]
-        full, bucket_of, bucket_start = self._aggregated(minutes)
-        b = bucket_of[i]
-        bucket_done = i + 1 >= len(self.rows) or bucket_of[i + 1] != b
-        if bucket_done:
-            forming = full[b]
-        else:
-            key = (minutes, i)
-            forming = self._forming.get(key)
-            if forming is None:
-                ms = minutes * 60_000
-                forming = _merge(self.rows[bucket_start[i] : i + 1], full[b][0], ms)
-                self._forming[key] = forming
-        return full[max(0, b - limit + 1) : b] + [forming]
+        if minutes == 1:
+            return self.rows[max(0, i + 1 - limit) : i + 1].tolist()
+        full, starts = self._aggregated(minutes)
+        b = starts.searchsorted(i, side="right") - 1
+        history = full[max(0, b - limit + 1) : b].tolist()
+        partial = self.rows[starts[b] : i + 1]
+        forming = partial[0].copy()
+        forming[0] = full[b, 0]
+        forming[2] = partial[:, 2].max()
+        forming[3] = partial[:, 3].min()
+        forming[4] = partial[-1, 4]
+        forming[6] = full[b, 6]
+        for col in (5, 7, 8, 9, 10):
+            forming[col] = partial[:, col].sum()
+        return history + [forming.tolist()]
 
 
 class ReplayRest:
@@ -229,7 +230,6 @@ def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, An
     taker = futures_fee_rate(cfg, role="taker") + slip
     fut["fee_rate"] = taker
     fut["taker_fee_rate"] = taker
-    fut["enabled"] = True
     fut["funding_enabled"] = bool(sim.get("funding", True))
     # 热点板块轮动依赖实时全市场涨幅，回放里不可得
     pm = cfg["trading"].setdefault("profit_management", {})
@@ -281,7 +281,9 @@ class StrategyReplay:
         self.dataset = dataset
         self.sim = dict(dataset.spec.get("simulation") or {})
         self.config = _prepare_config(config or load_strategy_config(), self.sim)
-        self.series = {s: SymbolSeries(d) for s, d in sorted(dataset.symbols.items()) if d.candles}
+        if dataset.spec["dataset"].get("interval", "1m") != "1m":
+            raise ValueError("回测引擎 v2 要求 1m 原始 K 线")
+        self.series = {s: SymbolSeries(d) for s, d in sorted(dataset.symbols.items()) if len(d.candles)}
         self.rest = ReplayRest(self.series)
         self._tmp = tempfile.TemporaryDirectory(dir=work_dir)
         self.db = Database(Path(self._tmp.name) / "replay.db")
@@ -311,79 +313,28 @@ class StrategyReplay:
             **risk,
             **(self.config.get("trading", {}).get("futures_paper", {}).get("risk") or {}),
         }
-        self._funding_ptr: dict[str, int] = defaultdict(int)
-        self._tech_last: dict[str, int] = {}
+        self.move_candidates = 0
+        self.technical_evaluations = 0
         self.equity_points: list[tuple[int, float]] = []
 
     # ---- 开仓 ----
-    def _maybe_open(self, sym: str, s: SymbolSeries, i: int, t_close_ms: int) -> None:
-        cfg = self.config
-        tech = cfg.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
-        qvol = s.quote_volume_24h(i)
+    def _maybe_open(self, sym: str, i: int, chg1: float, chg5: float, now: datetime) -> None:
+        series = self.series[sym]
+        qvol = series.quote_volume_24h(i)
         self.host.state.volume_cache[sym] = qvol
-        if qvol < float(tech.get("min_quote_volume_24h", 5_000_000)):
-            return
-        if i < 1:
-            return
-        # 实盘按 ticker 滚动 1m/5m 涨跌幅触发；5m K 线上用「上一收盘 + 本根高低」的摆幅近似
-        prev_close = s.rows[i - 1][4]
-        hi = max(s.rows[i][2], prev_close)
-        lo = min(s.rows[i][3], prev_close)
-        swing_5m = (hi / lo - 1) * 100 if lo > 0 else 0.0
-        if swing_5m < float(tech.get("min_move_pct", 1.0)):
-            return
-        cooldown_ms = float(tech.get("cooldown_minutes", 45)) * 60_000
-        last = self._tech_last.get(sym)
-        if last is not None and t_close_ms - last < cooldown_ms:
-            return
-        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
-        entry_iv = str(intervals[0])
-        trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
-        limit = int(tech.get("kline_limit", 120))
-        candles = [Candle.from_kline(k) for k in s.klines(i, entry_iv, limit)]
-        trend_candles = (
-            candles
-            if trend_iv == entry_iv
-            else [Candle.from_kline(k) for k in s.klines(i, trend_iv, limit)]
-        )
-        if len(candles) < 40:
-            return
-        self._tech_last[sym] = t_close_ms
-        price = float(s.rows[i][4])
-        intents = intents_from_technical(
-            candles, cfg, symbol=sym, price=price, trend_candles=trend_candles
-        )
-        mtf = (cfg.get("trading") or {}).get("mtf") or {}
-        if (
-            bool(mtf.get("allow_htf_alone_entry", False))
-            and not intents
-            and trend_iv != entry_iv
-            and len(trend_candles) >= 40
-        ):
-            intents = intents_from_technical(
-                trend_candles, cfg, symbol=sym, price=price, trend_candles=trend_candles
+        self.move_candidates += 1
+        self.loop.run_until_complete(
+            self.open_flow.maybe_open_futures_technical(
+                sym,
+                float(series.rows[i, 4]),
+                quote_volume_24h=qvol,
+                change_1m_pct=chg1,
+                change_5m_pct=chg5,
+                signal_time=now,
             )
-        triggers = cfg.get("trading", {}).get("futures_paper", {}).get("open_triggers", {})
-        long_on = (triggers.get("long") or {}).get("enabled", True)
-        short_on = (triggers.get("short") or {}).get("enabled", True)
-        for intent in intents:
-            if intent.side == "LONG" and not long_on:
-                continue
-            if intent.side == "SHORT" and not short_on:
-                continue
-            self.loop.run_until_complete(
-                self.open_flow.open_futures_intent(
-                    symbol=sym,
-                    side=intent.side,
-                    price=float(intent.price or price),
-                    alert_type=intent.alert_type,
-                    reason=intent.reason,
-                    signal_time=_ms_to_dt(t_close_ms),
-                    score=float(intent.score or 0),
-                    size_mult=float(getattr(intent, "size_mult", 1.0) or 1.0),
-                    max_hold_hours=getattr(intent, "max_hold_hours", None),
-                )
-            )
+        )
+        if self.host.state.futures_tech_last.get(sym) == now:
+            self.technical_evaluations += 1
 
     # ---- 平仓 ----
     def _attach_meta(self, conn: Any, positions: list[dict[str, Any]]) -> None:
@@ -472,27 +423,27 @@ class StrategyReplay:
         for hit in hits:
             self._close(conn, hit.position, hit, float(hit.mark_price), now)
 
-    def _settle_funding(self, conn: Any, t_ms: int, now: datetime) -> None:
+    def _settle_funding(self, conn: Any, t_ms: int) -> None:
         if not self.fut.funding_enabled:
             return
         end = t_ms + BAR_MS
-        open_syms = {p["symbol"] for p in self.fut.get_open_positions()}
-        for sym, s in self.series.items():
-            ptr = self._funding_ptr[sym]
+        for sym in sorted({p["symbol"] for p in self.fut.get_open_positions()}):
+            s = self.series[sym]
+            ptr = bisect.bisect_left(s.funding, (t_ms,))
             while ptr < len(s.funding) and s.funding[ptr][0] < end:
                 ft, rate = s.funding[ptr]
                 ptr += 1
-                if ft < t_ms or sym not in open_syms:
-                    continue
-                self.rest.cursor_ms = t_ms
+                # 结算发生在分钟内，不能使用该分钟尚未形成的收盘价。
+                i = s.bar_at(t_ms)
+                self.rest.cursor_ms = t_ms - BAR_MS
+                mark = float(s.rows[i, 1]) if i is not None else self.rest.price(sym)
                 self.fut.settle_funding(
                     conn,
                     rates={sym: rate},
-                    mark_prices={sym: self.rest.price(sym)},
-                    timestamp=now,
+                    mark_prices={sym: mark},
+                    timestamp=_ms_to_dt(ft),
                     slot_key=str(ft),
                 )
-            self._funding_ptr[sym] = ptr
 
     def _equity(self, t_ms: int) -> float:
         self.rest.cursor_ms = t_ms
@@ -506,32 +457,45 @@ class StrategyReplay:
         return eq
 
     # ---- 主循环 ----
+    def _run_window(self, start: int, end: int) -> None:
+        tech = self.config["trading"]["futures_paper"].get("technical") or {}
+        min_move = float(tech.get("min_move_pct", 1.0))
+        # 时间相同按币种排序，保持共享资金、槽位和冷却的处理顺序确定。
+        candidates = heapq.merge(*(s.candidates(start, end, min_move) for s in self.series.values()))
+        candidate = next(candidates, None) if technical_opens_enabled(self.config) else None
+        active = bool(self.fut.get_open_positions())
+        for t in range(start, end, BAR_MS):
+            t_close = t + BAR_MS
+            if not active and (candidate is None or candidate[0] != t):
+                self.equity_points.append((t_close, self.wallets.get("usdt_m")))
+                continue
+            now = _ms_to_dt(t_close)
+            if active:
+                with self.db.session() as conn:
+                    self._settle_funding(conn, t)
+                    self._patrol(conn, t, now)
+            self.rest.cursor_ms = t
+            while candidate is not None and candidate[0] == t:
+                _, sym, i, chg1, chg5 = candidate
+                self._maybe_open(sym, i, chg1, chg5, now)
+                candidate = next(candidates, None)
+            active = bool(self.fut.get_open_positions())
+            self.equity_points.append((t_close, self._equity(t)))
+
     def run(self) -> dict[str, Any]:
-        start, end = self.dataset.eval_start_ms, self.dataset.eval_end_ms
-        timeline = sorted(
-            {t for s in self.series.values() for t in s.open_times if start <= t < end}
-        )
         with self.db.session() as conn:
             self.wallets.init_if_needed(conn, spot_initial=0.0, futures_initial=self.initial)
         prev_level = logging.getLogger().level
         logging.getLogger().setLevel(logging.WARNING)
         try:
-            for t in timeline:
-                t_close = t + BAR_MS
-                now = _ms_to_dt(t_close)
-                with self.db.session() as conn:
-                    self._settle_funding(conn, t, now)
-                    self._patrol(conn, t, now)
-                self.rest.cursor_ms = t
-                for sym, s in self.series.items():
-                    i = s.bar_at(t)
-                    if i is None:
-                        continue
-                    if technical_opens_enabled(self.config):
-                        self._maybe_open(sym, s, i, t_close)
-                self.equity_points.append((t_close, self._equity(t)))
-            last_t = timeline[-1] if timeline else start
-            self.rest.cursor_ms = last_t
+            # 只换行情，不重建账户、冷却、熔断或仓位；仅在整个考核期结束时清仓。
+            for start, end, symbols in self.dataset.windows():
+                if self.dataset.archives:
+                    self.series.clear()
+                    self.series.update((s, SymbolSeries(d)) for s, d in sorted(symbols.items()))
+                self._run_window(start, end)
+            end = self.dataset.eval_end_ms
+            self.rest.cursor_ms = end - BAR_MS
             with self.db.session() as conn:
                 prices = self.rest.get_futures_prices(
                     sorted({p["symbol"] for p in self.fut.get_open_positions()})
@@ -544,9 +508,10 @@ class StrategyReplay:
                             int(pos["id"]),
                             price=px,
                             pct=100.0,
-                            signal_time=_ms_to_dt(last_t + BAR_MS),
+                            signal_time=_ms_to_dt(end),
                             alert_type="FUT_BACKTEST_END",
                         )
+            self.equity_points.append((end, self.wallets.get("usdt_m")))
             return self._summarize()
         finally:
             logging.getLogger().setLevel(prev_level)
@@ -635,6 +600,13 @@ class StrategyReplay:
         ranked = sorted(compact, key=lambda t: t["net_pnl_usdt"])
         return {
             "engine_version": ENGINE_VERSION,
+            "diagnostics": {
+                "move_candidates": self.move_candidates,
+                "technical_evaluations": self.technical_evaluations,
+                "missing_funding_archives": sorted(
+                    name for name, digest in self.dataset.checksums.items() if digest == "missing"
+                ),
+            },
             "metrics": metrics,
             "by_month": _group("month"),
             "by_entry_type": _group("entry_type"),

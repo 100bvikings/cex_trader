@@ -124,8 +124,13 @@ def evaluate(
             f"回测引擎版本 {base_res.get('engine_version')} → {result.get('engine_version')}"
         )
     if rebase:
-        _, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
-        return {"status": "rebaseline", "reasons": rebase + reasons, "delta": delta}
+        minimum = int(gate.get("min_trades", 0))
+        count = result["metrics"]["trades"]
+        if count < minimum:
+            rebase.append(f"重建基线成交 {count} 笔 < 最低 {minimum} 笔，样本不足")
+            return {"status": "rejected", "reasons": rebase, "delta": None}
+        rebase.append("新旧基线口径不同，不判定策略表现提升或下降，请人工审阅")
+        return {"status": "rebaseline", "reasons": rebase, "delta": None}
     if base_res.get("trades_hash") == result.get("trades_hash"):
         return {"status": "unchanged", "reasons": ["回测成交明细与基线完全一致"], "delta": None}
     ok, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
@@ -180,7 +185,7 @@ def build_record(
         "dataset": {
             "months": list(ds["months"]),
             "warmup_months": list(ds.get("warmup_months") or []),
-            "interval": ds.get("interval", "5m"),
+            "interval": ds["interval"],
             "symbols": len(ds["symbols"]),
         },
         "simulation": dict(spec.get("simulation") or {}),
@@ -208,7 +213,7 @@ def format_summary(
     extra: list[str] | None = None,
 ) -> str:
     m = result["metrics"]
-    b = baseline["result"]["metrics"] if baseline else None
+    b = baseline["result"]["metrics"] if baseline and verdict["status"] != "rebaseline" else None
     status = verdict["status"]
     icon = "✅" if status in PASS_STATUSES else "❌"
     lines = [f"## {icon} 回测门禁：{STATUS_LABEL.get(status, status)}", ""]
@@ -231,6 +236,15 @@ def format_summary(
     row("最大回撤", "max_drawdown_pct", "{:.2f}%")
     row("手续费+滑点 (U)", "fees_usdt", "{:.2f}")
     row("资金费 (U)", "funding_usdt", "{:+.2f}")
+    diag = result.get("diagnostics")
+    if diag:
+        lines += [
+            "",
+            f"波动达标 {diag['move_candidates']} 次 → 技术评估 {diag['technical_evaluations']} 次"
+            f" → 成交 {m['trades']} 笔",
+        ]
+        if diag["missing_funding_archives"]:
+            lines.append("未计入缺失的资金费归档：" + "、".join(diag["missing_funding_archives"]))
     lines += [
         "",
         f"基线：`{baseline['id']}`" if baseline else "基线：无",
@@ -297,10 +311,12 @@ def cmd_check(args: argparse.Namespace) -> int:
     head_records = load_local_records()
     added = {k: v for k, v in head_records.items() if k not in base_records}
     base = latest(base_records)
-    result, _ = run_backtest(spec)
+    result, dataset = run_backtest(spec)
     verdict = evaluate(result, base, spec)
     status = verdict["status"]
     problems: list[str] = []
+    if base and base["spec_hash"] == spec_hash(spec) and base["dataset_id"] != dataset.dataset_id:
+        problems.append("同一考卷的行情或资金费归档指纹发生变化，请核对数据并显式重建基线")
     record = latest(added)
     if status == "unchanged":
         if added:
@@ -308,6 +324,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 "策略行为与基线一致，无需回测记录；请删除 PR 新增的 "
                 + "、".join(f"`{n}`" for n in sorted(added))
             )
+        if problems:
             verdict = {**verdict, "status": "rejected"}
         _write_summary(args.summary, format_summary(result, base, verdict, extra=problems))
         return 1 if problems else 0
@@ -318,6 +335,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     if record is None:
         problems.append(f"策略行为有变化，但 PR 没有新增回测记录。{hint}")
     else:
+        if (
+            record.get("dataset_id") != dataset.dataset_id
+            or record.get("spec_hash") != spec_hash(spec)
+            or record["result"].get("engine_version") != result["engine_version"]
+            or record["result"].get("metrics") != result["metrics"]
+        ):
+            problems.append(f"记录 `{record['id']}` 的数据集、引擎版本或汇总指标与 CI 不一致。{hint}")
         if record["result"].get("trades_hash") != result.get("trades_hash"):
             problems.append(
                 f"记录 `{record['id']}` 的成交指纹与 CI 回测结果不一致"

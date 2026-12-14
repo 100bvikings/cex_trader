@@ -5,14 +5,19 @@ from __future__ import annotations
 
 import copy
 import sys
+import tempfile
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtest.dataset import Dataset, SymbolData, spec_hash  # noqa: E402
-from backtest.gate import evaluate  # noqa: E402
+from backtest.dataset import Dataset, SymbolData, _parse_klines, spec_hash  # noqa: E402
+from backtest.gate import cmd_check, evaluate  # noqa: E402
 from backtest.replay import (  # noqa: E402
     BAR_MS,
     StrategyReplay,
@@ -20,7 +25,9 @@ from backtest.replay import (  # noqa: E402
     _stop_fill_price,
     load_strategy_config,
 )
+from core.futures_signals import FuturesOpenIntent  # noqa: E402
 from core.models import Candle  # noqa: E402
+from core.rolling_window import RollingWindow  # noqa: E402
 
 T0 = 1_780_272_000_000  # 2026-06-01 00:00 UTC，整 4h 对齐
 
@@ -49,7 +56,7 @@ def _candles(n: int, *, start: int = T0, base: float = 100.0, step: float = 0.0)
 
 
 SPEC = {
-    "dataset": {"months": ["2026-06"], "symbols": ["TESTUSDT"], "interval": "5m"},
+    "dataset": {"months": ["2026-06"], "symbols": ["TESTUSDT"], "interval": "1m"},
     "simulation": {"initial_balance_usdt": 2000, "slippage_bps": 5, "funding": True},
     "gate": {"require_net_pnl_increase": True, "require_win_rate_increase": False, "min_trades": 3},
 }
@@ -65,22 +72,109 @@ def _dataset(candles: list[Candle], funding: list[tuple[int, float]] | None = No
     )
 
 
+def test_minute_archive() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.zip"
+        for header in ("", "open_time,open,high,low,close,volume,close_time,quote_volume,count,buy,quote,ignore\n"):
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("test.csv", header + f"{T0},100,101,99,100,10,{T0+59999},1000000,5,5,500000,0\n")
+            rows = _parse_klines(path)
+            assert rows.shape == (1, 11)
+            assert Candle.from_kline(rows[0]).open_time == T0
+
+
 def test_forming_hour_candle() -> None:
-    s = SymbolSeries(SymbolData("TESTUSDT", _candles(36, step=1.0)))
-    # 第 2 小时第 3 根 5m（索引 14）：最后一根 1h 是未收盘的当前根，只含 12..14
-    rows = s.klines(14, "1h", 10)
+    candles = _candles(300, step=1.0)
+    candles[63].high = 9000  # 尚不可见
+    s = SymbolSeries(SymbolData("TESTUSDT", candles))
+    rows = s.klines(62, "1h", 10)
     assert len(rows) == 2
     first, forming = rows
-    assert first[0] == T0 and first[1] == 100.0 and first[4] == 112.0
-    assert forming[0] == T0 + 12 * BAR_MS
-    assert forming[1] == 112.0 and forming[4] == 115.0
+    assert first[0] == T0 and first[1] == 100.0 and first[4] == 160.0
+    assert forming[0] == T0 + 60 * BAR_MS
+    assert forming[1] == 160.0 and forming[4] == 163.0
     assert forming[5] == 30.0
-    # 小时最后一根 5m：当前根即完整小时
-    rows = s.klines(23, "1h", 10)
-    assert rows[-1][4] == 124.0 and rows[-1][5] == 120.0
-    # 5m 直接切片，且不越过游标
-    rows5 = s.klines(14, "5m", 5)
-    assert [r[0] for r in rows5] == [T0 + k * BAR_MS for k in range(10, 15)]
+    for interval in ("1m", "5m", "15m", "1h", "4h"):
+        assert s.klines(62, interval, 1)[0][2] == 163.5
+        assert s.klines(63, interval, 1)[0][2] == 9000
+    assert s.klines(119, "1h", 1)[0][5] == 600
+    assert s.klines(120, "1h", 2)[0][2] == 9000
+
+
+def test_minute_trigger_matches_ticker_samples() -> None:
+    cs = _candles(1447)
+    cs[1440].high, cs[1440].low = 120, 80  # 影线不代表收盘时滚动涨跌
+    prices = [100, 101, 102, 103, 104, 105, 100]
+    for bar, price in zip(cs[1440:], prices):
+        bar.close = price
+    s = SymbolSeries(SymbolData("TESTUSDT", cs))
+    assert s.quote_volume_24h(1446) == 1440 * 1_000_000
+    start, end = cs[1440].open_time, cs[-1].close_time + 1
+    candidates = list(s.candidates(start, end, 2.0))
+    window = RollingWindow("TESTUSDT")
+    expected = []
+    for i, bar in enumerate(cs):
+        window.update(bar.close, 0, datetime.fromtimestamp((bar.close_time + 1) / 1000, timezone.utc))
+        one, five = window.change_pct(60), window.change_pct(300)
+        if bar.open_time >= start and max(abs(one), abs(five)) >= 2:
+            expected.append((bar.open_time, window.symbol, i, one, five))
+    assert candidates == expected
+    assert candidates[0][2] == 1442 and candidates[-1][3] < -2
+    # 数据缺口不能拿两分钟前的收盘价充当一分钟前。
+    gap = SymbolSeries(SymbolData("TESTUSDT", [cs[1440], cs[1442]]))
+    assert not list(gap.candidates(start, end, 2.0))
+
+
+def test_live_entry_and_historical_clock() -> None:
+    cs = _candles(2600)
+    for i in (2400, 2401, 2490):
+        cs[i].close = 103
+    ds = _dataset(cs)
+    ds.eval_start_ms = cs[2400].open_time
+    ds.eval_end_ms = cs[2490].close_time + 1
+    cfg = {"trading": {"futures_paper": {"technical": {
+        "min_move_pct": 2, "cooldown_minutes": 90, "min_quote_volume_24h": 1,
+    }}}}
+    rp = StrategyReplay(ds, config=cfg)
+    with patch("live.services.open_flow.intents_from_technical", return_value=[]) as intents:
+        res = rp.run()
+    assert res["diagnostics"]["technical_evaluations"] == 2
+    assert intents.call_count == 2
+    assert intents.call_args.args[0][-1].close == 103
+    assert rp.host.state.futures_tech_last["TESTUSDT"].timestamp() * 1000 == ds.eval_end_ms
+
+
+def test_window_boundary_keeps_state() -> None:
+    # 5 月最后一分钟开仓，6 月第一分钟跳空止损。跨段不能强平、重复开仓或漏记资金费。
+    sym = "TESTUSDT"
+    before = _candles(2400, start=T0 - 2400 * BAR_MS)
+    before[-1].close = before[-1].high = 103
+    after = _candles(1, base=95)
+    ds = _dataset(before + after, [(T0 + 1, 0.001)])
+    ds.spec = copy.deepcopy(SPEC)
+    ds.spec["dataset"]["months"] = ["2026-03", "2026-04", "2026-05", "2026-06"]
+    ds.archives = {sym: {"2026-05": Path("may"), "2026-06": Path("june")}}
+    ds.symbols[sym].candles = []
+    rows = [SymbolSeries(SymbolData(sym, bars)).rows for bars in (before, after)]
+    cfg = {"trading": {
+        "futures_paper": {
+            "technical": {"min_move_pct": 2, "cooldown_minutes": 90},
+            "risk": {"stop_loss_pct": 1},
+        },
+        "profit_management": {"sector_rotation": {"enabled": False}},
+    }}
+    intent = FuturesOpenIntent(sym, "LONG", "test", "FUT_TECH_LONG", score=90)
+    with (
+        patch("backtest.dataset._parse_klines", side_effect=rows),
+        patch("live.services.open_flow.intents_from_technical", return_value=[intent]) as intents,
+    ):
+        result = StrategyReplay(ds, config=cfg).run()
+    assert intents.call_count == 1
+    assert result["diagnostics"]["move_candidates"] == 2
+    assert result["metrics"]["trades"] == 1 and result["metrics"]["funding_usdt"] > 0
+    trip = result["worst_trades"][0]
+    assert trip["entry_price"] == 103 and trip["exit_price"] == 95
+    assert trip["exit_type"] == "FUT_STOP_LOSS"
 
 
 def test_stop_fill_price() -> None:
@@ -98,6 +192,7 @@ def test_stop_fill_price() -> None:
 
 def test_funding_settles_open_position() -> None:
     cs = _candles(24)
+    cs[6].close = 120  # 结算时尚不可见
     ft = T0 + 6 * BAR_MS + 1
     rp = StrategyReplay(_dataset(cs, [(ft, 0.001)]))
     with rp.db.session() as conn:
@@ -105,9 +200,9 @@ def test_funding_settles_open_position() -> None:
         rp.fut.open_position(conn, symbol="TESTUSDT", side="LONG", price=100.0, margin_usdt=100.0)
     before = rp.wallets.get("usdt_m")
     with rp.db.session() as conn:
-        rp._settle_funding(conn, T0 + 5 * BAR_MS, None)  # type: ignore[arg-type]
+        rp._settle_funding(conn, T0 + 5 * BAR_MS)
         assert rp.wallets.get("usdt_m") == before
-        rp._settle_funding(conn, T0 + 6 * BAR_MS, None)  # type: ignore[arg-type]
+        rp._settle_funding(conn, T0 + 6 * BAR_MS)
     paid = before - rp.wallets.get("usdt_m")
     # 名义 500U × 0.1% = 0.5U，多头支付
     assert abs(paid - 0.5) < 1e-6, paid
@@ -170,16 +265,48 @@ def test_gate_rebaseline() -> None:
     other = copy.deepcopy(SPEC)
     other["simulation"]["slippage_bps"] = 10
     base = _record(BASE_M, "aaa", spec=other)
-    assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+    verdict = evaluate(_result(BASE_M, "aaa"), base, SPEC)
+    assert verdict["status"] == "rebaseline" and verdict["delta"] is None
     base = _record(BASE_M, "aaa", engine=0)
     assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+    assert evaluate(_result({**BASE_M, "trades": 2}, "bbb"), base, SPEC)["status"] == "rejected"
+
+
+def test_gate_rechecks_archives_and_summary() -> None:
+    base = {**_record(BASE_M, "aaa"), "dataset_id": "original"}
+    records = {"base.json": base}
+    dataset = SimpleNamespace(dataset_id="modified")
+    args = SimpleNamespace(base_ref="main", summary=None)
+    result = _result(BASE_M, "aaa")
+    with (
+        patch("backtest.gate.load_spec", return_value=SPEC),
+        patch("backtest.gate.load_ref_records", return_value=records.copy()),
+        patch("backtest.gate.load_local_records", return_value=records),
+        patch("backtest.gate.run_backtest", return_value=(result, dataset)),
+        patch("backtest.gate._write_summary"),
+    ):
+        assert cmd_check(args) == 1
+        dataset.dataset_id = "original"
+        assert cmd_check(args) == 0
+        result.update(engine_version=2, trades_hash="bbb")
+        records["new.json"] = {
+            **base, "id": "new", "baseline": {"id": "base"}, "result": result.copy()
+        }
+        assert cmd_check(args) == 0
+        records["new.json"]["result"]["metrics"] = {**BASE_M, "win_rate": 100}
+        assert cmd_check(args) == 1
 
 
 if __name__ == "__main__":
+    test_minute_archive()
     test_forming_hour_candle()
+    test_minute_trigger_matches_ticker_samples()
+    test_live_entry_and_historical_clock()
+    test_window_boundary_keeps_state()
     test_stop_fill_price()
     test_funding_settles_open_position()
     test_replay_runs_end_to_end()
     test_gate_verdicts()
     test_gate_rebaseline()
+    test_gate_rechecks_archives_and_summary()
     print("ok")
