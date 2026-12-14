@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
+from core.circuit_breaker import breaker_cfg, evaluate_breaker
 from core.futures_signals import (
     check_short_exhaustion,
     note_pump_for_short,
@@ -266,6 +267,46 @@ class OpenFlowService:
                 },
             )
 
+    def _circuit_breaker_blocks(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        alert_type: str,
+        score: float,
+        price: float,
+        now: datetime,
+    ) -> bool:
+        if not breaker_cfg(self._h.config).get("enabled", False):
+            return False
+        run_id = str(getattr(self._h.futures_paper, "run_id", "live") or "live")
+        with self._h.db.session() as conn:
+            status = evaluate_breaker(conn, self._h.config, run_id=run_id, now=now)
+            if not status.tripped:
+                return False
+            logger.info("Skip futures %s %s: %s", side, symbol, status.reason)
+            log_strategy_event(
+                self._h.db,
+                conn,
+                event_type="open_skip",
+                symbol=symbol,
+                side=side,
+                alert_type=alert_type,
+                score=float(score or 0),
+                price=float(price),
+                reason=f"账户熔断：{status.reason}",
+                details=status.to_dict(),
+                event_time=now,
+            )
+            notified_key = "circuit_breaker:notified"
+            trip_id = f"{status.kind}:{status.until}"
+            if self._h.db.get_runtime_state(conn, notified_key) != trip_id:
+                self._h.db.set_runtime_state(conn, notified_key, trip_id)
+                notify_risk = getattr(self._h.notify, "notify_risk", None)
+                if callable(notify_risk):
+                    notify_risk(f"【账户熔断】\n{status.reason}")
+        return True
+
     def futures_venue_targets(self, preferred_exchange: str | None = None) -> list[str]:
         # 仅币安合约
         return ["binance"]
@@ -414,6 +455,11 @@ class OpenFlowService:
         if price <= 0:
             return False
         now = signal_time or datetime.now(timezone.utc)
+
+        if self._circuit_breaker_blocks(
+            symbol=symbol, side=side, alert_type=alert_type, score=score, price=price, now=now
+        ):
+            return False
 
         # TradFi 股票永续：更严格门禁（路径/分数/成交额/仓位数）
         qvol = None
