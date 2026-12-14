@@ -1,6 +1,7 @@
 "use client";
 
 import { levelBg, levelClass, fmtTime, displaySymbol } from "@/lib/format";
+import { alertDirectionOf, directionClass } from "@/lib/alertDirection";
 import Link from "next/link";
 import { useState } from "react";
 import { AlertScoreBreakdownPanel } from "@/components/AlertScoreBreakdown";
@@ -23,6 +24,9 @@ export type AlertItem = {
   venues_seen?: string[];
   signal_source?: string | null;
   signal_source_label?: string | null;
+  /** LONG / SHORT / EXIT — 建议交易方向 */
+  direction?: string | null;
+  direction_label?: string | null;
 };
 
 export default function AlertCard({
@@ -35,6 +39,7 @@ export default function AlertCard({
   onFocus?: (alert: AlertItem) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { label: dirLabel, direction } = alertDirectionOf(alert);
 
   const header = (
     <div className="flex items-start justify-between gap-3">
@@ -43,6 +48,7 @@ export default function AlertCard({
           <span className={`font-mono text-lg font-bold ${levelClass(alert.alert_level)}`}>
             {alert.alert_level}
           </span>
+          <span className={`font-mono text-sm font-bold ${directionClass(direction)}`}>{dirLabel}</span>
           <span className="font-mono font-semibold">{displaySymbol(alert.symbol)}</span>
           <SignalSourceBadge source={alert.signal_source} alertType={alert.alert_type} />
           {alert.exchange && (

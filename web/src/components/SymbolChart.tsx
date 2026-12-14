@@ -328,7 +328,8 @@ export default function SymbolChart({
             <span><span className="inline-block h-0.5 w-4 align-middle bg-[#b48cff]" /> EMA{data.indicators_meta!.ema_periods[1]}</span>
             <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> RSI</span>
             <span><span className="inline-block h-0.5 w-4 align-middle bg-[#58a6ff]" /> MACD</span>
-            <span>▲ 告警</span>
+            <span>▲ 多告警</span>
+            <span className="text-bn-red">▼ 空/平告警</span>
             <span className="text-bn-green">▲ 买入</span>
             <span className="text-bn-red">▼ 卖出</span>
             <span>○ 形态(实心打分/半透明仅标) / 金叉死叉</span>

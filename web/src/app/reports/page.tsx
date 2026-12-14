@@ -6,6 +6,7 @@ import ListPagination, { PageSize } from "@/components/ListPagination";
 import PnlPieChart from "@/components/PnlPieChart";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
+import { directionClass, directionLabelZh, inferAlertDirection } from "@/lib/alertDirection";
 import {
   alertAnchor,
   displaySymbol,
@@ -16,6 +17,30 @@ import {
   fmtUsd,
   levelClass,
 } from "@/lib/format";
+
+function AlertTypeCell({
+  alertNo,
+  alertLevel,
+  alertType,
+}: {
+  alertNo: string | null;
+  alertLevel: string | null;
+  alertType: string | null;
+}) {
+  if (!alertNo) return <>{"—"}</>;
+  const direction = inferAlertDirection(alertType);
+  const dirLabel = directionLabelZh(direction);
+  return (
+    <Link
+      href={`/alerts#${alertAnchor(alertNo)}`}
+      className="font-mono text-xs text-bn-yellow hover:underline"
+      title={alertType ?? undefined}
+    >
+      <span className={alertLevel ? levelClass(alertLevel) : ""}>{alertLevel ?? "—"}</span>{" "}
+      <span className={directionClass(direction)}>{dirLabel}</span> {alertType ?? ""}
+    </Link>
+  );
+}
 
 type ReportSummary = {
   report_date: string;
@@ -102,33 +127,17 @@ function ReportMobileCard({ row }: { row: ReportItem }) {
         <div className="col-span-2 font-mono">{fmtTime(row.buy_time)} → {fmtTime(row.sell_time)}</div>
         <div className="col-span-2">
           告警{" "}
-          {row.buy_alert_no ? (
-            <Link
-              href={`/alerts#${alertAnchor(row.buy_alert_no)}`}
-              className="font-mono text-bn-yellow hover:underline"
-            >
-              <span className={row.buy_alert_level ? levelClass(row.buy_alert_level) : ""}>
-                {row.buy_alert_level ?? "—"}
-              </span>{" "}
-              {row.buy_alert_type ?? ""}
-            </Link>
-          ) : (
-            "—"
-          )}
+          <AlertTypeCell
+            alertNo={row.buy_alert_no}
+            alertLevel={row.buy_alert_level}
+            alertType={row.buy_alert_type}
+          />
           {" / "}
-          {row.sell_alert_no ? (
-            <Link
-              href={`/alerts#${alertAnchor(row.sell_alert_no)}`}
-              className="font-mono text-bn-yellow hover:underline"
-            >
-              <span className={row.sell_alert_level ? levelClass(row.sell_alert_level) : ""}>
-                {row.sell_alert_level ?? "—"}
-              </span>{" "}
-              {row.sell_alert_type ?? ""}
-            </Link>
-          ) : (
-            "—"
-          )}
+          <AlertTypeCell
+            alertNo={row.sell_alert_no}
+            alertLevel={row.sell_alert_level}
+            alertType={row.sell_alert_type}
+          />
         </div>
       </div>
     </article>
@@ -307,36 +316,18 @@ export default function ReportsPage() {
                     {fmtTime(row.sell_time)}
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    {row.buy_alert_no ? (
-                      <Link
-                        href={`/alerts#${alertAnchor(row.buy_alert_no)}`}
-                        className="font-mono text-xs text-bn-yellow hover:underline"
-                        title={row.buy_alert_type ?? undefined}
-                      >
-                        <span className={row.buy_alert_level ? levelClass(row.buy_alert_level) : ""}>
-                          {row.buy_alert_level ?? "—"}
-                        </span>{" "}
-                        {row.buy_alert_type ?? ""}
-                      </Link>
-                    ) : (
-                      "—"
-                    )}
+                    <AlertTypeCell
+                      alertNo={row.buy_alert_no}
+                      alertLevel={row.buy_alert_level}
+                      alertType={row.buy_alert_type}
+                    />
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    {row.sell_alert_no ? (
-                      <Link
-                        href={`/alerts#${alertAnchor(row.sell_alert_no)}`}
-                        className="font-mono text-xs text-bn-yellow hover:underline"
-                        title={row.sell_alert_type ?? undefined}
-                      >
-                        <span className={row.sell_alert_level ? levelClass(row.sell_alert_level) : ""}>
-                          {row.sell_alert_level ?? "—"}
-                        </span>{" "}
-                        {row.sell_alert_type ?? ""}
-                      </Link>
-                    ) : (
-                      "—"
-                    )}
+                    <AlertTypeCell
+                      alertNo={row.sell_alert_no}
+                      alertLevel={row.sell_alert_level}
+                      alertType={row.sell_alert_type}
+                    />
                   </td>
                   <td className={`px-4 py-3 font-mono ${row.pnl_usdt >= 0 ? "text-bn-green" : "text-bn-red"}`}>
                     {fmtUsd(row.pnl_usdt)}

@@ -87,22 +87,36 @@ def _pattern_markers(
 
 
 def _alert_markers(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from core.alert_direction import direction_label_zh, infer_alert_direction
+
     markers: list[dict[str, Any]] = []
     for a in alerts:
         ts = _parse_ts(a.get("signal_time", ""))
         if ts is None:
             continue
         level = a.get("alert_level", "B")
-        color = {"S": "#f0b90b", "A": "#0ecb81", "B": "#848e9c"}.get(level, "#848e9c")
+        direction = a.get("direction") or infer_alert_direction(a.get("alert_type"))
+        label = a.get("direction_label") or direction_label_zh(direction)
+        if direction == "SHORT":
+            color = "#ef5350"
+            position, shape = "aboveBar", "arrowDown"
+        elif direction == "EXIT":
+            color = "#848e9c"
+            position, shape = "aboveBar", "arrowDown"
+        else:
+            color = {"S": "#f0b90b", "A": "#0ecb81", "B": "#848e9c"}.get(level, "#848e9c")
+            position, shape = "belowBar", "arrowUp"
+        dir_bit = f"{label} " if label and label != "—" else ""
         markers.append(
             {
                 "time": ts,
-                "position": "belowBar",
+                "position": position,
                 "color": color,
-                "shape": "arrowUp",
-                "text": f"{level} {a.get('score', 0):.0f}",
+                "shape": shape,
+                "text": f"{dir_bit}{level} {a.get('score', 0):.0f}".strip(),
                 "kind": "alert",
                 "alert_id": a.get("id"),
+                "direction": direction,
             }
         )
     return markers
