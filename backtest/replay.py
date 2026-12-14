@@ -221,7 +221,9 @@ def load_strategy_config(path: Path | str | None = None) -> dict[str, Any]:
 
 def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, Any]:
     cfg = copy.deepcopy(config)
-    fut = cfg.setdefault("trading", {}).setdefault("futures_paper", {})
+    # 回放用纸面执行器，账户熔断等按 paper 流水统计
+    cfg.setdefault("trading", {})["mode"] = "paper"
+    fut = cfg["trading"].setdefault("futures_paper", {})
     slip = float(sim.get("slippage_bps", 0)) / 10_000.0
     taker = futures_fee_rate(cfg, role="taker") + slip
     fut["fee_rate"] = taker

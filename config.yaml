@@ -403,6 +403,14 @@ trading:
   enabled: true
   mode: binance_demo
   exchange_baseline_usdt: 5000
+  # 账户级熔断：只暂停自动开仓，不平仓、不拦手动开仓
+  circuit_breaker:
+    enabled: true
+    # 北京时间当日已实现亏损达到该值 → 暂停到次日 0 点（约为 5000U 基准的 1%）
+    daily_loss_limit_usdt: 50
+    # 连续亏损 N 仓 → 暂停 pause_hours 小时；暂停结束后重新计数
+    max_consecutive_losses: 4
+    pause_hours: 6
   replace_when_full:
     enabled: true
     # 今日复盘：弱信号+深亏腾槽放大亏损 → 抬门槛，禁止替深亏仓

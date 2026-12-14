@@ -62,9 +62,30 @@ function AppHeader({
     live: boolean;
   } | null>(null);
 
+  const [breaker, setBreaker] = useState<{ tripped: boolean; reason: string } | null>(null);
+
   useEffect(() => {
     setMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      hydrateAuthFromStorage();
+      if (!isAuthed()) return;
+      apiFetchSafe<{ tripped: boolean; reason: string }>("/api/risk/circuit-breaker")
+        .then((res) => {
+          if (!cancelled) setBreaker(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -138,6 +159,15 @@ function AppHeader({
               </span>
             )}
           </Link>
+          {breaker?.tripped && (
+            <Link
+              href="/strategy"
+              title={breaker.reason}
+              className="shrink-0 rounded bg-bn-red/15 px-1.5 py-0.5 text-[10px] font-medium text-bn-red ring-1 ring-bn-red/40 sm:text-xs"
+            >
+              熔断中
+            </Link>
+          )}
           <nav className="hidden gap-1 md:flex">
             {nav.map((item) => (
               <Link
@@ -165,6 +195,12 @@ function AppHeader({
           </button>
         </div>
       </div>
+
+      {breaker?.tripped && (
+        <div className="border-t border-bn-red/30 bg-bn-red/10 px-4 py-1.5 text-center text-xs text-bn-red">
+          账户熔断：{breaker.reason}
+        </div>
+      )}
 
       {/* iPhone / 窄屏：横向可滑导航 */}
       <nav

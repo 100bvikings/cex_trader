@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from notifier.telegram import notify_trade
+from notifier.telegram import notify_trade, send_telegram
 from runtime.event_bus import bus
 from runtime.event_forwarder import forward_event
 
@@ -23,6 +23,21 @@ class NotifyService:
     def push_dashboard_event(self, payload: dict) -> None:
         asyncio.create_task(bus.publish(payload))
         forward_event(self._h.config, payload)
+
+    def notify_risk(self, message: str) -> None:
+        """风控事件（如账户熔断）：TG 推送不受 notify_trades 开关影响。"""
+
+        def _send() -> None:
+            try:
+                send_telegram(message, self._h.config)
+            except Exception as exc:
+                logger.warning("risk telegram failed: %s", exc)
+
+        try:
+            asyncio.get_running_loop().run_in_executor(None, _send)
+        except RuntimeError:
+            _send()
+        self.push_dashboard_event({"type": "risk", "data": {"message": message}})
 
     def notify_trade(
         self,

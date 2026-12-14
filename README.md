@@ -11,8 +11,9 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 | 监控 / 告警 | 5m | WebSocket ticker + 5m K 线触发 pump 评分 |
 | 模拟买入 | **1h 确认** | `PUMP_SPOT` / `RESONANCE` 需 1h 涨幅或 `kline_1h` 窗口；`LISTING_LIVE` 豁免 |
 | 持仓巡检 | **1h K 线** | 每 15s 扫描，止盈/止损按 1h 收盘价 |
+| 账户熔断 | 已实现盈亏 | 当日（北京时间）亏损 ≥ 50U 暂停开仓到次日 0 点；连续 4 笔亏损暂停 6 小时；触发时发 Telegram，Dashboard 顶栏显示「熔断中」。只拦新开仓，不影响止损/止盈 |
 
-配置：`config.yaml` → `trading.buy_triggers.require_1h_confirm`、`runtime.position_patrol_kline_interval`。
+配置：`config.yaml` → `trading.buy_triggers.require_1h_confirm`、`runtime.position_patrol_kline_interval`、`trading.circuit_breaker`（也可在 Dashboard「策略」页修改）。
 
 ---
 

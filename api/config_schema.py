@@ -280,6 +280,36 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "circuit_breaker",
+        "title": "账户熔断",
+        "hint": "只暂停自动开仓，不平仓、不拦手动开仓；触发时推送 Telegram",
+        "fields": [
+            _f("trading.circuit_breaker.enabled", "启用账户熔断", type="boolean"),
+            _f(
+                "trading.circuit_breaker.daily_loss_limit_usdt",
+                "当日亏损上限 U",
+                step=5,
+                min=0,
+                hint="北京时间当日已实现亏损达到该值，暂停到次日 0 点；0 表示不限",
+            ),
+            _f(
+                "trading.circuit_breaker.max_consecutive_losses",
+                "连续亏损仓数",
+                step=1,
+                min=0,
+                max=20,
+                hint="连续亏损达到该仓数即暂停；0 表示不限",
+            ),
+            _f(
+                "trading.circuit_breaker.pause_hours",
+                "连亏暂停小时",
+                step=1,
+                min=0,
+                max=72,
+            ),
+        ],
+    },
+    {
         "id": "profit_mgmt_futures",
         "title": "盈利管理 · 合约（短线）",
         "hint": "开仓即止损；脉冲快进快出",
