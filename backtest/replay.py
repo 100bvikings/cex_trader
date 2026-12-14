@@ -84,8 +84,10 @@ class SymbolSeries:
 
     def __init__(self, data: SymbolData) -> None:
         self.symbol = data.symbol
-        self.rows = (data.candles if isinstance(data.candles, np.ndarray)
-                     else np.asarray([_raw(c) for c in data.candles], dtype=np.float64))
+        self.rows = (
+            data.candles if isinstance(data.candles, np.ndarray)
+            else np.asarray([_raw(c) for c in data.candles], dtype=np.float64)
+        )
         self.open_times = self.rows[:, 0].astype(np.int64)
         self.funding = data.funding
         self._qv_prefix = np.cumsum(self.rows[:, 7])
@@ -228,7 +230,6 @@ def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, An
     taker = futures_fee_rate(cfg, role="taker") + slip
     fut["fee_rate"] = taker
     fut["taker_fee_rate"] = taker
-    fut["enabled"] = True
     fut["funding_enabled"] = bool(sim.get("funding", True))
     # 热点板块轮动依赖实时全市场涨幅，回放里不可得
     pm = cfg["trading"].setdefault("profit_management", {})
@@ -456,36 +457,44 @@ class StrategyReplay:
         return eq
 
     # ---- 主循环 ----
-    def run(self) -> dict[str, Any]:
-        start, end = self.dataset.eval_start_ms, self.dataset.eval_end_ms
+    def _run_window(self, start: int, end: int) -> None:
         tech = self.config["trading"]["futures_paper"].get("technical") or {}
         min_move = float(tech.get("min_move_pct", 1.0))
         # 时间相同按币种排序，保持共享资金、槽位和冷却的处理顺序确定。
         candidates = heapq.merge(*(s.candidates(start, end, min_move) for s in self.series.values()))
+        candidate = next(candidates, None) if technical_opens_enabled(self.config) else None
+        active = bool(self.fut.get_open_positions())
+        for t in range(start, end, BAR_MS):
+            t_close = t + BAR_MS
+            if not active and (candidate is None or candidate[0] != t):
+                self.equity_points.append((t_close, self.wallets.get("usdt_m")))
+                continue
+            now = _ms_to_dt(t_close)
+            if active:
+                with self.db.session() as conn:
+                    self._settle_funding(conn, t)
+                    self._patrol(conn, t, now)
+            self.rest.cursor_ms = t
+            while candidate is not None and candidate[0] == t:
+                _, sym, i, chg1, chg5 = candidate
+                self._maybe_open(sym, i, chg1, chg5, now)
+                candidate = next(candidates, None)
+            active = bool(self.fut.get_open_positions())
+            self.equity_points.append((t_close, self._equity(t)))
+
+    def run(self) -> dict[str, Any]:
         with self.db.session() as conn:
             self.wallets.init_if_needed(conn, spot_initial=0.0, futures_initial=self.initial)
         prev_level = logging.getLogger().level
         logging.getLogger().setLevel(logging.WARNING)
         try:
-            candidate = next(candidates, None) if technical_opens_enabled(self.config) else None
-            active = bool(self.fut.get_open_positions())
-            for t in range(start, end, BAR_MS):
-                t_close = t + BAR_MS
-                if not active and (candidate is None or candidate[0] != t):
-                    self.equity_points.append((t_close, self.wallets.get("usdt_m")))
-                    continue
-                now = _ms_to_dt(t_close)
-                if active:
-                    with self.db.session() as conn:
-                        self._settle_funding(conn, t)
-                        self._patrol(conn, t, now)
-                self.rest.cursor_ms = t
-                while candidate is not None and candidate[0] == t:
-                    _, sym, i, chg1, chg5 = candidate
-                    self._maybe_open(sym, i, chg1, chg5, now)
-                    candidate = next(candidates, None)
-                active = bool(self.fut.get_open_positions())
-                self.equity_points.append((t_close, self._equity(t)))
+            # 只换行情，不重建账户、冷却、熔断或仓位；仅在整个考核期结束时清仓。
+            for start, end, symbols in self.dataset.windows():
+                if self.dataset.archives:
+                    self.series.clear()
+                    self.series.update((s, SymbolSeries(d)) for s, d in sorted(symbols.items()))
+                self._run_window(start, end)
+            end = self.dataset.eval_end_ms
             self.rest.cursor_ms = end - BAR_MS
             with self.db.session() as conn:
                 prices = self.rest.get_futures_prices(

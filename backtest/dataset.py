@@ -13,7 +13,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 import yaml
@@ -41,6 +41,7 @@ class Dataset:
     checksums: dict[str, str]
     eval_start_ms: int
     eval_end_ms: int
+    archives: dict[str, dict[str, Path]] = field(default_factory=dict)
 
     @property
     def dataset_id(self) -> str:
@@ -48,6 +49,35 @@ class Dataset:
         for name in sorted(self.checksums):
             h.update(f"{name}:{self.checksums[name]}\n".encode())
         return h.hexdigest()[:16]
+
+    def windows(self) -> Iterator[tuple[int, int, dict[str, SymbolData]]]:
+        """分段加载行情，跨段保留上月 K 线供多周期指标和滚动窗口使用。"""
+        if not self.archives:
+            yield self.eval_start_ms, self.eval_end_ms, self.symbols
+            return
+        ds = self.spec["dataset"]
+        months = ds["months"]
+        history: dict[str, np.ndarray] = {}
+        for offset in range(0, len(months), 3):
+            batch = months[offset : offset + 3]
+            preload = ds.get("warmup_months", []) if offset == 0 else []
+            start = _month_start_ms(batch[0])
+            end = _month_start_ms(_next_month(batch[-1]))
+            keep_from = _month_start_ms(batch[-1])
+            window = {}
+            for sym, paths in self.archives.items():
+                parts = [history[sym]] if sym in history else []
+                parts.extend(_parse_klines(paths[m]) for m in preload + batch if m in paths)
+                if not parts:
+                    continue  # 尚未上市
+                rows = np.concatenate(parts)
+                if (np.diff(rows[:, 0]) <= 0).any() or (rows[:, 0] % 60_000 != 0).any():
+                    raise ValueError(f"{sym} 分钟线时间重复、乱序或未对齐")
+                if (rows[:, 6] != rows[:, 0] + 59_999).any():
+                    raise ValueError(f"{sym} 含非 1m 的 K 线")
+                history[sym] = rows[rows[:, 0].searchsorted(keep_from):].copy()
+                window[sym] = SymbolData(sym, rows, self.symbols[sym].funding)
+            yield start, end, window
 
 
 def load_spec(path: Path | str | None = None) -> dict[str, Any]:
@@ -130,10 +160,10 @@ def _read_zip_rows(path: Path) -> list[list[str]]:
 
 def _parse_klines(path: Path) -> np.ndarray:
     # 全年约 3900 万行。保留交易所前 11 列，避免为每根分钟线同时创建 Candle 和 list。
-    with zipfile.ZipFile(path) as zf, zf.open(zf.namelist()[0]) as raw:
-        if raw.peek(10).startswith(b"open_time,"):
-            raw.readline()
-        rows = np.loadtxt(raw, delimiter=",", usecols=range(11), ndmin=2)
+    with zipfile.ZipFile(path) as zf:
+        raw = zf.read(zf.namelist()[0])
+    rows = np.loadtxt(io.BytesIO(raw), delimiter=",", usecols=range(11), ndmin=2,
+                      skiprows=int(raw.startswith(b"open_time,")))
     if not len(rows) or not np.isfinite(rows).all() or (rows[:, 1:5] <= 0).any():
         raise ValueError(f"无效行情：{path.name}")
     return rows
@@ -166,7 +196,10 @@ def load_dataset(
 
     jobs: list[tuple[str, str, str, Path]] = []
     for sym in syms:
+        first_month = ds.get("first_archive_month", {}).get(sym, all_months[0])
         for month in all_months:
+            if month < first_month:
+                continue
             name = f"{sym}-{interval}-{month}.zip"
             url = f"{base}/data/futures/um/monthly/klines/{sym}/{interval}/{name}"
             jobs.append(("kline", sym, url, cache / "klines" / sym / name))
@@ -190,29 +223,21 @@ def load_dataset(
         results = list(pool.map(_run, jobs))
 
     checksums: dict[str, str] = {}
-    archives: dict[str, list[Path]] = {s: [] for s in syms}
+    archives: dict[str, dict[str, Path]] = {s: {} for s in syms}
     funding: dict[str, list[tuple[int, float]]] = {s: [] for s in syms}
     for kind, sym, dest, digest in sorted(results, key=lambda r: str(r[2])):
         checksums[dest.name] = digest
         if digest == "missing":
             continue
         if kind == "kline":
-            archives[sym].append(dest)
+            archives[sym][dest.stem[-7:]] = dest
         else:
             funding[sym].extend(_parse_funding(dest))
 
-    out: dict[str, SymbolData] = {}
-    for sym in syms:
-        rows = np.concatenate([_parse_klines(path) for path in archives[sym]])
-        if (np.diff(rows[:, 0]) <= 0).any() or (rows[:, 0] % 60_000 != 0).any():
-            raise ValueError(f"{sym} 分钟线时间重复、乱序或未对齐")
-        if (rows[:, 6] != rows[:, 0] + 59_999).any():
-            raise ValueError(f"{sym} 含非 1m 的 K 线")
-        out[sym] = SymbolData(sym, rows, sorted(funding[sym]))
-
     return Dataset(
         spec=spec,
-        symbols=out,
+        symbols={sym: SymbolData(sym, [], sorted(funding[sym])) for sym in syms},
+        archives=archives,
         checksums=checksums,
         eval_start_ms=_month_start_ms(months[0]),
         eval_end_ms=_month_start_ms(_next_month(months[-1])),
