@@ -2,10 +2,11 @@
 
 覆盖路径（与 monitor 共用同一份代码）：
 - 开仓：``OpenFlowService.maybe_open_futures_technical``（1h 结构 + 4h 趋势 + 急跌急拉 scalp）
+- 开仓：大幅上涨分钟合成泵峰后调用 ``maybe_open_short_exhaustion``（打分跟空 / 衰竭空）
 - 平仓：``evaluate_futures_positions``（ROE 止损、保本、分批、脉冲、均线失效、移动止盈、超时）
 - 执行：``PaperFuturesExecutor``（名义区间、槽位替换、手续费、资金费）
 
-未覆盖：依赖实时 ticker 推送的告警跟单 / 泵后衰竭空 / 新币上线，以及现货。
+未覆盖：真实告警打分跟多、新币上线事件、现货 pump（缺少历史告警归档）。
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from analysis.db import Database
 from analysis.trip_metrics import summarize_trips
 from backtest.dataset import ROOT, Dataset, SymbolData
 from core.futures_patrol import evaluate_futures_positions
-from core.futures_signals import technical_opens_enabled
+from core.futures_signals import note_pump_for_short, short_pump_track_enabled, technical_opens_enabled
 from core.models import Candle
 from core.profit_management import effective_stop_loss_pct
 from live.services.open_flow import OpenFlowService
@@ -41,8 +42,8 @@ from trading.wallets import DualWalletLedger
 
 logger = logging.getLogger(__name__)
 
-# 模拟器语义（撮合、止损成交价、时间推进）变化时递增；会触发「基线重建」
-ENGINE_VERSION = 2
+# 模拟器语义（撮合、止损成交价、时间推进、样本外拆分）变化时递增；会触发「基线重建」
+ENGINE_VERSION = 3
 
 BAR_MS = 60_000
 STOP_TYPES = {"FUT_STOP_LOSS", "FUT_BREAKEVEN_STOP"}
@@ -234,6 +235,14 @@ def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, An
     # 热点板块轮动依赖实时全市场涨幅，回放里不可得
     pm = cfg["trading"].setdefault("profit_management", {})
     pm.setdefault("sector_rotation", {})["enabled"] = False
+    # 合成泵峰没有真实告警分；若开启，去掉打分跟空，只保留幅度衰竭，避免滥开。
+    if bool(sim.get("synthetic_pump", False)):
+        short = fut.setdefault("open_triggers", {}).setdefault("short", {})
+        modes = [m for m in (short.get("modes") or []) if m != "alert_follow"]
+        if "exhaustion" not in modes:
+            modes.append("exhaustion")
+        short["modes"] = modes
+        short["exhaustion_require_min_score"] = False
     return cfg
 
 
@@ -315,18 +324,57 @@ class StrategyReplay:
         }
         self.move_candidates = 0
         self.technical_evaluations = 0
+        self.synthetic_pumps = 0
+        self.exhaustion_evaluations = 0
+        self.synthetic_pump = bool(self.sim.get("synthetic_pump", False))
+        self.synthetic_pump_move_pct = float(self.sim.get("synthetic_pump_move_pct", 12))
+        self.synthetic_pump_base_score = float(self.sim.get("synthetic_pump_base_score", 80))
         self.equity_points: list[tuple[int, float]] = []
 
     # ---- 开仓 ----
+    def _note_synthetic_pump(self, sym: str, price: float, chg5: float, now: datetime) -> None:
+        """无历史告警归档时，用大幅上涨分钟近似泵峰，仅驱动开空路径。"""
+        if not self.synthetic_pump or not short_pump_track_enabled(self.config):
+            return
+        if chg5 < self.synthetic_pump_move_pct or price <= 0:
+            return
+        score = min(
+            95.0,
+            self.synthetic_pump_base_score + (chg5 - self.synthetic_pump_move_pct) * 1.2,
+        )
+        before = self.host.state.futures_pump_store.get(sym)
+        note_pump_for_short(
+            self.host.state.futures_pump_store,
+            symbol=sym,
+            price=price,
+            score=score,
+            signal_time=now,
+            alert_type="PUMP_USDT_M",
+            config=self.config,
+        )
+        after = self.host.state.futures_pump_store.get(sym)
+        if after and after is not before:
+            self.synthetic_pumps += 1
+
+    def _maybe_exhaustion(self, sym: str, price: float, now: datetime) -> None:
+        if not self.synthetic_pump or sym not in self.host.state.futures_pump_store:
+            return
+        self.exhaustion_evaluations += 1
+        self.loop.run_until_complete(
+            self.open_flow.maybe_open_short_exhaustion(sym, price, signal_time=now)
+        )
+
     def _maybe_open(self, sym: str, i: int, chg1: float, chg5: float, now: datetime) -> None:
         series = self.series[sym]
         qvol = series.quote_volume_24h(i)
+        price = float(series.rows[i, 4])
         self.host.state.volume_cache[sym] = qvol
         self.move_candidates += 1
+        self._note_synthetic_pump(sym, price, chg5, now)
         self.loop.run_until_complete(
             self.open_flow.maybe_open_futures_technical(
                 sym,
-                float(series.rows[i, 4]),
+                price,
                 quote_volume_24h=qvol,
                 change_1m_pct=chg1,
                 change_5m_pct=chg5,
@@ -466,7 +514,8 @@ class StrategyReplay:
         active = bool(self.fut.get_open_positions())
         for t in range(start, end, BAR_MS):
             t_close = t + BAR_MS
-            if not active and (candidate is None or candidate[0] != t):
+            tracked = bool(self.host.state.futures_pump_store)
+            if not active and not tracked and (candidate is None or candidate[0] != t):
                 self.equity_points.append((t_close, self.wallets.get("usdt_m")))
                 continue
             now = _ms_to_dt(t_close)
@@ -479,6 +528,16 @@ class StrategyReplay:
                 _, sym, i, chg1, chg5 = candidate
                 self._maybe_open(sym, i, chg1, chg5, now)
                 candidate = next(candidates, None)
+            # 非波动分钟也推进已跟踪泵峰的回撤检查（对齐实盘 ticker 巡检）
+            if self.host.state.futures_pump_store:
+                for sym in sorted(self.host.state.futures_pump_store):
+                    series = self.series.get(sym)
+                    if not series:
+                        continue
+                    i = series.bar_at(t)
+                    if i is None:
+                        continue
+                    self._maybe_exhaustion(sym, float(series.rows[i, 4]), now)
             active = bool(self.fut.get_open_positions())
             self.equity_points.append((t_close, self._equity(t)))
 
@@ -596,6 +655,16 @@ class StrategyReplay:
                 datetime.fromisoformat(tr["entry_time"]).astimezone(SHANGHAI).strftime("%Y-%m")
             )
 
+        holdout = set(self.dataset.spec.get("dataset", {}).get("holdout_months") or [])
+        is_trips = [t for t in trips if t["month"] not in holdout]
+        oos_trips = [t for t in trips if t["month"] in holdout]
+        metrics_is = summarize_trips(is_trips, initial=self.initial) if holdout else metrics
+        metrics_oos = summarize_trips(oos_trips, initial=self.initial) if holdout else None
+        if holdout:
+            # 最大回撤仍用全样本权益曲线；样本内外净盈亏分开报告
+            metrics_is = {**metrics_is, "max_drawdown_pct": metrics["max_drawdown_pct"]}
+            metrics_is["final_equity_usdt"] = metrics["final_equity_usdt"]
+
         compact = [_compact_trip(t) for t in trips]
         ranked = sorted(compact, key=lambda t: t["net_pnl_usdt"])
         return {
@@ -603,11 +672,16 @@ class StrategyReplay:
             "diagnostics": {
                 "move_candidates": self.move_candidates,
                 "technical_evaluations": self.technical_evaluations,
+                "synthetic_pumps": self.synthetic_pumps,
+                "exhaustion_evaluations": self.exhaustion_evaluations,
+                "holdout_months": sorted(holdout),
                 "missing_funding_archives": sorted(
                     name for name, digest in self.dataset.checksums.items() if digest == "missing"
                 ),
             },
             "metrics": metrics,
+            "metrics_is": metrics_is,
+            "metrics_oos": metrics_oos,
             "by_month": _group("month"),
             "by_entry_type": _group("entry_type"),
             "by_side": _group("side"),

@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtest.dataset import Dataset, SymbolData, _parse_klines, spec_hash  # noqa: E402
-from backtest.gate import cmd_check, evaluate  # noqa: E402
+from backtest.gate import check_oos, cmd_check, evaluate  # noqa: E402
 from backtest.replay import (  # noqa: E402
     BAR_MS,
     StrategyReplay,
@@ -26,6 +26,7 @@ from backtest.replay import (  # noqa: E402
     load_strategy_config,
 )
 from core.futures_signals import FuturesOpenIntent  # noqa: E402
+from core.futures_strategy import TechnicalEvaluation, _side_ready  # noqa: E402
 from core.models import Candle  # noqa: E402
 from core.rolling_window import RollingWindow  # noqa: E402
 
@@ -56,9 +57,24 @@ def _candles(n: int, *, start: int = T0, base: float = 100.0, step: float = 0.0)
 
 
 SPEC = {
-    "dataset": {"months": ["2026-06"], "symbols": ["TESTUSDT"], "interval": "1m"},
-    "simulation": {"initial_balance_usdt": 2000, "slippage_bps": 5, "funding": True},
-    "gate": {"require_net_pnl_increase": True, "require_win_rate_increase": False, "min_trades": 3},
+    "dataset": {
+        "months": ["2026-05", "2026-06"],
+        "holdout_months": ["2026-06"],
+        "symbols": ["TESTUSDT"],
+        "interval": "1m",
+    },
+    "simulation": {
+        "initial_balance_usdt": 2000,
+        "slippage_bps": 5,
+        "funding": True,
+        "synthetic_pump": False,
+    },
+    "gate": {
+        "require_net_pnl_increase": True,
+        "require_win_rate_increase": False,
+        "min_trades": 3,
+        "oos": {"min_trades": 1, "min_net_pnl_usdt": -40, "min_win_rate": 0},
+    },
 }
 
 
@@ -261,14 +277,101 @@ def test_gate_verdicts() -> None:
     assert evaluate(_result(same_wr_more_pnl, "bbb"), base_strict, strict)["status"] == "rejected"
 
 
+def test_short_confluence_threshold() -> None:
+    tech = {"min_confluence": 4, "min_confluence_short": 5, "min_signal_count": 3, "min_signal_count_short": 4,
+            "require_ma_and_pattern": False}
+    from core.futures_strategy import ConfluenceHit
+    hits = [ConfluenceHit("ma", "跌破MA25", 1.5) for _ in range(3)]
+    ev = TechnicalEvaluation(short_hits=hits, short_score=4.5)
+    assert not _side_ready(ev, "SHORT", tech)
+    ev.short_score = 5.0
+    ev.short_hits = hits + [ConfluenceHit("pattern", "shooting_star", 1.0)]
+    assert _side_ready(ev, "SHORT", tech)
+
+
+def test_synthetic_pump_and_oos_split() -> None:
+    cs = _candles(30, base=100)
+    # 第 10 根制造 +13% 的 5 分钟涨幅，合成泵峰；其后回撤触发衰竭评估
+    for i, px in enumerate([100, 102, 104, 106, 108, 113]):
+        cs[5 + i].close = px
+        cs[5 + i].high = px
+    for i in range(12, 20):
+        cs[i].close = 96
+        cs[i].low = 95
+    ds = _dataset(cs)
+    ds.spec = copy.deepcopy(SPEC)
+    ds.spec["simulation"]["synthetic_pump"] = True
+    ds.spec["simulation"]["synthetic_pump_move_pct"] = 12
+    cfg = {
+        "trading": {
+            "futures_paper": {
+                "technical": {"min_move_pct": 2, "cooldown_minutes": 90, "min_quote_volume_24h": 1},
+                "open_triggers": {
+                    "long": {"enabled": False, "modes": []},
+                    "short": {
+                        "enabled": True,
+                        "modes": ["alert_follow", "exhaustion"],
+                        "pullback_pct": 5,
+                        "min_pump_score": 50,
+                        "pump_lookback_hours": 12,
+                        "exhaustion_require_min_score": False,
+                    },
+                },
+                "risk": {"stop_loss_pct": 8},
+            },
+            "scalp_reversal": {"enabled": False},
+            "profit_management": {"sector_rotation": {"enabled": False}},
+            "mtf": {"enabled": False},
+        }
+    }
+    with patch("live.services.open_flow.intents_from_technical", return_value=[]):
+        rp = StrategyReplay(ds, config=cfg)
+        res = rp.run()
+    assert rp.synthetic_pumps >= 1
+    assert res["diagnostics"]["exhaustion_evaluations"] >= 1
+    assert res["metrics_oos"] is not None
+    # 开仓月按上海时区；合成数据落在 2026-06，应计入样本外
+    assert res["metrics"]["trades"] == res["metrics_oos"]["trades"]
+    # 合成分场景下应去掉 alert_follow，避免打分跟空滥开
+    assert "alert_follow" not in (
+        rp.config["trading"]["futures_paper"]["open_triggers"]["short"]["modes"]
+    )
+
+
+def test_gate_oos_floor() -> None:
+    result = {
+        **_result(BASE_M, "aaa"),
+        "metrics_is": BASE_M,
+        "metrics_oos": {"trades": 0, "win_rate": 0, "net_pnl_usdt": -100},
+        "diagnostics": {"holdout_months": ["2026-06"]},
+    }
+    assert check_oos(result, SPEC["gate"])
+    base = _record(BASE_M, "aaa")
+    better = {**BASE_M, "net_pnl_usdt": 10.0, "win_rate": 35.0}
+    bad = {
+        **_result(better, "bbb"),
+        "metrics_is": better,
+        "metrics_oos": {"trades": 0, "win_rate": 0.0, "net_pnl_usdt": 0.0},
+        "diagnostics": {"holdout_months": ["2026-06"]},
+    }
+    v = evaluate(bad, base, SPEC)
+    assert v["status"] == "rejected" and any("样本外" in r for r in v["reasons"])
+
+
 def test_gate_rebaseline() -> None:
     other = copy.deepcopy(SPEC)
     other["simulation"]["slippage_bps"] = 10
     base = _record(BASE_M, "aaa", spec=other)
-    verdict = evaluate(_result(BASE_M, "aaa"), base, SPEC)
+    good = {
+        **_result(BASE_M, "aaa"),
+        "metrics_is": BASE_M,
+        "metrics_oos": {"trades": 2, "win_rate": 50.0, "net_pnl_usdt": 1.0},
+        "diagnostics": {"holdout_months": ["2026-06"]},
+    }
+    verdict = evaluate(good, base, SPEC)
     assert verdict["status"] == "rebaseline" and verdict["delta"] is None
     base = _record(BASE_M, "aaa", engine=0)
-    assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
+    assert evaluate(good, base, SPEC)["status"] == "rebaseline"
     assert evaluate(_result({**BASE_M, "trades": 2}, "bbb"), base, SPEC)["status"] == "rejected"
 
 
@@ -303,10 +406,13 @@ if __name__ == "__main__":
     test_minute_trigger_matches_ticker_samples()
     test_live_entry_and_historical_clock()
     test_window_boundary_keeps_state()
+    test_short_confluence_threshold()
+    test_synthetic_pump_and_oos_split()
     test_stop_fill_price()
     test_funding_settles_open_position()
     test_replay_runs_end_to_end()
     test_gate_verdicts()
+    test_gate_oos_floor()
     test_gate_rebaseline()
     test_gate_rechecks_archives_and_summary()
     print("ok")
