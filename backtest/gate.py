@@ -34,7 +34,7 @@ STATUS_LABEL = {
     "bootstrap": "首个基线",
     "unchanged": "策略未变化",
     "improved": "提升，可合并",
-    "rejected": "未提升，禁止合并",
+    "rejected": "禁止合并",
     "rebaseline": "基线重建（需人工审阅）",
 }
 
@@ -300,13 +300,21 @@ def cmd_check(args: argparse.Namespace) -> int:
     result, _ = run_backtest(spec)
     verdict = evaluate(result, base, spec)
     status = verdict["status"]
-    if status == "unchanged":
-        _write_summary(args.summary, format_summary(result, base, verdict))
-        return 0
-
     problems: list[str] = []
     record = latest(added)
+    if status == "unchanged":
+        if added:
+            problems.append(
+                "策略行为与基线一致，无需回测记录；请删除 PR 新增的 "
+                + "、".join(f"`{n}`" for n in sorted(added))
+            )
+            verdict = {**verdict, "status": "rejected"}
+        _write_summary(args.summary, format_summary(result, base, verdict, extra=problems))
+        return 1 if problems else 0
+
     hint = "请在合并最新 main 后运行 `python -m backtest.gate record --title \"改动说明\"` 并提交记录"
+    if len(added) > 1:
+        problems.append("PR 只能新增一条回测记录：" + "、".join(f"`{n}`" for n in sorted(added)))
     if record is None:
         problems.append(f"策略行为有变化，但 PR 没有新增回测记录。{hint}")
     else:
