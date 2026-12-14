@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,12 +25,26 @@ def test_infer_matrix() -> None:
     assert infer_alert_direction("SHORT_SCORE_FOLLOW") == "SHORT"
     assert infer_alert_direction("SHORT_EXHAUSTION") == "SHORT"
     assert infer_alert_direction("FUT_TECH_SHORT") == "SHORT"
-    assert infer_alert_direction("SELL_STOP_LOSS") == "EXIT"
-    assert infer_alert_direction("FUT_TRAILING_STOP") == "EXIT"
-    assert infer_alert_direction("UNKNOWN_XYZ") is None
-    assert direction_label_zh("LONG") == "多"
-    assert direction_label_zh("SHORT") == "空"
-    assert direction_label_zh("EXIT") == "平"
+    assert infer_alert_direction("SELL_STOP_LOSS") == "EXIT_LONG"
+    assert infer_alert_direction("FUT_TRAILING_STOP", side="LONG") == "EXIT_LONG"
+    assert infer_alert_direction("FUT_STOP_LOSS", side="SHORT") == "EXIT_SHORT"
+    assert (
+        infer_alert_direction(
+            "FUT_TRAILING_STOP",
+            score_breakdown={"details": {"side": "SHORT"}},
+        )
+        == "EXIT_SHORT"
+    )
+    assert (
+        infer_alert_direction(
+            "FUT_BREAKEVEN_STOP",
+            trade_order_no="CLOSE_SHORTBTCUSDT20261214T120000000001",
+        )
+        == "EXIT_SHORT"
+    )
+    assert infer_alert_direction("FUT_STOP_LOSS") is None  # 缺 side 不强标「平」
+    assert direction_label_zh("EXIT_LONG") == "平多"
+    assert direction_label_zh("EXIT_SHORT") == "平空"
 
 
 def test_row_and_signal_serialize() -> None:
@@ -37,10 +52,10 @@ def test_row_and_signal_serialize() -> None:
         "id": 1,
         "symbol": "BTCUSDT",
         "market": "usdt_m",
-        "alert_type": "PUMP_USDT_M",
+        "alert_type": "FUT_STOP_LOSS",
         "alert_level": "A",
-        "score": 90,
-        "score_breakdown": "{}",
+        "score": 100,
+        "score_breakdown": json.dumps({"details": {"side": "SHORT"}}),
         "price": 1.0,
         "signal_time": "2026-12-14T00:00:00+00:00",
         "message": "",
@@ -51,7 +66,7 @@ def test_row_and_signal_serialize() -> None:
         "signal_source": "binance_market",
     }
     out = row_to_alert(row)
-    assert out["direction"] == "LONG" and out["direction_label"] == "多"
+    assert out["direction"] == "EXIT_SHORT" and out["direction_label"] == "平空"
 
     signal = AlertSignal(
         symbol="ETHUSDT",
@@ -80,6 +95,19 @@ def test_telegram_includes_direction() -> None:
     )
     text = format_alert_message(signal)
     assert "[多]" in text and "方向 多" in text
+
+    exit_sig = AlertSignal(
+        symbol="BTCUSDT",
+        market=Market.USDT_M,
+        alert_type="FUT_STOP_LOSS",
+        level=AlertLevel.A,
+        score=ScoreBreakdown(total=100, details={"side": "LONG"}),
+        price=1.0,
+        metrics=PumpMetrics(),
+        signal_time=datetime.now(timezone.utc),
+    )
+    exit_text = format_alert_message(exit_sig)
+    assert "[平多]" in exit_text and "方向 平多" in exit_text
 
 
 def main() -> None:

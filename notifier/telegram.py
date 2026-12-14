@@ -49,13 +49,16 @@ def send_test_message(config: dict[str, Any]) -> None:
 
 def format_alert_message(signal: AlertSignal, balance: float | None = None) -> str:
     sb = signal.score
-    direction = infer_alert_direction(signal.alert_type)
+    direction = infer_alert_direction(
+        signal.alert_type,
+        score_breakdown=signal.score.to_dict() if signal.score else None,
+    )
     label = direction_label_zh(direction)
     if direction == "LONG":
         emoji = "🚀"
     elif direction == "SHORT":
         emoji = "🔻"
-    elif direction == "EXIT":
+    elif direction in ("EXIT_LONG", "EXIT_SHORT"):
         emoji = "📉"
     else:
         emoji = "ℹ️"

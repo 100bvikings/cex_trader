@@ -100,7 +100,11 @@ def _alert_markers(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if direction == "SHORT":
             color = "#ef5350"
             position, shape = "aboveBar", "arrowDown"
-        elif direction == "EXIT":
+        elif direction == "EXIT_SHORT":
+            # 平空 ≈ 买回，标在下方向上
+            color = "#848e9c"
+            position, shape = "belowBar", "arrowUp"
+        elif direction == "EXIT_LONG":
             color = "#848e9c"
             position, shape = "aboveBar", "arrowDown"
         else:

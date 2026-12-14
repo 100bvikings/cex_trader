@@ -24,7 +24,7 @@ export type AlertItem = {
   venues_seen?: string[];
   signal_source?: string | null;
   signal_source_label?: string | null;
-  /** LONG / SHORT / EXIT — 建议交易方向 */
+  /** LONG / SHORT / EXIT_LONG / EXIT_SHORT — 建议交易方向 */
   direction?: string | null;
   direction_label?: string | null;
 };

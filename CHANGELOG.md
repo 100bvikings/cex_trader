@@ -4,11 +4,11 @@
 
 ---
 
-## 2026-12-14 — 告警方向（多 / 空 / 平）
+## 2026-12-14 — 告警方向（多 / 空 / 平多 / 平空）
 
-- API 告警字段增加 `direction` / `direction_label`（由 `alert_type` 推断）。
+- API 告警字段增加 `direction` / `direction_label`（由 `alert_type` + 持仓 side / 成交单号推断）。
 - 总览告警预览、告警列表、币种页卡片、日报告警链接、K 线告警标记与 Telegram 告警文案均展示方向。
-- 语义：泵/上币/技术多 → 多；打分跟空/技术空 → 空；SELL_/止损止盈等 → 平。
+- 语义：泵/上币/技术多 → 多；打分跟空/技术空 → 空；离场 → **平多 / 平空**（现货 `SELL_*` 默认平多；合约读 `score_breakdown.details.side` 或 `CLOSE_LONG`/`CLOSE_SHORT` 单号）。
 
 ---
 
