@@ -124,8 +124,8 @@ def evaluate(
             f"回测引擎版本 {base_res.get('engine_version')} → {result.get('engine_version')}"
         )
     if rebase:
-        _, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
-        return {"status": "rebaseline", "reasons": rebase + reasons, "delta": delta}
+        rebase.append("新旧基线口径不同，不判定策略表现提升或下降，请人工审阅")
+        return {"status": "rebaseline", "reasons": rebase, "delta": None}
     if base_res.get("trades_hash") == result.get("trades_hash"):
         return {"status": "unchanged", "reasons": ["回测成交明细与基线完全一致"], "delta": None}
     ok, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
@@ -208,7 +208,7 @@ def format_summary(
     extra: list[str] | None = None,
 ) -> str:
     m = result["metrics"]
-    b = baseline["result"]["metrics"] if baseline else None
+    b = baseline["result"]["metrics"] if baseline and verdict["status"] != "rebaseline" else None
     status = verdict["status"]
     icon = "✅" if status in PASS_STATUSES else "❌"
     lines = [f"## {icon} 回测门禁：{STATUS_LABEL.get(status, status)}", ""]
@@ -231,6 +231,15 @@ def format_summary(
     row("最大回撤", "max_drawdown_pct", "{:.2f}%")
     row("手续费+滑点 (U)", "fees_usdt", "{:.2f}")
     row("资金费 (U)", "funding_usdt", "{:+.2f}")
+    diag = result.get("diagnostics")
+    if diag:
+        lines += [
+            "",
+            f"波动达标 {diag['move_candidates']} 次 → 技术评估 {diag['technical_evaluations']} 次"
+            f" → 成交 {m['trades']} 笔",
+        ]
+        if diag["missing_funding_archives"]:
+            lines.append("未计入缺失的资金费归档：" + "、".join(diag["missing_funding_archives"]))
     lines += [
         "",
         f"基线：`{baseline['id']}`" if baseline else "基线：无",
