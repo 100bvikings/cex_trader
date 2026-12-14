@@ -41,6 +41,7 @@ from api.positions import (
 from trading.mode_util import is_exchange_execution
 from api.reports import fetch_daily_report, fetch_report_dates
 from api.serializers import row_to_alert, row_to_trade
+from api.strategy_analysis import build_strategy_analysis
 from api.strategy_docs import get_strategy_docs, invalidate_strategy_docs_cache
 from api.pattern_catalog import ACTIVE_KEY, build_active_list, list_patterns
 from api.quant_strategy_catalog import list_quant_strategies
@@ -833,6 +834,13 @@ def create_app(
                 return evaluate_breaker(conn, cfg, run_id="live").to_dict()
 
         return await asyncio.to_thread(_eval)
+
+    @app.get("/api/strategy/analysis")
+    async def strategy_analysis(days: int = 30):
+        if days not in (0, 7, 30, 90):
+            raise HTTPException(status_code=400, detail="days 只支持 7、30、90 或 0（全部历史）")
+        assert _db
+        return await asyncio.to_thread(build_strategy_analysis, _db, days)
 
     @app.get("/api/backtests")
     async def backtests_list():
