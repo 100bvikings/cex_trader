@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { apiFetch } from "@/lib/api";
 import { fmtTime } from "@/lib/format";
+import { BREAKER_REFRESH_EVENT } from "@/components/Shell";
 
 type FieldOption = { value: string; label: string };
 type ConfigField = {
@@ -14,6 +16,7 @@ type ConfigField = {
   min?: number;
   max?: number;
   options?: FieldOption[];
+  locked?: boolean;
 };
 type ConfigGroup = {
   id: string;
@@ -26,6 +29,7 @@ type StrategyConfigPayload = {
   values: Record<string, unknown>;
   aggressive_mode: boolean;
   config_path: string;
+  overrides_path: string;
   last_reload_at: string | null;
 };
 
@@ -97,6 +101,7 @@ export function StrategyConfigEditor() {
       );
       setDraft(res.values);
       setMessage(`已保存 ${dirtyKeys.length} 项，配置已热加载（无需重启）`);
+      window.dispatchEvent(new Event(BREAKER_REFRESH_EVENT));
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
     } finally {
@@ -162,13 +167,32 @@ export function StrategyConfigEditor() {
       {message && <div className="card border-bn-green/30 p-3 text-sm text-bn-green">{message}</div>}
       {error && <div className="card border-bn-red/30 p-3 text-sm text-bn-red">{error}</div>}
 
-      <p className="text-sm text-bn-muted">
-        修改会写入 config.yaml 并立即热加载到 monitor。本地手动编辑配置文件后，约 2 秒内也会自动生效。
-      </p>
+      <div className="card space-y-1.5 border-bn-yellow/30 p-4 text-sm text-bn-muted">
+        <p>
+          <span className="font-medium text-bn-text">在线可调</span>：风控与运维开关（手动暂停开仓、账户熔断、信号源开关等），保存后写入{" "}
+          <code className="break-all text-bn-text">{payload.overrides_path}</code>{" "}
+          并立即热加载，部署不会覆盖。
+        </p>
+        <p>
+          <span className="font-medium text-bn-text">策略参数只读</span>：开平仓、评分、仓位、止盈止损等会改变交易行为，必须修改仓库里的
+          config.yaml 提 PR，通过
+          <Link href="/backtest" className="mx-1 text-bn-yellow hover:underline">
+            回测门禁
+          </Link>
+          （净盈利提升、胜率不下降）后才能合并上线。
+        </p>
+      </div>
 
       {payload.groups.map((group) => (
         <div key={group.id} className="card p-4 sm:p-5">
-          <h2 className="font-medium">{group.title}</h2>
+          <h2 className="flex flex-wrap items-center gap-2 font-medium">
+            {group.title}
+            {group.fields.every((f) => f.locked) && (
+              <span className="rounded bg-bn-border/60 px-1.5 py-0.5 text-[10px] font-normal text-bn-muted sm:text-xs">
+                只读 · 改动走 PR
+              </span>
+            )}
+          </h2>
           {group.hint && <p className="mt-1 text-xs text-bn-muted">{group.hint}</p>}
           <dl className="mt-4 divide-y divide-bn-border">
             {group.fields.map((field) => (
@@ -183,7 +207,11 @@ export function StrategyConfigEditor() {
                   {field.hint && <p className="mt-0.5 text-xs text-bn-muted">{field.hint}</p>}
                 </dt>
                 <dd>
-                  <FieldInput field={field} value={draft[field.key]} onChange={(v) => setField(field.key, v)} />
+                  {field.locked ? (
+                    <ReadonlyValue field={field} value={payload.values[field.key]} />
+                  ) : (
+                    <FieldInput field={field} value={draft[field.key]} onChange={(v) => setField(field.key, v)} />
+                  )}
                 </dd>
               </div>
             ))}
@@ -212,6 +240,21 @@ export function StrategyConfigEditor() {
         </div>
       </div>
     </div>
+  );
+}
+
+function ReadonlyValue({ field, value }: { field: ConfigField; value: unknown }) {
+  let text: string;
+  if (value === undefined || value === null || value === "") text = "未设置";
+  else if (field.type === "boolean") text = value ? "开启" : "关闭";
+  else if (field.type === "select")
+    text = field.options?.find((o) => o.value === String(value))?.label ?? String(value);
+  else text = String(value);
+  return (
+    <span className="inline-flex items-center gap-2 font-mono text-sm text-bn-text" title="策略参数：修改需提 PR 并通过回测门禁">
+      {text}
+      <span className="rounded border border-bn-border px-1 font-sans text-[10px] text-bn-muted">只读</span>
+    </span>
   );
 }
 

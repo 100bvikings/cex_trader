@@ -277,7 +277,8 @@ class OpenFlowService:
         price: float,
         now: datetime,
     ) -> bool:
-        if not breaker_cfg(self._h.config).get("enabled", False):
+        cb = breaker_cfg(self._h.config)
+        if not cb.get("enabled", False) and not cb.get("manual_pause", False):
             return False
         run_id = str(getattr(self._h.futures_paper, "run_id", "live") or "live")
         with self._h.db.session() as conn:

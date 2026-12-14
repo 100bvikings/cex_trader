@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from core.config_manager import ONLINE_EDITABLE_KEYS
+
 FieldType = Literal["number", "boolean", "string", "select"]
 
 
@@ -18,7 +20,13 @@ def _f(
     options: list[dict[str, str]] | None = None,
     hint: str = "",
 ) -> dict[str, Any]:
-    item: dict[str, Any] = {"key": key, "label": label, "type": type, "hint": hint}
+    item: dict[str, Any] = {
+        "key": key,
+        "label": label,
+        "type": type,
+        "hint": hint,
+        "locked": key not in ONLINE_EDITABLE_KEYS,
+    }
     if type == "number":
         item["step"] = step
         if min is not None:
@@ -196,13 +204,6 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 type="boolean",
                 hint="默认关",
             ),
-            _f(
-                "trading.exchange_baseline_usdt",
-                "合约初始本金 USDT",
-                step=10,
-                min=0,
-                hint="总览总盈亏基准；Demo 一般为 5000",
-            ),
         ],
     },
     {
@@ -281,9 +282,15 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
     },
     {
         "id": "circuit_breaker",
-        "title": "账户熔断",
+        "title": "风控 · 账户熔断",
         "hint": "只暂停自动开仓，不平仓、不拦手动开仓；触发时推送 Telegram",
         "fields": [
+            _f(
+                "trading.circuit_breaker.manual_pause",
+                "手动暂停开仓",
+                type="boolean",
+                hint="紧急刹车：开启后立即停止所有自动开仓，持仓的止损/止盈照常",
+            ),
             _f("trading.circuit_breaker.enabled", "启用账户熔断", type="boolean"),
             _f(
                 "trading.circuit_breaker.daily_loss_limit_usdt",
@@ -306,6 +313,13 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 step=1,
                 min=0,
                 max=72,
+            ),
+            _f(
+                "trading.exchange_baseline_usdt",
+                "合约初始本金 USDT",
+                step=10,
+                min=0,
+                hint="总览总盈亏基准；Demo 一般为 5000",
             ),
         ],
     },
@@ -650,6 +664,13 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
         ],
     },
 ]
+
+
+def _editable_first(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(groups, key=lambda g: sum(f["locked"] for f in g["fields"]) / len(g["fields"]))
+
+
+STRATEGY_CONFIG_GROUPS = _editable_first(STRATEGY_CONFIG_GROUPS)
 
 
 def all_schema_keys() -> list[str]:

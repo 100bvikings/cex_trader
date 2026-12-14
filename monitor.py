@@ -23,9 +23,7 @@ from analysis.db import Database
 from binance.futures_metrics import FuturesMetricsClient
 from binance.rest_client import BinanceRestClient
 from binance.ws_client import BinanceWSClient
-from core.aggressive import apply_aggressive_mode
 from core.alert_manager import AlertManager
-from core.config import load_config
 from core.config_manager import ConfigManager
 from core.listing_detector import ListingDetector
 from core.models import AlertLevel, Market, ScoreBreakdown
@@ -842,9 +840,7 @@ def main() -> None:
     parser.add_argument("--aggressive", action="store_true", help="妖币激进模式")
     args = parser.parse_args()
 
-    config = load_config(args.config)
-    if args.aggressive:
-        config = apply_aggressive_mode({**config, "aggressive_mode": {**config.get("aggressive_mode", {}), "enabled": True}})
+    config = ConfigManager(args.config, aggressive_cli=args.aggressive).get_effective()
 
     monitor = LiveMonitor(config, aggressive=args.aggressive, config_path=args.config)
     try:

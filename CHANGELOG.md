@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-14 — 策略参数禁止在线修改，只能走 PR + 回测门禁
+
+- Dashboard「策略」页只保留风控 / 运维开关可在线修改：手动暂停开仓、账户熔断阈值、合约初始本金、Upbit 监控 / 推送 / 兜底通道。其余开平仓、评分、仓位、止盈止损参数改为只读，`PATCH /api/strategy/config` 返回 403。
+- 在线修改不再写 `config.yaml`，改写 `data/config_overrides.yaml`（只认白名单键），部署时 `git reset --hard` 不会再冲掉；`config.yaml` 始终与仓库一致，回测测的就是线上跑的。
+- 新增「手动暂停开仓」紧急刹车（`trading.circuit_breaker.manual_pause`），不受熔断总开关影响；顶栏显示「已暂停开仓」。
+- monitor 启动时即读取在线覆盖，monitor / api 两个进程通过文件变更互相热加载。
+
+---
+
 ## 2026-12-14 — 账户级熔断
 
 - 新增 `trading.circuit_breaker`：当日（北京时间）已实现亏损达到 `daily_loss_limit_usdt`（默认 50U）后，暂停自动开仓到次日 0 点；连续 `max_consecutive_losses`（默认 4）笔亏损平仓后，暂停 `pause_hours`（默认 6）小时，恢复后重新计数。

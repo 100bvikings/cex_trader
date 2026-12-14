@@ -405,6 +405,8 @@ trading:
   exchange_baseline_usdt: 5000
   # 账户级熔断：只暂停自动开仓，不平仓、不拦手动开仓
   circuit_breaker:
+    # 紧急刹车：开启后立即暂停所有自动开仓（不受 enabled 影响），在 Dashboard「策略」页切换
+    manual_pause: false
     enabled: true
     # 北京时间当日已实现亏损达到该值 → 暂停到次日 0 点（约为 5000U 基准的 1%）
     daily_loss_limit_usdt: 50

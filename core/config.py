@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 
-def _load_dotenv() -> None:
+def load_dotenv() -> None:
     env_path = Path(__file__).resolve().parent.parent / ".env"
     if not env_path.exists():
         return
@@ -101,7 +101,7 @@ def apply_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config(path: Path | str | None = None) -> dict[str, Any]:
-    _load_dotenv()
+    load_dotenv()
     if path is None:
         path = Path(__file__).resolve().parent.parent / "config.yaml"
     with Path(path).open(encoding="utf-8") as f:
