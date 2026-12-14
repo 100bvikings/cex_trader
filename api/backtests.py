@@ -44,6 +44,11 @@ def _summary(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def current_backtest() -> dict[str, Any] | None:
+    records = _load_all()
+    return records[0] if records else None
+
+
 def list_backtests() -> dict[str, Any]:
     records = _load_all()
     gate: dict[str, Any] = {}

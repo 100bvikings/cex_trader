@@ -13,20 +13,12 @@ import {
 import StatCard from "@/components/StatCard";
 import { apiFetch } from "@/lib/api";
 import { displaySymbol, fmtShortTime, fmtTime } from "@/lib/format";
+import { pnlClass, signed, typeLabel, type TripMetrics } from "@/lib/strategy";
 
-type Metrics = {
-  trades: number;
-  wins: number;
-  losses: number;
-  win_rate: number;
-  net_pnl_usdt: number;
+type Metrics = TripMetrics & {
   return_pct: number;
-  profit_factor: number | null;
-  avg_win_usdt: number;
-  avg_loss_usdt: number;
   fees_usdt: number;
   funding_usdt: number;
-  avg_hold_hours: number;
   max_drawdown_pct?: number;
   final_equity_usdt?: number;
 };
@@ -94,39 +86,6 @@ const STATUS: Record<Verdict["status"], { label: string; cls: string }> = {
   rejected: { label: "未提升 · 禁止合并", cls: "bg-bn-red/15 text-bn-red ring-bn-red/35" },
   rebaseline: { label: "基线重建 · 需审阅", cls: "bg-orange-500/15 text-orange-400 ring-orange-500/30" },
 };
-
-const TYPE_LABEL: Record<string, string> = {
-  FUT_TECH_LONG: "技术共振多",
-  FUT_TECH_SHORT: "技术共振空",
-  FUT_SCALP_REBOUND: "急跌反弹多",
-  FUT_SCALP_EXHAUST: "急拉回撤空",
-  FUT_STOP_LOSS: "止损",
-  FUT_BREAKEVEN_STOP: "保本止损",
-  FUT_STALE_ENTRY_EXIT: "久不盈利离场",
-  FUT_CORE_TREND_EXIT: "底仓趋势失效",
-  FUT_MA_INVALIDATION: "均线失效",
-  FUT_TRAILING_STOP: "移动止盈",
-  FUT_TIME_STOP: "超时平仓",
-  FUT_TAKE_PROFIT: "止盈",
-  FUT_PARTIAL_TAKE_PROFIT: "分批止盈",
-  FUT_SPIKE_SCALP: "脉冲止盈",
-  FUT_REPLACE_SLOT: "满仓替换",
-  FUT_BACKTEST_END: "回测结束平仓",
-  LONG: "做多",
-  SHORT: "做空",
-};
-
-function typeLabel(t: string) {
-  return TYPE_LABEL[t] || t;
-}
-
-function signed(n: number, digits = 2) {
-  return `${n >= 0 ? "+" : ""}${n.toFixed(digits)}`;
-}
-
-function pnlClass(n: number) {
-  return n > 0 ? "text-bn-green" : n < 0 ? "text-bn-red" : "text-bn-muted";
-}
 
 function StatusBadge({ status }: { status: Verdict["status"] }) {
   const s = STATUS[status] || STATUS.unchanged;

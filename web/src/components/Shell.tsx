@@ -23,6 +23,7 @@ const nav = [
   { href: "/trades", label: "交易" },
   { href: "/reports", label: "报表" },
   { href: "/strategy", label: "策略" },
+  { href: "/strategy-analysis", label: "策略分析" },
   { href: "/backtest", label: "回测" },
 ];
 
@@ -138,7 +139,7 @@ function AppHeader({
         <div className="flex min-w-0 items-center gap-3 md:gap-8">
           <button
             type="button"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-bn-border text-bn-text md:hidden"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-bn-border text-bn-text xl:hidden"
             aria-label={menuOpen ? "关闭菜单" : "打开菜单"}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
@@ -179,7 +180,7 @@ function AppHeader({
               {manualPause ? "已暂停开仓" : "熔断中"}
             </Link>
           )}
-          <nav className="hidden gap-1 md:flex">
+          <nav className="hidden gap-1 whitespace-nowrap xl:flex">
             {nav.map((item) => (
               <Link
                 key={item.href}
@@ -215,7 +216,7 @@ function AppHeader({
 
       {/* iPhone / 窄屏：横向可滑导航 */}
       <nav
-        className="mobile-nav-scroll flex gap-2 overflow-x-auto px-4 pb-2 md:hidden"
+        className="mobile-nav-scroll flex gap-2 overflow-x-auto px-4 pb-2 xl:hidden"
         aria-label="主导航"
       >
         {nav.map((item) => (
@@ -235,7 +236,7 @@ function AppHeader({
 
       {/* 抽屉菜单（补充入口） */}
       {menuOpen && (
-        <div className="md:hidden">
+        <div className="xl:hidden">
           <button
             type="button"
             className="fixed inset-0 z-40 bg-black/50"
