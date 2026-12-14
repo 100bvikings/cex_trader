@@ -763,10 +763,13 @@ class OpenFlowService:
             logger.debug("short confirm hints %s failed: %s", symbol, exc)
             return None, False
 
-    async def maybe_open_short_exhaustion(self, symbol: str, price: float) -> None:
+    async def maybe_open_short_exhaustion(
+        self, symbol: str, price: float, *, signal_time: datetime | None = None
+    ) -> None:
         if not self._h.futures_paper.enabled or price <= 0:
             return
-        now = datetime.now(timezone.utc)
+        # 实盘用当前时间；回放传入历史时钟，与冷却 / 成交一致
+        now = signal_time or datetime.now(timezone.utc)
         update_pump_peak(self._h.state.futures_pump_store, symbol, price)
         # 回撤接近阈值时再拉 K 线打分，避免每个 ticker 打 API
         prev = self._h.state.futures_pump_store.get(symbol)

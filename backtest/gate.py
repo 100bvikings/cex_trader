@@ -89,24 +89,54 @@ def compare(
     new_pnl, old_pnl = float(metrics["net_pnl_usdt"]), float(base["net_pnl_usdt"])
     if gate.get("require_net_pnl_increase", True):
         if new_pnl > old_pnl:
-            reasons.append(f"净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，提升")
+            reasons.append(f"样本内净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，提升")
         else:
             ok = False
-            reasons.append(f"净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，未提升")
+            reasons.append(f"样本内净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，未提升")
     new_wr, old_wr = float(metrics["win_rate"]), float(base["win_rate"])
     if gate.get("require_win_rate_increase", False):
         if new_wr > old_wr:
-            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，提升")
+            reasons.append(f"样本内胜率 {old_wr:.2f}% → {new_wr:.2f}%，提升")
         else:
             ok = False
-            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，未提升")
+            reasons.append(f"样本内胜率 {old_wr:.2f}% → {new_wr:.2f}%，未提升")
     else:
         if new_wr >= old_wr:
-            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，未下降")
+            reasons.append(f"样本内胜率 {old_wr:.2f}% → {new_wr:.2f}%，未下降")
         else:
             ok = False
-            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，下降")
+            reasons.append(f"样本内胜率 {old_wr:.2f}% → {new_wr:.2f}%，下降")
     return ok, reasons, delta
+
+
+def _scorecard(result: dict[str, Any]) -> dict[str, Any]:
+    """策略对比优先用样本内；旧记录没有 metrics_is 时回退全样本。"""
+    return result.get("metrics_is") or result["metrics"]
+
+
+def check_oos(result: dict[str, Any], gate: dict[str, Any]) -> list[str]:
+    """样本外防过拟合门槛；未配置 holdout 时跳过。"""
+    oos_gate = gate.get("oos") or {}
+    metrics_oos = result.get("metrics_oos")
+    holdout = (result.get("diagnostics") or {}).get("holdout_months") or []
+    if not holdout or not metrics_oos:
+        return []
+    problems: list[str] = []
+    min_trades = int(oos_gate.get("min_trades", 0))
+    trades = int(metrics_oos.get("trades") or 0)
+    if trades < min_trades:
+        problems.append(f"样本外成交 {trades} 笔 < 最低 {min_trades} 笔")
+    min_pnl = oos_gate.get("min_net_pnl_usdt")
+    if min_pnl is not None and float(metrics_oos.get("net_pnl_usdt") or 0) < float(min_pnl):
+        problems.append(
+            f"样本外净盈利 {float(metrics_oos['net_pnl_usdt']):+.2f} U < 地板 {float(min_pnl):+.2f} U"
+        )
+    min_wr = oos_gate.get("min_win_rate")
+    if min_wr is not None and float(metrics_oos.get("win_rate") or 0) < float(min_wr):
+        problems.append(
+            f"样本外胜率 {float(metrics_oos['win_rate']):.2f}% < 下限 {float(min_wr):.2f}%"
+        )
+    return problems
 
 
 def evaluate(
@@ -114,6 +144,9 @@ def evaluate(
 ) -> dict[str, Any]:
     gate = spec.get("gate") or {}
     if baseline is None:
+        problems = check_oos(result, gate)
+        if problems:
+            return {"status": "rejected", "reasons": ["尚无基线，但样本外未达标"] + problems, "delta": None}
         return {"status": "bootstrap", "reasons": ["尚无基线，本次结果作为首个基线"], "delta": None}
     base_res = baseline["result"]
     rebase: list[str] = []
@@ -129,11 +162,18 @@ def evaluate(
         if count < minimum:
             rebase.append(f"重建基线成交 {count} 笔 < 最低 {minimum} 笔，样本不足")
             return {"status": "rejected", "reasons": rebase, "delta": None}
+        oos_problems = check_oos(result, gate)
+        if oos_problems:
+            return {"status": "rejected", "reasons": rebase + oos_problems, "delta": None}
         rebase.append("新旧基线口径不同，不判定策略表现提升或下降，请人工审阅")
         return {"status": "rebaseline", "reasons": rebase, "delta": None}
     if base_res.get("trades_hash") == result.get("trades_hash"):
         return {"status": "unchanged", "reasons": ["回测成交明细与基线完全一致"], "delta": None}
-    ok, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
+    ok, reasons, delta = compare(_scorecard(result), _scorecard(base_res), gate)
+    oos_problems = check_oos(result, gate)
+    if oos_problems:
+        ok = False
+        reasons = reasons + oos_problems
     return {"status": "improved" if ok else "rejected", "reasons": reasons, "delta": delta}
 
 
@@ -185,6 +225,7 @@ def build_record(
         "dataset": {
             "months": list(ds["months"]),
             "warmup_months": list(ds.get("warmup_months") or []),
+            "holdout_months": list(ds.get("holdout_months") or []),
             "interval": ds["interval"],
             "symbols": len(ds["symbols"]),
         },
@@ -213,7 +254,9 @@ def format_summary(
     extra: list[str] | None = None,
 ) -> str:
     m = result["metrics"]
-    b = baseline["result"]["metrics"] if baseline and verdict["status"] != "rebaseline" else None
+    m_is = result.get("metrics_is") or m
+    m_oos = result.get("metrics_oos")
+    b = _scorecard(baseline["result"]) if baseline and verdict["status"] != "rebaseline" else None
     status = verdict["status"]
     icon = "✅" if status in PASS_STATUSES else "❌"
     lines = [f"## {icon} 回测门禁：{STATUS_LABEL.get(status, status)}", ""]
@@ -221,12 +264,18 @@ def format_summary(
         lines.append(f"- {r}")
     for r in extra or []:
         lines.append(f"- {r}")
-    lines += ["", "| 指标 | 基线 | 本次 |", "|---|---:|---:|"]
+    lines += ["", "| 指标 | 基线(样本内) | 本次样本内 | 全样本 | 样本外 |", "|---|---:|---:|---:|---:|"]
+
+    def cell(src: dict[str, Any] | None, key: str, fmt: str) -> str:
+        if not src or src.get(key) is None:
+            return "—"
+        return fmt.format(src[key])
 
     def row(label: str, key: str, fmt: str) -> None:
-        old = fmt.format(b[key]) if b and b.get(key) is not None else "—"
-        new = fmt.format(m[key]) if m.get(key) is not None else "—"
-        lines.append(f"| {label} | {old} | {new} |")
+        lines.append(
+            f"| {label} | {cell(b, key, fmt)} | {cell(m_is, key, fmt)} "
+            f"| {cell(m, key, fmt)} | {cell(m_oos, key, fmt)} |"
+        )
 
     row("成交笔数", "trades", "{}")
     row("胜率", "win_rate", "{:.2f}%")
@@ -241,9 +290,13 @@ def format_summary(
         lines += [
             "",
             f"波动达标 {diag['move_candidates']} 次 → 技术评估 {diag['technical_evaluations']} 次"
+            f" → 合成泵峰 {diag.get('synthetic_pumps', 0)} 次"
+            f" → 衰竭评估 {diag.get('exhaustion_evaluations', 0)} 次"
             f" → 成交 {m['trades']} 笔",
         ]
-        if diag["missing_funding_archives"]:
+        if diag.get("holdout_months"):
+            lines.append("样本外月份：" + "、".join(diag["holdout_months"]))
+        if diag.get("missing_funding_archives"):
             lines.append("未计入缺失的资金费归档：" + "、".join(diag["missing_funding_archives"]))
     lines += [
         "",

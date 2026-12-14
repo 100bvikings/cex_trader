@@ -190,6 +190,11 @@ def load_dataset(
     all_months = warmup + months
     if not months or any(_next_month(a) != b for a, b in zip(all_months, all_months[1:])):
         raise ValueError("预热及考核月份必须升序且连续")
+    holdout = list(ds.get("holdout_months") or [])
+    if holdout and (any(m not in months for m in holdout) or holdout != sorted(holdout)):
+        raise ValueError("holdout_months 必须是考核月份的有序子集")
+    if holdout and set(holdout) == set(months):
+        raise ValueError("holdout_months 不能覆盖全部考核月")
     syms = list(symbols or ds["symbols"])
     cache = Path(cache_dir or DEFAULT_CACHE_DIR)
     want_funding = bool((spec.get("simulation") or {}).get("funding", True))

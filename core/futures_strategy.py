@@ -405,8 +405,12 @@ def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bo
     """入场硬门槛：默认必须同时具备均线结构 + K 线形态。"""
     hits = ev.long_hits if side == "LONG" else ev.short_hits
     score = ev.long_score if side == "LONG" else ev.short_score
-    min_hits = float(tech.get("min_confluence", 2))
-    min_count = int(tech.get("min_signal_count", 2))
+    if side == "SHORT":
+        min_hits = float(tech.get("min_confluence_short", tech.get("min_confluence", 2)))
+        min_count = int(tech.get("min_signal_count_short", tech.get("min_signal_count", 2)))
+    else:
+        min_hits = float(tech.get("min_confluence", 2))
+        min_count = int(tech.get("min_signal_count", 2))
     if score < min_hits or len(hits) < min_count:
         return False
     require_both = bool(tech.get("require_ma_and_pattern", True))
