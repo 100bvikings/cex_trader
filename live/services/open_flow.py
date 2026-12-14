@@ -817,7 +817,8 @@ class OpenFlowService:
         quote_volume_24h: float | None = None,
         change_1m_pct: float = 0.0,
         change_5m_pct: float = 0.0,
-        ) -> None:
+        signal_time: datetime | None = None,
+    ) -> None:
         if not self._h.futures_paper.enabled or not technical_opens_enabled(self._h.config):
             return
         tech = self._h.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
@@ -839,7 +840,8 @@ class OpenFlowService:
         if abs(change_1m_pct) < min_move and abs(change_5m_pct) < min_move and not tracked:
             return
         cooldown = float(tech.get("cooldown_minutes", 45))
-        now = datetime.now(timezone.utc)
+        # 实盘使用当前时间；历史回放的冷却、熔断及成交共用同一个信号时钟。
+        now = signal_time or datetime.now(timezone.utc)
         last = self._h.state.futures_tech_last.get(symbol)
         if last and (now - last).total_seconds() < cooldown * 60:
             return

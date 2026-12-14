@@ -1,4 +1,4 @@
-"""门禁回测数据集：从 data.binance.vision 下载并校验 5m K 线与资金费率。"""
+"""门禁回测数据集：从 data.binance.vision 下载并校验分钟 K 线与资金费率。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from core.models import Candle
@@ -29,7 +30,7 @@ DEFAULT_CACHE_DIR = ROOT / "data" / "backtest_cache"
 @dataclass
 class SymbolData:
     symbol: str
-    candles: list[Candle]
+    candles: list[Candle] | np.ndarray
     funding: list[tuple[int, float]] = field(default_factory=list)
 
 
@@ -127,8 +128,15 @@ def _read_zip_rows(path: Path) -> list[list[str]]:
     return [r for r in rows if r]
 
 
-def _parse_klines(path: Path) -> list[Candle]:
-    return [Candle.from_kline(r) for r in _read_zip_rows(path)]
+def _parse_klines(path: Path) -> np.ndarray:
+    # 全年约 3900 万行。保留交易所前 11 列，避免为每根分钟线同时创建 Candle 和 list。
+    with zipfile.ZipFile(path) as zf, zf.open(zf.namelist()[0]) as raw:
+        if raw.peek(1)[:1].isdigit() is False:
+            raw.readline()
+        rows = np.loadtxt(raw, delimiter=",", usecols=range(11), ndmin=2)
+    if not len(rows) or not np.isfinite(rows).all() or (rows[:, 1:5] <= 0).any():
+        raise ValueError(f"无效行情：{path.name}")
+    return rows
 
 
 def _parse_funding(path: Path) -> list[tuple[int, float]]:
@@ -144,10 +152,14 @@ def load_dataset(
     spec = spec or load_spec()
     ds = spec["dataset"]
     base = str(ds.get("source", "https://data.binance.vision")).rstrip("/")
-    interval = str(ds.get("interval", "5m"))
+    interval = ds["interval"]
+    if interval != "1m":
+        raise ValueError("回测引擎 v2 要求 1m 原始 K 线")
     warmup = list(ds.get("warmup_months") or [])
     months = list(ds["months"])
     all_months = warmup + months
+    if not months or any(_next_month(a) != b for a, b in zip(all_months, all_months[1:])):
+        raise ValueError("预热及考核月份必须升序且连续")
     syms = list(symbols or ds["symbols"])
     cache = Path(cache_dir or DEFAULT_CACHE_DIR)
     want_funding = bool((spec.get("simulation") or {}).get("funding", True))
@@ -178,27 +190,23 @@ def load_dataset(
         results = list(pool.map(_run, jobs))
 
     checksums: dict[str, str] = {}
-    candles: dict[str, list[Candle]] = {s: [] for s in syms}
+    archives: dict[str, list[Path]] = {s: [] for s in syms}
     funding: dict[str, list[tuple[int, float]]] = {s: [] for s in syms}
     for kind, sym, dest, digest in sorted(results, key=lambda r: str(r[2])):
         checksums[dest.name] = digest
         if digest == "missing":
             continue
         if kind == "kline":
-            candles[sym].extend(_parse_klines(dest))
+            archives[sym].append(dest)
         else:
             funding[sym].extend(_parse_funding(dest))
 
     out: dict[str, SymbolData] = {}
     for sym in syms:
-        seen: set[int] = set()
-        cs = []
-        for c in sorted(candles[sym], key=lambda c: c.open_time):
-            if c.open_time in seen:
-                continue
-            seen.add(c.open_time)
-            cs.append(c)
-        out[sym] = SymbolData(sym, cs, sorted(funding[sym]))
+        rows = np.concatenate([_parse_klines(path) for path in archives[sym]])
+        if (np.diff(rows[:, 0]) <= 0).any() or (rows[:, 0] % 60_000 != 0).any():
+            raise ValueError(f"{sym} 分钟线时间重复、乱序或未对齐")
+        out[sym] = SymbolData(sym, rows, sorted(funding[sym]))
 
     return Dataset(
         spec=spec,
