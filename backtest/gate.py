@@ -1,0 +1,365 @@
+"""策略回测门禁。
+
+    python -m backtest.gate run                      # 只跑回测并与基线对比，不写文件
+    python -m backtest.gate record --title "收紧技术入场"  # 跑回测并写入 backtest/history/
+    python -m backtest.gate check --base-ref origin/main  # CI：校验 PR 是否满足合并条件
+
+规则：
+- 回测成交明细（trades_hash）与基线一致 → 策略行为未变，直接通过，无需记录。
+- 行为有变化 → PR 必须带一条与当前代码回测结果一致的记录，且净盈利 / 胜率满足 spec.yaml 的 gate。
+- 数据集、模拟参数或引擎版本变化 → 「基线重建」，通过但在 Dashboard 上醒目标出，需人工审阅。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backtest.dataset import load_dataset, load_spec, spec_hash  # noqa: E402
+
+HISTORY_DIR = ROOT / "backtest" / "history"
+HISTORY_REL = "backtest/history"
+PASS_STATUSES = {"bootstrap", "unchanged", "improved", "rebaseline"}
+STATUS_LABEL = {
+    "bootstrap": "首个基线",
+    "unchanged": "策略未变化",
+    "improved": "提升，可合并",
+    "rejected": "禁止合并",
+    "rebaseline": "基线重建（需人工审阅）",
+}
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def load_local_records() -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if not HISTORY_DIR.exists():
+        return out
+    for path in sorted(HISTORY_DIR.glob("*.json")):
+        with path.open(encoding="utf-8") as f:
+            out[path.name] = json.load(f)
+    return out
+
+
+def load_ref_records(ref: str) -> dict[str, dict[str, Any]]:
+    try:
+        names = _git("ls-tree", "--name-only", f"{ref}:{HISTORY_REL}").split()
+    except subprocess.CalledProcessError:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for name in names:
+        if name.endswith(".json"):
+            out[name] = json.loads(_git("show", f"{ref}:{HISTORY_REL}/{name}"))
+    return out
+
+
+def latest(records: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    if not records:
+        return None
+    return max(records.values(), key=lambda r: (r.get("created_at") or "", r.get("id") or ""))
+
+
+def compare(
+    metrics: dict[str, Any], base: dict[str, Any], gate: dict[str, Any]
+) -> tuple[bool, list[str], dict[str, Any]]:
+    delta = {
+        k: round(float(metrics.get(k) or 0) - float(base.get(k) or 0), 4)
+        for k in ("trades", "win_rate", "net_pnl_usdt", "max_drawdown_pct", "profit_factor")
+    }
+    reasons: list[str] = []
+    ok = True
+    min_trades = int(gate.get("min_trades", 0))
+    if int(metrics.get("trades") or 0) < min_trades:
+        ok = False
+        reasons.append(f"成交 {metrics.get('trades')} 笔 < 最低 {min_trades} 笔，样本不足")
+    new_pnl, old_pnl = float(metrics["net_pnl_usdt"]), float(base["net_pnl_usdt"])
+    if gate.get("require_net_pnl_increase", True):
+        if new_pnl > old_pnl:
+            reasons.append(f"净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，提升")
+        else:
+            ok = False
+            reasons.append(f"净盈利 {old_pnl:+.2f} → {new_pnl:+.2f} U，未提升")
+    new_wr, old_wr = float(metrics["win_rate"]), float(base["win_rate"])
+    if gate.get("require_win_rate_increase", False):
+        if new_wr > old_wr:
+            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，提升")
+        else:
+            ok = False
+            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，未提升")
+    else:
+        if new_wr >= old_wr:
+            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，未下降")
+        else:
+            ok = False
+            reasons.append(f"胜率 {old_wr:.2f}% → {new_wr:.2f}%，下降")
+    return ok, reasons, delta
+
+
+def evaluate(
+    result: dict[str, Any], baseline: dict[str, Any] | None, spec: dict[str, Any]
+) -> dict[str, Any]:
+    gate = spec.get("gate") or {}
+    if baseline is None:
+        return {"status": "bootstrap", "reasons": ["尚无基线，本次结果作为首个基线"], "delta": None}
+    base_res = baseline["result"]
+    rebase: list[str] = []
+    if baseline.get("spec_hash") != spec_hash(spec):
+        rebase.append("回测数据集或模拟参数（spec.yaml）已修改")
+    if int(base_res.get("engine_version") or 0) != int(result.get("engine_version") or 0):
+        rebase.append(
+            f"回测引擎版本 {base_res.get('engine_version')} → {result.get('engine_version')}"
+        )
+    if rebase:
+        _, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
+        return {"status": "rebaseline", "reasons": rebase + reasons, "delta": delta}
+    if base_res.get("trades_hash") == result.get("trades_hash"):
+        return {"status": "unchanged", "reasons": ["回测成交明细与基线完全一致"], "delta": None}
+    ok, reasons, delta = compare(result["metrics"], base_res["metrics"], gate)
+    return {"status": "improved" if ok else "rejected", "reasons": reasons, "delta": delta}
+
+
+def run_backtest(spec: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    from backtest.replay import run_replay
+
+    dataset = load_dataset(spec)
+    return run_replay(dataset), dataset
+
+
+def _slug(title: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()
+    return s[:40] or "change"
+
+
+def _git_info() -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    try:
+        info["branch"] = _git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        info["head_commit"] = _git("rev-parse", "HEAD").strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    return info
+
+
+def build_record(
+    *,
+    title: str,
+    description: str,
+    pr: int | None,
+    result: dict[str, Any],
+    dataset: Any,
+    spec: dict[str, Any],
+    baseline: dict[str, Any] | None,
+    verdict: dict[str, Any],
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    rid = f"{now.strftime('%Y%m%d-%H%M%S')}-{_slug(title)}"
+    ds = spec["dataset"]
+    return {
+        "id": rid,
+        "title": title,
+        "description": description,
+        "created_at": now.isoformat(timespec="seconds"),
+        "pr": pr,
+        **_git_info(),
+        "spec_hash": spec_hash(spec),
+        "dataset_id": dataset.dataset_id,
+        "dataset": {
+            "months": list(ds["months"]),
+            "warmup_months": list(ds.get("warmup_months") or []),
+            "interval": ds.get("interval", "5m"),
+            "symbols": len(ds["symbols"]),
+        },
+        "simulation": dict(spec.get("simulation") or {}),
+        "gate": dict(spec.get("gate") or {}),
+        "result": result,
+        "baseline": (
+            {
+                "id": baseline["id"],
+                "title": baseline.get("title"),
+                "metrics": baseline["result"]["metrics"],
+                "trades_hash": baseline["result"].get("trades_hash"),
+            }
+            if baseline
+            else None
+        ),
+        "verdict": verdict,
+    }
+
+
+def format_summary(
+    result: dict[str, Any],
+    baseline: dict[str, Any] | None,
+    verdict: dict[str, Any],
+    *,
+    extra: list[str] | None = None,
+) -> str:
+    m = result["metrics"]
+    b = baseline["result"]["metrics"] if baseline else None
+    status = verdict["status"]
+    icon = "✅" if status in PASS_STATUSES else "❌"
+    lines = [f"## {icon} 回测门禁：{STATUS_LABEL.get(status, status)}", ""]
+    for r in verdict.get("reasons") or []:
+        lines.append(f"- {r}")
+    for r in extra or []:
+        lines.append(f"- {r}")
+    lines += ["", "| 指标 | 基线 | 本次 |", "|---|---:|---:|"]
+
+    def row(label: str, key: str, fmt: str) -> None:
+        old = fmt.format(b[key]) if b and b.get(key) is not None else "—"
+        new = fmt.format(m[key]) if m.get(key) is not None else "—"
+        lines.append(f"| {label} | {old} | {new} |")
+
+    row("成交笔数", "trades", "{}")
+    row("胜率", "win_rate", "{:.2f}%")
+    row("净盈利 (U)", "net_pnl_usdt", "{:+.2f}")
+    row("收益率", "return_pct", "{:+.2f}%")
+    row("盈亏比 (PF)", "profit_factor", "{:.3f}")
+    row("最大回撤", "max_drawdown_pct", "{:.2f}%")
+    row("手续费+滑点 (U)", "fees_usdt", "{:.2f}")
+    row("资金费 (U)", "funding_usdt", "{:+.2f}")
+    lines += [
+        "",
+        f"基线：`{baseline['id']}`" if baseline else "基线：无",
+        f"成交指纹：`{result.get('trades_hash')}`",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _write_summary(path: str | None, text: str) -> None:
+    print(text)
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(text)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    spec = load_spec()
+    baseline = load_ref_records(args.base_ref) if args.base_ref else load_local_records()
+    base = latest(baseline)
+    result, _ = run_backtest(spec)
+    verdict = evaluate(result, base, spec)
+    print(format_summary(result, base, verdict))
+    if args.json:
+        Path(args.json).write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0 if verdict["status"] in PASS_STATUSES else 1
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    spec = load_spec()
+    base_records = load_ref_records(args.base_ref) if args.base_ref else {}
+    if not base_records:
+        print(f"[gate] 读不到 {args.base_ref} 上的记录，改用本地最新记录作为基线")
+        base_records = load_local_records()
+    base = latest(base_records)
+    result, dataset = run_backtest(spec)
+    verdict = evaluate(result, base, spec)
+    print(format_summary(result, base, verdict))
+    if verdict["status"] == "unchanged" and not args.force:
+        print("[gate] 策略行为未变化，无需新增记录。")
+        return 0
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    for name in sorted(set(load_local_records()) - set(base_records)):
+        (HISTORY_DIR / name).unlink()
+        print(f"[gate] 移除本分支旧记录 {name}")
+    record = build_record(
+        title=args.title,
+        description=args.description or "",
+        pr=args.pr,
+        result=result,
+        dataset=dataset,
+        spec=spec,
+        baseline=base,
+        verdict=verdict,
+    )
+    path = HISTORY_DIR / f"{record['id']}.json"
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"[gate] 已写入 {path.relative_to(ROOT)}，请与策略改动一起提交。")
+    return 0 if verdict["status"] in PASS_STATUSES else 1
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    spec = load_spec()
+    base_records = load_ref_records(args.base_ref)
+    head_records = load_local_records()
+    added = {k: v for k, v in head_records.items() if k not in base_records}
+    base = latest(base_records)
+    result, _ = run_backtest(spec)
+    verdict = evaluate(result, base, spec)
+    status = verdict["status"]
+    problems: list[str] = []
+    record = latest(added)
+    if status == "unchanged":
+        if added:
+            problems.append(
+                "策略行为与基线一致，无需回测记录；请删除 PR 新增的 "
+                + "、".join(f"`{n}`" for n in sorted(added))
+            )
+            verdict = {**verdict, "status": "rejected"}
+        _write_summary(args.summary, format_summary(result, base, verdict, extra=problems))
+        return 1 if problems else 0
+
+    hint = "请在合并最新 main 后运行 `python -m backtest.gate record --title \"改动说明\"` 并提交记录"
+    if len(added) > 1:
+        problems.append("PR 只能新增一条回测记录：" + "、".join(f"`{n}`" for n in sorted(added)))
+    if record is None:
+        problems.append(f"策略行为有变化，但 PR 没有新增回测记录。{hint}")
+    else:
+        if record["result"].get("trades_hash") != result.get("trades_hash"):
+            problems.append(
+                f"记录 `{record['id']}` 的成交指纹与 CI 回测结果不一致"
+                f"（{record['result'].get('trades_hash')} ≠ {result.get('trades_hash')}）。{hint}"
+            )
+        rec_base = (record.get("baseline") or {}).get("id")
+        if rec_base != (base or {}).get("id"):
+            problems.append(
+                f"记录对比的基线 `{rec_base}` 不是 main 上的最新基线 `{(base or {}).get('id')}`。{hint}"
+            )
+    passed = status in PASS_STATUSES and not problems
+    if problems:
+        verdict = {**verdict, "status": "rejected" if status != "rejected" else status}
+    _write_summary(args.summary, format_summary(result, base, verdict, extra=problems))
+    return 0 if passed else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m backtest.gate", description="策略回测门禁")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="跑回测并与基线对比（不写文件）")
+    p_run.add_argument("--base-ref", default=None, help="用该 git ref 上的最新记录作基线")
+    p_run.add_argument("--json", default=None, help="把完整结果写到该文件")
+    p_run.set_defaults(func=cmd_run)
+
+    p_rec = sub.add_parser("record", help="跑回测并写入 backtest/history/")
+    p_rec.add_argument("--title", required=True, help="这次策略调整的一句话说明")
+    p_rec.add_argument("--description", default="", help="补充说明")
+    p_rec.add_argument("--pr", type=int, default=None, help="关联 PR 编号")
+    p_rec.add_argument("--base-ref", default="origin/main", help="基线所在的 git ref")
+    p_rec.add_argument("--force", action="store_true", help="策略未变化也写记录")
+    p_rec.set_defaults(func=cmd_record)
+
+    p_chk = sub.add_parser("check", help="CI 门禁")
+    p_chk.add_argument("--base-ref", required=True)
+    p_chk.add_argument("--summary", default=None, help="追加 Markdown 摘要（GITHUB_STEP_SUMMARY）")
+    p_chk.set_defaults(func=cmd_check)
+
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

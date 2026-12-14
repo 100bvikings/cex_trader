@@ -17,6 +17,7 @@ from api.config_schema import STRATEGY_CONFIG_GROUPS, all_schema_keys
 from core.timezone_util import shanghai_today
 from api.auth import parse_ws_auth, verify_credentials
 from api.account import deposit_cash, list_wallets, transfer_wallets, withdraw_cash
+from api.backtests import get_backtest, list_backtests
 from api.chart_analysis import fetch_chart_klines_phase, fetch_chart_payload
 from api.proxy_writes import is_write_route, proxy_write_request
 from core.chart_cache import configure_chart_cache, get_chart_payload, get_symbol_meta, set_chart_payload, set_symbol_meta
@@ -820,6 +821,17 @@ def create_app(
     @app.get("/api/strategy/quant-strategies")
     async def strategy_quant_list():
         return list_quant_strategies()
+
+    @app.get("/api/backtests")
+    async def backtests_list():
+        return await asyncio.to_thread(list_backtests)
+
+    @app.get("/api/backtests/{record_id}")
+    async def backtests_detail(record_id: str):
+        rec = await asyncio.to_thread(get_backtest, record_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="backtest record not found")
+        return rec
 
     @app.get("/api/strategy/config")
     async def strategy_config_get():

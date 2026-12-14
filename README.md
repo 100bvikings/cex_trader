@@ -281,6 +281,24 @@ docker compose run --rm monitor backtest sweep \
 回测报告：`data/backtest_reports/`  
 数据库：`data/trades.db`
 
+### 策略回测门禁（合并前强制）
+
+改动策略代码或 `config.yaml` 的 PR，必须在固定考卷上回测并有提升才能合并（CI 检查「回测门禁」）。考卷与规则见 `backtest/spec.yaml`：2026-06 ~ 2026-11、68 个 USDT-M 永续的 5m 行情，直接回放实盘的合约技术面开仓、巡检平仓与纸面撮合代码。
+
+```bash
+# 只跑回测，与 main 上的最新基线对比（首次运行会下载约 160MB 历史数据到 data/backtest_cache/）
+python -m backtest.gate run --base-ref origin/main
+
+# 策略行为有变化时：合并最新 main 后生成记录，并与改动一起提交
+python -m backtest.gate record --title "收紧技术入场" --description "为什么这么改"
+```
+
+- 回测成交明细与基线完全一致 → 视为策略未变化，直接通过，不需要记录。
+- 行为有变化 → PR 必须带 `backtest/history/` 下的一条新记录，且净盈利提升、胜率不下降、成交不少于 15 笔。
+- 修改 `spec.yaml` 或回测引擎版本 → 标记为「基线重建」，需人工审阅。
+- 所有记录在 Dashboard 顶部导航「回测」页展示。
+- Dashboard「策略」页的在线参数修改不经过 PR，不受门禁约束。
+
 ### 数据分析
 
 ```bash
