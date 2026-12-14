@@ -440,13 +440,14 @@ trading:
     rebound_long:
       enabled: true
       lookback_bars: 6
-      min_drop_pct: 7
+      # v3：5 笔里胜率 40%，抬跌幅门槛并减小仓位
+      min_drop_pct: 9
       patterns:
       - hammer
       - long_lower_shadow
       min_lower_shadow_body_ratio: 2.5
       max_hold_hours: 4
-      size_mult: 0.45
+      size_mult: 0.35
     # v2 基线 FUT_SCALP_EXHAUST 净亏且 PF<1；改由泵后衰竭/打分跟空路径覆盖
     exhaustion_short:
       enabled: false
@@ -466,11 +467,12 @@ trading:
       盈利分批锁定中段；硬止损按 ROE 早砍，禁止深亏拖延。
     mid_trend:
       enabled: true
-      min_htf_bars_in_trend: 3
-      max_extension_from_ma_pct: 3.5
+      # v3 基线：多笔 TECH_LONG 开仓后数分钟止损 → 要求趋势更成熟、少追延伸段
+      min_htf_bars_in_trend: 4
+      max_extension_from_ma_pct: 2.8
       swing_lookback: 24
       min_swing_progress_pct: 22
-      max_swing_progress_pct: 72
+      max_swing_progress_pct: 65
     futures:
       style: short_term
       # 止损按保证金收益率：5% ROE ÷ 5x ≈ 价格 1%（今日深亏多因价止损过宽）
@@ -485,7 +487,7 @@ trading:
       # 峰值浮盈达标后，即使尚未分批，回到成本附近也平仓（防赢家变输家）
       breakeven_after_peak:
         enabled: true
-        arm_peak_pnl_pct: 1.2
+        arm_peak_pnl_pct: 1.0
         buffer_pct: 0.15
       take_profit_ladder:
         enabled: true
@@ -516,17 +518,17 @@ trading:
       # 开仓后一段时间峰值几乎未红 → 时间止损
       stale_entry_exit:
         enabled: true
-        max_minutes: 40
+        max_minutes: 28
         min_peak_pnl_pct: 0.5
         close_pct: 100
       # 泵跟多追高过滤：更早视为「结尾」
       chase_entry:
         enabled: true
-        rsi_reduce: 70
-        size_mult_hot: 0.35
-        rsi_skip: 76
-        change_1h_reduce: 6
-        change_1h_skip: 12
+        rsi_reduce: 68
+        size_mult_hot: 0.3
+        rsi_skip: 72
+        change_1h_reduce: 5
+        change_1h_skip: 10
     sector_rotation:
       enabled: true
       top_n_sectors: 2
@@ -576,24 +578,24 @@ trading:
         alert_levels:
         - A
         - S
-        min_score: 85
+        # 告警跟多：抬分减少追高假突破
+        min_score: 88
       short:
         enabled: true
-        # alert_follow：泵后回撤按 short 分开空（对称做多打分跟单）
-        # exhaustion：仅看回撤幅度；technical：4h/1h 结构空
+        # v4 告警重建：PUMP 跟多为正；SHORT_SCORE_FOLLOW 182 笔胜率~25% 净亏~-310U
+        # → 暂关打分跟空/衰竭空，只留技术共振空；能力与回放路径仍保留，调参后再开
+        # alert_follow：泵后回撤按 short 分开空；exhaustion：仅看回撤幅度
         modes:
-        - alert_follow
         - technical
-        - exhaustion
         mode: technical
         pump_alert_types:
         - PUMP_USDT_M
         - RESONANCE
         pump_lookback_hours: 12
-        min_pump_score: 72
-        # 对称做多 min_score：回撤达标后 short_score 达此值才开空
-        min_score: 80
-        pullback_pct: 8
+        min_pump_score: 88
+        # 对称做多 min_score：回撤达标后 short_score 达此值才开空（重新启用时的默认）
+        min_score: 92
+        pullback_pct: 14
         exhaustion_require_min_score: true
     technical:
       enabled: true

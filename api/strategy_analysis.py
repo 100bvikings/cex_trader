@@ -123,11 +123,21 @@ def build_strategy_analysis(db: Database, days: int, *, now: datetime | None = N
         result = baseline["result"]
         summary = {"metrics": _metrics(result["metrics"])}
         for key in ("by_entry_type", "by_side", "by_exit_type"):
-            summary[key] = {k: _metrics(v) for k, v in result[key].items()}
+            summary[key] = {k: _metrics(v) for k, v in result.get(key, {}).items()}
+        if result.get("metrics_is"):
+            summary["metrics_is"] = _metrics(result["metrics_is"])
+        if result.get("metrics_oos"):
+            summary["metrics_oos"] = _metrics(result["metrics_oos"])
         # 当前门禁数据集仅含币安 USDT-M 行情。
         summary["by_source"] = {"binance_market": summary["metrics"]} if summary["metrics"]["trades"] else {}
         books["backtest"] = summary
-        reference = {"id": baseline["id"], "months": baseline["dataset"]["months"]}
+        ds = baseline.get("dataset") or {}
+        reference = {
+            "id": baseline["id"],
+            "months": ds.get("months"),
+            "holdout_months": ds.get("holdout_months")
+            or (result.get("diagnostics") or {}).get("holdout_months"),
+        }
     return {
         "start": start.date().isoformat() if start else None,
         "end": now.date().isoformat(),

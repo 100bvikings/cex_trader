@@ -67,6 +67,7 @@ SPEC = {
         "initial_balance_usdt": 2000,
         "slippage_bps": 5,
         "funding": True,
+        "replay_alerts": False,
         "synthetic_pump": False,
     },
     "gate": {
@@ -289,6 +290,35 @@ def test_short_confluence_threshold() -> None:
     assert _side_ready(ev, "SHORT", tech)
 
 
+def test_replay_alerts_uses_scoring_engine() -> None:
+    # 评分需要 >=20 根 4h 线；泵段前至少预留 20*240 分钟
+    cs = _candles(5500, base=100, step=0.0)
+    pump0 = 5000
+    for i in range(pump0, pump0 + 100):
+        cs[i].close = 100 + (i - pump0) * 0.8
+        cs[i].high = cs[i].close + 1
+        cs[i].open = cs[i].close - 0.5
+        cs[i].quote_volume = 5_000_000
+    ds = _dataset(cs)
+    ds.spec = copy.deepcopy(SPEC)
+    ds.spec["simulation"]["replay_alerts"] = True
+    ds.eval_start_ms = cs[pump0].open_time
+    ds.eval_end_ms = cs[pump0 + 150].close_time + 1
+    cfg = load_strategy_config()
+    cfg["trading"]["futures_paper"]["technical"].update(
+        enabled=True, min_move_pct=2, cooldown_minutes=1, min_quote_volume_24h=1
+    )
+    cfg["trading"]["futures_paper"]["open_triggers"]["long"]["min_score"] = 50
+    cfg["trading"]["futures_paper"]["open_triggers"]["short"]["min_pump_score"] = 40
+    cfg["scoring"]["alert_min_score"] = 40
+    cfg["scoring"]["strong_alert_min_score"] = 50
+    cfg["alerts"]["cooldown_minutes"] = 1
+    with patch("live.services.open_flow.intents_from_technical", return_value=[]):
+        rp = StrategyReplay(ds, config=cfg)
+        res = rp.run()
+    assert rp.move_candidates >= 1 and rp.alert_candidates >= 1
+    assert "alerts_emitted" in res["diagnostics"]
+
 def test_synthetic_pump_and_oos_split() -> None:
     cs = _candles(30, base=100)
     # 第 10 根制造 +13% 的 5 分钟涨幅，合成泵峰；其后回撤触发衰竭评估
@@ -407,6 +437,7 @@ if __name__ == "__main__":
     test_live_entry_and_historical_clock()
     test_window_boundary_keeps_state()
     test_short_confluence_threshold()
+    test_replay_alerts_uses_scoring_engine()
     test_synthetic_pump_and_oos_split()
     test_stop_fill_price()
     test_funding_settles_open_position()

@@ -28,6 +28,10 @@ def _load_all() -> list[dict[str, Any]]:
 
 def _summary(rec: dict[str, Any]) -> dict[str, Any]:
     result = rec.get("result") or {}
+    dataset = dict(rec.get("dataset") or {})
+    diagnostics = result.get("diagnostics") or {}
+    if not dataset.get("holdout_months") and diagnostics.get("holdout_months"):
+        dataset["holdout_months"] = list(diagnostics["holdout_months"])
     return {
         "id": rec.get("id"),
         "title": rec.get("title"),
@@ -36,8 +40,23 @@ def _summary(rec: dict[str, Any]) -> dict[str, Any]:
         "pr": rec.get("pr"),
         "branch": rec.get("branch"),
         "head_commit": rec.get("head_commit"),
-        "dataset": rec.get("dataset"),
+        "dataset": dataset,
         "metrics": result.get("metrics"),
+        "metrics_is": result.get("metrics_is"),
+        "metrics_oos": result.get("metrics_oos"),
+        "diagnostics": {
+            k: diagnostics[k]
+            for k in (
+                "holdout_months",
+                "move_candidates",
+                "technical_evaluations",
+                "alert_candidates",
+                "alerts_emitted",
+                "exhaustion_evaluations",
+            )
+            if k in diagnostics
+        }
+        or None,
         "baseline": rec.get("baseline"),
         "verdict": rec.get("verdict"),
         "trades_hash": result.get("trades_hash"),
