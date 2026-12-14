@@ -13,7 +13,7 @@ Spot + USDT-M 监控、六维度评分、模拟盘、回测、Telegram 告警。
 | 持仓巡检 | **1h K 线** | 每 15s 扫描，止盈/止损按 1h 收盘价 |
 | 账户熔断 | 已实现盈亏 | 当日（北京时间）亏损 ≥ 50U 暂停开仓到次日 0 点；连续 4 笔亏损暂停 6 小时；触发时发 Telegram，Dashboard 顶栏显示「熔断中」。只拦新开仓，不影响止损/止盈 |
 
-配置：`config.yaml` → `trading.buy_triggers.require_1h_confirm`、`runtime.position_patrol_kline_interval`、`trading.circuit_breaker`（也可在 Dashboard「策略」页修改）。
+配置：`config.yaml` → `trading.buy_triggers.require_1h_confirm`、`runtime.position_patrol_kline_interval`、`trading.circuit_breaker`（熔断阈值和「手动暂停开仓」可在 Dashboard「策略」页在线修改）。
 
 ---
 
@@ -298,7 +298,7 @@ python -m backtest.gate record --title "收紧技术入场" --description "为�
 - 行为有变化 → PR 必须带 `backtest/history/` 下的一条新记录，且净盈利提升、胜率不下降、成交不少于 15 笔。
 - 修改 `spec.yaml` 或回测引擎版本 → 标记为「基线重建」，需人工审阅。
 - 所有记录在 Dashboard 顶部导航「回测」页展示。
-- Dashboard「策略」页的在线参数修改不经过 PR，不受门禁约束。
+- Dashboard「策略」页里策略参数只读，在线只能改风控 / 运维开关（手动暂停开仓、账户熔断阈值、合约初始本金、Upbit 监控与推送），白名单见 `core/config_manager.py` 的 `ONLINE_EDITABLE_KEYS`。这些修改写入 `data/config_overrides.yaml`，部署不会覆盖。
 
 ### 数据分析
 
@@ -385,7 +385,8 @@ Chat ID：Telegram `@userinfobot`，或 `https://api.telegram.org/bot<TOKEN>/get
 
 | 文件 | 说明 |
 |------|------|
-| `config.yaml` | 主配置（挂载进容器，修改后 `restart` 生效） |
+| `config.yaml` | 主配置（挂载进容器，修改后 `restart` 生效；策略参数改动需走 PR + 回测门禁） |
+| `data/config_overrides.yaml` | Dashboard 在线修改的风控 / 运维开关，叠加在 `config.yaml` 之上 |
 | `.env` | Telegram 密钥与启动参数 |
 | `data/trades.db` | SQLite 交易/告警记录 |
 | `data/backtest_reports/` | 回测报告 |

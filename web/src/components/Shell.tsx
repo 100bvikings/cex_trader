@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import { VenueProvider } from "@/context/VenueContext";
 import VenueSelector from "@/components/VenueSelector";
 
+export const BREAKER_REFRESH_EVENT = "circuit-breaker:refresh";
+
 const nav = [
   { href: "/", label: "总览" },
   { href: "/market", label: "行情" },
@@ -62,7 +64,12 @@ function AppHeader({
     live: boolean;
   } | null>(null);
 
-  const [breaker, setBreaker] = useState<{ tripped: boolean; reason: string } | null>(null);
+  const [breaker, setBreaker] = useState<{
+    tripped: boolean;
+    kind: string | null;
+    reason: string;
+  } | null>(null);
+  const manualPause = breaker?.kind === "manual";
 
   useEffect(() => {
     setMenuOpen(false);
@@ -73,7 +80,9 @@ function AppHeader({
     const load = () => {
       hydrateAuthFromStorage();
       if (!isAuthed()) return;
-      apiFetchSafe<{ tripped: boolean; reason: string }>("/api/risk/circuit-breaker")
+      apiFetchSafe<{ tripped: boolean; kind: string | null; reason: string }>(
+        "/api/risk/circuit-breaker"
+      )
         .then((res) => {
           if (!cancelled) setBreaker(res);
         })
@@ -81,9 +90,11 @@ function AppHeader({
     };
     load();
     const t = setInterval(load, 60_000);
+    window.addEventListener(BREAKER_REFRESH_EVENT, load);
     return () => {
       cancelled = true;
       clearInterval(t);
+      window.removeEventListener(BREAKER_REFRESH_EVENT, load);
     };
   }, []);
 
@@ -165,7 +176,7 @@ function AppHeader({
               title={breaker.reason}
               className="shrink-0 rounded bg-bn-red/15 px-1.5 py-0.5 text-[10px] font-medium text-bn-red ring-1 ring-bn-red/40 sm:text-xs"
             >
-              熔断中
+              {manualPause ? "已暂停开仓" : "熔断中"}
             </Link>
           )}
           <nav className="hidden gap-1 md:flex">
@@ -198,7 +209,7 @@ function AppHeader({
 
       {breaker?.tripped && (
         <div className="border-t border-bn-red/30 bg-bn-red/10 px-4 py-1.5 text-center text-xs text-bn-red">
-          账户熔断：{breaker.reason}
+          {manualPause ? "暂停开仓" : "账户熔断"}：{breaker.reason}
         </div>
       )}
 

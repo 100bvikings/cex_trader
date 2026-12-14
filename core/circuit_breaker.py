@@ -108,6 +108,11 @@ def evaluate_breaker(
             "pause_hours": pause_hours,
         },
     )
+    if cfg.get("manual_pause", False):
+        status.tripped = True
+        status.kind = "manual"
+        status.reason = "已在 Dashboard 手动暂停自动开仓，关闭「手动暂停开仓」后恢复"
+        return status
     if not status.enabled:
         return status
 

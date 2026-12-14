@@ -856,6 +856,7 @@ def create_app(
             "values": values,
             "aggressive_mode": aggressive,
             "config_path": str(_config_manager.path),
+            "overrides_path": str(_config_manager.overrides_path),
             "last_reload_at": _config_manager.last_reload_at,
         }
 
@@ -881,8 +882,13 @@ def create_app(
             key = str(item["key"])
             if key not in allowed:
                 raise HTTPException(status_code=400, detail=f"key not editable: {key}")
-            value = item["value"]
             field = schema_by_key[key]
+            if field["locked"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"「{field['label']}」是策略参数，只能修改 config.yaml 提 PR，并通过回测门禁后合并",
+                )
+            value = item["value"]
             ftype = field.get("type", "number")
             if ftype == "number":
                 value = float(value)
