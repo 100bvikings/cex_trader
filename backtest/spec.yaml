@@ -103,6 +103,10 @@ simulation:
   slippage_bps: 5
   # 资金费按归档里的真实费率结算
   funding: true
+  # 无历史告警归档时，默认不合成泵峰开空（试用会大量假空单）。单元测试可打开。
+  synthetic_pump: false
+  synthetic_pump_move_pct: 12
+  synthetic_pump_base_score: 80
 
 gate:
   # 净盈利必须严格提升（只看样本内 metrics_is）

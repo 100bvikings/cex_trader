@@ -20,7 +20,6 @@ from backtest.dataset import Dataset, SymbolData, _parse_klines, spec_hash  # no
 from backtest.gate import check_oos, cmd_check, evaluate  # noqa: E402
 from backtest.replay import (  # noqa: E402
     BAR_MS,
-    SYNTHETIC_PUMP_MOVE_PCT,
     StrategyReplay,
     SymbolSeries,
     _stop_fill_price,
@@ -64,7 +63,12 @@ SPEC = {
         "symbols": ["TESTUSDT"],
         "interval": "1m",
     },
-    "simulation": {"initial_balance_usdt": 2000, "slippage_bps": 5, "funding": True},
+    "simulation": {
+        "initial_balance_usdt": 2000,
+        "slippage_bps": 5,
+        "funding": True,
+        "synthetic_pump": False,
+    },
     "gate": {
         "require_net_pnl_increase": True,
         "require_win_rate_increase": False,
@@ -287,14 +291,17 @@ def test_short_confluence_threshold() -> None:
 
 def test_synthetic_pump_and_oos_split() -> None:
     cs = _candles(30, base=100)
-    # 第 10 根制造 +6% 的 5 分钟涨幅，合成泵峰；其后回撤触发衰竭评估
-    for i, px in enumerate([100, 101, 102, 103, 104, 106]):
+    # 第 10 根制造 +13% 的 5 分钟涨幅，合成泵峰；其后回撤触发衰竭评估
+    for i, px in enumerate([100, 102, 104, 106, 108, 113]):
         cs[5 + i].close = px
         cs[5 + i].high = px
     for i in range(12, 20):
         cs[i].close = 96
         cs[i].low = 95
     ds = _dataset(cs)
+    ds.spec = copy.deepcopy(SPEC)
+    ds.spec["simulation"]["synthetic_pump"] = True
+    ds.spec["simulation"]["synthetic_pump_move_pct"] = 12
     cfg = {
         "trading": {
             "futures_paper": {
@@ -303,7 +310,7 @@ def test_synthetic_pump_and_oos_split() -> None:
                     "long": {"enabled": False, "modes": []},
                     "short": {
                         "enabled": True,
-                        "modes": ["exhaustion"],
+                        "modes": ["alert_follow", "exhaustion"],
                         "pullback_pct": 5,
                         "min_pump_score": 50,
                         "pump_lookback_hours": 12,
@@ -325,6 +332,10 @@ def test_synthetic_pump_and_oos_split() -> None:
     assert res["metrics_oos"] is not None
     # 开仓月按上海时区；合成数据落在 2026-06，应计入样本外
     assert res["metrics"]["trades"] == res["metrics_oos"]["trades"]
+    # 合成分场景下应去掉 alert_follow，避免打分跟空滥开
+    assert "alert_follow" not in (
+        rp.config["trading"]["futures_paper"]["open_triggers"]["short"]["modes"]
+    )
 
 
 def test_gate_oos_floor() -> None:

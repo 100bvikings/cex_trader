@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-14 — 样本外门禁 + 收紧亏损空头 + 泵后开空回放能力
+
+- 考卷最近 12 个月标为 holdout：策略对比看样本内，样本外另有最低成交 / 净盈亏地板 / 胜率下限。
+- 关闭净亏的 `scalp_reversal.exhaustion_short`；`block_bottom_short=true`；技术共振空单独提高 `min_confluence_short` / `min_signal_count_short`。
+- 回测引擎 v3：`maybe_open_short_exhaustion` 支持历史时钟；`simulation.synthetic_pump` 可选合成泵峰（默认关，避免无告警分时滥开）。纸面 `order_no` 加序列防止同秒撞库。仍不回放真实告警跟多、上新、现货。
+
+---
+
 ## 2026-12-14 — 回测引擎 v2（分钟行情 + 两年考卷）
 
 - 原始行情由 5m 改为 1m；每分钟收盘计算滚动 1m / 5m 涨跌幅与 24h 成交额，达标后直接调用实盘 `maybe_open_futures_technical`（可选历史 `signal_time`），冷却 / 熔断 / 成交共用同一时钟。

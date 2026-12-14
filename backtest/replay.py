@@ -42,11 +42,8 @@ from trading.wallets import DualWalletLedger
 
 logger = logging.getLogger(__name__)
 
-# 模拟器语义（撮合、止损成交价、时间推进、覆盖路径）变化时递增；会触发「基线重建」
+# 模拟器语义（撮合、止损成交价、时间推进、样本外拆分）变化时递增；会触发「基线重建」
 ENGINE_VERSION = 3
-# 5 分钟涨幅达到该值时，用价格合成泵峰，驱动泵后开空（非真实告警分）
-SYNTHETIC_PUMP_MOVE_PCT = 5.0
-SYNTHETIC_PUMP_BASE_SCORE = 78.0
 
 BAR_MS = 60_000
 STOP_TYPES = {"FUT_STOP_LOSS", "FUT_BREAKEVEN_STOP"}
@@ -238,6 +235,14 @@ def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, An
     # 热点板块轮动依赖实时全市场涨幅，回放里不可得
     pm = cfg["trading"].setdefault("profit_management", {})
     pm.setdefault("sector_rotation", {})["enabled"] = False
+    # 合成泵峰没有真实告警分；若开启，去掉打分跟空，只保留幅度衰竭，避免滥开。
+    if bool(sim.get("synthetic_pump", False)):
+        short = fut.setdefault("open_triggers", {}).setdefault("short", {})
+        modes = [m for m in (short.get("modes") or []) if m != "alert_follow"]
+        if "exhaustion" not in modes:
+            modes.append("exhaustion")
+        short["modes"] = modes
+        short["exhaustion_require_min_score"] = False
     return cfg
 
 
@@ -321,16 +326,22 @@ class StrategyReplay:
         self.technical_evaluations = 0
         self.synthetic_pumps = 0
         self.exhaustion_evaluations = 0
+        self.synthetic_pump = bool(self.sim.get("synthetic_pump", False))
+        self.synthetic_pump_move_pct = float(self.sim.get("synthetic_pump_move_pct", 12))
+        self.synthetic_pump_base_score = float(self.sim.get("synthetic_pump_base_score", 80))
         self.equity_points: list[tuple[int, float]] = []
 
     # ---- 开仓 ----
     def _note_synthetic_pump(self, sym: str, price: float, chg5: float, now: datetime) -> None:
         """无历史告警归档时，用大幅上涨分钟近似泵峰，仅驱动开空路径。"""
-        if not short_pump_track_enabled(self.config):
+        if not self.synthetic_pump or not short_pump_track_enabled(self.config):
             return
-        if chg5 < SYNTHETIC_PUMP_MOVE_PCT or price <= 0:
+        if chg5 < self.synthetic_pump_move_pct or price <= 0:
             return
-        score = min(95.0, SYNTHETIC_PUMP_BASE_SCORE + (chg5 - SYNTHETIC_PUMP_MOVE_PCT) * 1.5)
+        score = min(
+            95.0,
+            self.synthetic_pump_base_score + (chg5 - self.synthetic_pump_move_pct) * 1.2,
+        )
         before = self.host.state.futures_pump_store.get(sym)
         note_pump_for_short(
             self.host.state.futures_pump_store,
@@ -346,7 +357,7 @@ class StrategyReplay:
             self.synthetic_pumps += 1
 
     def _maybe_exhaustion(self, sym: str, price: float, now: datetime) -> None:
-        if sym not in self.host.state.futures_pump_store:
+        if not self.synthetic_pump or sym not in self.host.state.futures_pump_store:
             return
         self.exhaustion_evaluations += 1
         self.loop.run_until_complete(
