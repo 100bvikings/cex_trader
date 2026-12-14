@@ -180,7 +180,7 @@ def build_record(
         "dataset": {
             "months": list(ds["months"]),
             "warmup_months": list(ds.get("warmup_months") or []),
-            "interval": ds.get("interval", "5m"),
+            "interval": ds["interval"],
             "symbols": len(ds["symbols"]),
         },
         "simulation": dict(spec.get("simulation") or {}),
@@ -306,10 +306,12 @@ def cmd_check(args: argparse.Namespace) -> int:
     head_records = load_local_records()
     added = {k: v for k, v in head_records.items() if k not in base_records}
     base = latest(base_records)
-    result, _ = run_backtest(spec)
+    result, dataset = run_backtest(spec)
     verdict = evaluate(result, base, spec)
     status = verdict["status"]
     problems: list[str] = []
+    if base and base["spec_hash"] == spec_hash(spec) and base["dataset_id"] != dataset.dataset_id:
+        problems.append("同一考卷的行情或资金费归档指纹发生变化，请核对数据并显式重建基线")
     record = latest(added)
     if status == "unchanged":
         if added:
@@ -317,6 +319,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 "策略行为与基线一致，无需回测记录；请删除 PR 新增的 "
                 + "、".join(f"`{n}`" for n in sorted(added))
             )
+        if problems:
             verdict = {**verdict, "status": "rejected"}
         _write_summary(args.summary, format_summary(result, base, verdict, extra=problems))
         return 1 if problems else 0
@@ -327,6 +330,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     if record is None:
         problems.append(f"策略行为有变化，但 PR 没有新增回测记录。{hint}")
     else:
+        if (
+            record.get("dataset_id") != dataset.dataset_id
+            or record.get("spec_hash") != spec_hash(spec)
+            or record["result"].get("engine_version") != result["engine_version"]
+            or record["result"].get("metrics") != result["metrics"]
+        ):
+            problems.append(f"记录 `{record['id']}` 的数据集、引擎版本或汇总指标与 CI 不一致。{hint}")
         if record["result"].get("trades_hash") != result.get("trades_hash"):
             problems.append(
                 f"记录 `{record['id']}` 的成交指纹与 CI 回测结果不一致"

@@ -131,7 +131,7 @@ def _read_zip_rows(path: Path) -> list[list[str]]:
 def _parse_klines(path: Path) -> np.ndarray:
     # 全年约 3900 万行。保留交易所前 11 列，避免为每根分钟线同时创建 Candle 和 list。
     with zipfile.ZipFile(path) as zf, zf.open(zf.namelist()[0]) as raw:
-        if raw.peek(1)[:1].isdigit() is False:
+        if raw.peek(10).startswith(b"open_time,"):
             raw.readline()
         rows = np.loadtxt(raw, delimiter=",", usecols=range(11), ndmin=2)
     if not len(rows) or not np.isfinite(rows).all() or (rows[:, 1:5] <= 0).any():
@@ -206,6 +206,8 @@ def load_dataset(
         rows = np.concatenate([_parse_klines(path) for path in archives[sym]])
         if (np.diff(rows[:, 0]) <= 0).any() or (rows[:, 0] % 60_000 != 0).any():
             raise ValueError(f"{sym} 分钟线时间重复、乱序或未对齐")
+        if (rows[:, 6] != rows[:, 0] + 59_999).any():
+            raise ValueError(f"{sym} 含非 1m 的 K 线")
         out[sym] = SymbolData(sym, rows, sorted(funding[sym]))
 
     return Dataset(

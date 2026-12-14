@@ -5,16 +5,19 @@ from __future__ import annotations
 
 import copy
 import sys
+import tempfile
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtest.dataset import Dataset, SymbolData, spec_hash  # noqa: E402
-from backtest.gate import evaluate  # noqa: E402
+from backtest.dataset import Dataset, SymbolData, _parse_klines, spec_hash  # noqa: E402
+from backtest.gate import cmd_check, evaluate  # noqa: E402
 from backtest.replay import (  # noqa: E402
     BAR_MS,
     StrategyReplay,
@@ -68,6 +71,17 @@ def _dataset(candles: list[Candle], funding: list[tuple[int, float]] | None = No
     )
 
 
+def test_minute_archive() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.zip"
+        for header in ("", "open_time,open,high,low,close,volume,close_time,quote_volume,count,buy,quote,ignore\n"):
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("test.csv", header + f"{T0},100,101,99,100,10,{T0+59999},1000000,5,5,500000,0\n")
+            rows = _parse_klines(path)
+            assert rows.shape == (1, 11)
+            assert Candle.from_kline(rows[0]).open_time == T0
+
+
 def test_forming_hour_candle() -> None:
     candles = _candles(300, step=1.0)
     candles[63].high = 9000  # 尚不可见
@@ -106,7 +120,7 @@ def test_minute_trigger_matches_ticker_samples() -> None:
     assert candidates == expected
     assert candidates[0][2] == 1442 and candidates[-1][3] < -2
     # 数据缺口不能拿两分钟前的收盘价充当一分钟前。
-    gap = SymbolSeries(SymbolData("TESTUSDT", [cs[1440], cs[1445]]))
+    gap = SymbolSeries(SymbolData("TESTUSDT", [cs[1440], cs[1442]]))
     assert not list(gap.candidates(start, end, 2.0))
 
 
@@ -224,7 +238,33 @@ def test_gate_rebaseline() -> None:
     assert evaluate(_result(BASE_M, "aaa"), base, SPEC)["status"] == "rebaseline"
 
 
+def test_gate_rechecks_archives_and_summary() -> None:
+    base = {**_record(BASE_M, "aaa"), "dataset_id": "original"}
+    records = {"base.json": base}
+    dataset = SimpleNamespace(dataset_id="modified")
+    args = SimpleNamespace(base_ref="main", summary=None)
+    result = _result(BASE_M, "aaa")
+    with (
+        patch("backtest.gate.load_spec", return_value=SPEC),
+        patch("backtest.gate.load_ref_records", return_value=records.copy()),
+        patch("backtest.gate.load_local_records", return_value=records),
+        patch("backtest.gate.run_backtest", return_value=(result, dataset)),
+        patch("backtest.gate._write_summary"),
+    ):
+        assert cmd_check(args) == 1
+        dataset.dataset_id = "original"
+        assert cmd_check(args) == 0
+        result.update(engine_version=2, trades_hash="bbb")
+        records["new.json"] = {
+            **base, "id": "new", "baseline": {"id": "base"}, "result": result.copy()
+        }
+        assert cmd_check(args) == 0
+        records["new.json"]["result"]["metrics"] = {**BASE_M, "win_rate": 100}
+        assert cmd_check(args) == 1
+
+
 if __name__ == "__main__":
+    test_minute_archive()
     test_forming_hour_candle()
     test_minute_trigger_matches_ticker_samples()
     test_live_entry_and_historical_clock()
@@ -233,4 +273,5 @@ if __name__ == "__main__":
     test_replay_runs_end_to_end()
     test_gate_verdicts()
     test_gate_rebaseline()
+    test_gate_rechecks_archives_and_summary()
     print("ok")
