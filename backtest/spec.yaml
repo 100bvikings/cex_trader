@@ -103,7 +103,9 @@ simulation:
   slippage_bps: 5
   # 资金费按归档里的真实费率结算
   funding: true
-  # 无历史告警归档时，默认不合成泵峰开空（试用会大量假空单）。单元测试可打开。
+  # 波动分钟上用实盘 ScoringEngine + 4h 泵阈值重建 PUMP_USDT_M（跟多 / 记泵峰）
+  replay_alerts: true
+  # 无评分的合成泵峰默认关（会滥开）；单元测试可打开
   synthetic_pump: false
   synthetic_pump_move_pct: 12
   synthetic_pump_base_score: 80

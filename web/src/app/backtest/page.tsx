@@ -37,8 +37,21 @@ type Summary = {
   pr?: number | null;
   branch?: string;
   head_commit?: string;
-  dataset?: { months: string[]; warmup_months: string[]; interval: string; symbols: number };
+  dataset?: {
+    months: string[];
+    warmup_months: string[];
+    holdout_months?: string[];
+    interval: string;
+    symbols: number;
+  };
   metrics: Metrics;
+  metrics_is?: Metrics | null;
+  metrics_oos?: Metrics | null;
+  diagnostics?: {
+    holdout_months?: string[];
+    alerts_emitted?: number;
+    exhaustion_evaluations?: number;
+  } | null;
   baseline: { id: string; title?: string; metrics: Metrics } | null;
   verdict: Verdict;
   trades_hash: string;
@@ -60,9 +73,13 @@ type Trade = {
 
 type Detail = {
   id: string;
+  dataset?: Summary["dataset"];
   simulation?: { initial_balance_usdt?: number; slippage_bps?: number };
   result: {
     metrics: Metrics;
+    metrics_is?: Metrics | null;
+    metrics_oos?: Metrics | null;
+    diagnostics?: Summary["diagnostics"];
     by_month: Record<string, Metrics>;
     by_entry_type: Record<string, Metrics>;
     by_exit_type: Record<string, Metrics>;
@@ -76,7 +93,12 @@ type Detail = {
 type ListResponse = {
   items: Summary[];
   current: Summary | null;
-  gate: { require_net_pnl_increase?: boolean; require_win_rate_increase?: boolean; min_trades?: number };
+  gate: {
+    require_net_pnl_increase?: boolean;
+    require_win_rate_increase?: boolean;
+    min_trades?: number;
+    oos?: { min_trades?: number; min_net_pnl_usdt?: number; min_win_rate?: number };
+  };
 };
 
 const STATUS: Record<Verdict["status"], { label: string; cls: string }> = {
@@ -244,6 +266,14 @@ function RecordDetail({ summary }: { summary: Summary }) {
   }, [summary.id]);
 
   const base = summary.baseline?.metrics;
+  const mIs = detail?.result.metrics_is || summary.metrics_is;
+  const mOos = detail?.result.metrics_oos || summary.metrics_oos;
+  const holdout =
+    detail?.dataset?.holdout_months ||
+    summary.dataset?.holdout_months ||
+    detail?.result.diagnostics?.holdout_months ||
+    summary.diagnostics?.holdout_months ||
+    [];
   return (
     <section className="space-y-4">
       <div className="card p-4">
@@ -281,6 +311,51 @@ function RecordDetail({ summary }: { summary: Summary }) {
       {!detail && !error && <div className="card h-40 animate-pulse bg-bn-panel/50" />}
       {detail && (
         <>
+          {(mIs || mOos) && (
+            <div className="grid gap-3 lg:grid-cols-2">
+              {mIs && (
+                <div className="card p-4">
+                  <div className="mb-3 text-sm font-medium text-bn-muted">样本内（调参可见）</div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <StatCard label="成交" value={String(mIs.trades)} />
+                    <StatCard label="胜率" value={`${mIs.win_rate.toFixed(1)}%`} />
+                    <StatCard
+                      label="净盈利"
+                      value={`${signed(mIs.net_pnl_usdt)} U`}
+                      accent={mIs.net_pnl_usdt >= 0 ? "green" : "red"}
+                    />
+                    <StatCard
+                      label="PF"
+                      value={mIs.profit_factor != null ? mIs.profit_factor.toFixed(2) : "—"}
+                    />
+                  </div>
+                </div>
+              )}
+              {mOos && (
+                <div className="card p-4">
+                  <div className="mb-1 text-sm font-medium text-bn-muted">样本外（holdout）</div>
+                  {holdout.length > 0 && (
+                    <div className="mb-3 text-xs text-bn-muted">
+                      {holdout[0]} ~ {holdout[holdout.length - 1]}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <StatCard label="成交" value={String(mOos.trades)} />
+                    <StatCard label="胜率" value={`${mOos.win_rate.toFixed(1)}%`} />
+                    <StatCard
+                      label="净盈利"
+                      value={`${signed(mOos.net_pnl_usdt)} U`}
+                      accent={mOos.net_pnl_usdt >= 0 ? "green" : "red"}
+                    />
+                    <StatCard
+                      label="PF"
+                      value={mOos.profit_factor != null ? mOos.profit_factor.toFixed(2) : "—"}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <EquityChart
             data={detail.result.equity_curve}
             initial={detail.simulation?.initial_balance_usdt ?? 2000}
@@ -336,9 +411,13 @@ export default function BacktestPage() {
         <div className="mb-2 font-medium">合并规则（CI「回测门禁」强制检查）</div>
         <ul className="space-y-1 text-bn-text/90">
           <li>
-            • 净盈利{gate.require_net_pnl_increase === false ? "不作要求" : "必须高于当前基线"}；胜率
-            {gate.require_win_rate_increase ? "必须高于" : "不得低于"}当前基线；成交不少于{" "}
+            • 样本内净盈利{gate.require_net_pnl_increase === false ? "不作要求" : "必须高于当前基线"}；胜率
+            {gate.require_win_rate_increase ? "必须高于" : "不得低于"}当前基线；全样本成交不少于{" "}
             {gate.min_trades ?? 0} 笔。
+          </li>
+          <li>
+            • 样本外另有门槛：成交 ≥ {gate.oos?.min_trades ?? "—"}，净盈 ≥{" "}
+            {gate.oos?.min_net_pnl_usdt ?? "—"} U，胜率 ≥ {gate.oos?.min_win_rate ?? "—"}%。
           </li>
           <li>• 回测成交明细与基线完全一致的 PR 视为「策略未变化」，直接放行，不新增记录。</li>
           <li>• 修改考卷（数据集、滑点等模拟参数）或回测引擎时标记为「基线重建」，需人工审阅。</li>
@@ -346,11 +425,14 @@ export default function BacktestPage() {
         <div className="mt-3 text-xs text-bn-muted">
           {ds ? (
             <>
-              考卷：{ds.months[0]} ~ {ds.months[ds.months.length - 1]}（预热 {ds.warmup_months.join(", ") || "无"}），
-              {ds.symbols} 个 USDT-M 永续，{ds.interval} K 线回放。
+              考卷：{ds.months[0]} ~ {ds.months[ds.months.length - 1]}（预热 {ds.warmup_months.join(", ") || "无"}
+              {ds.holdout_months?.length
+                ? `；样本外 ${ds.holdout_months[0]} ~ ${ds.holdout_months[ds.holdout_months.length - 1]}`
+                : ""}
+              ），{ds.symbols} 个 USDT-M 永续，{ds.interval} K 线回放。
             </>
           ) : null}{" "}
-          覆盖合约技术面开仓（1h 结构 + 4h 趋势、急跌急拉 scalp）与全部巡检平仓规则；告警跟单、泵后衰竭空、新币上线与现货暂不在回测范围。
+          覆盖技术面开仓、重建泵告警跟多 / 打分跟空，以及巡检平仓；新币上线与现货仍不在门禁范围。
         </div>
       </div>
 
@@ -367,7 +449,7 @@ export default function BacktestPage() {
       {current && (
         <>
           <div>
-            <div className="mb-2 text-sm text-bn-muted">当前基线：{current.title}</div>
+            <div className="mb-2 text-sm text-bn-muted">当前基线：{current.title}（全样本）</div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <StatCard label="成交笔数" value={String(current.metrics.trades)} sub={`${current.metrics.wins} 胜 / ${current.metrics.losses} 负`} />
               <StatCard
@@ -389,7 +471,11 @@ export default function BacktestPage() {
               <StatCard
                 label="最大回撤"
                 value={`${(current.metrics.max_drawdown_pct ?? 0).toFixed(2)}%`}
-                sub={`手续费+滑点 ${current.metrics.fees_usdt.toFixed(2)} U`}
+                sub={
+                  current.metrics_oos
+                    ? `样本外 ${current.metrics_oos.trades} 笔 · ${signed(current.metrics_oos.net_pnl_usdt)} U`
+                    : `手续费+滑点 ${current.metrics.fees_usdt.toFixed(2)} U`
+                }
               />
             </div>
           </div>

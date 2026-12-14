@@ -24,7 +24,7 @@ type Analysis = {
   start: string | null;
   end: string;
   books: Partial<Record<Mode["id"], Book>>;
-  baseline: { id: string; months: string[] } | null;
+  baseline: { id: string; months: string[]; holdout_months?: string[] } | null;
 };
 
 function ModeLabel({ mode }: { mode: Mode }) {
@@ -155,6 +155,10 @@ export default function StrategyAnalysisPage() {
   }, [days, refresh]);
 
   const months = data?.baseline?.months;
+  const holdout = data?.baseline?.holdout_months;
+  const backtestBook = data?.books?.backtest as
+    | { metrics?: { trades: number }; metrics_is?: { trades: number; net_pnl_usdt: number }; metrics_oos?: { trades: number; net_pnl_usdt: number } }
+    | undefined;
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -178,9 +182,21 @@ export default function StrategyAnalysisPage() {
           <div className="flex flex-wrap justify-between gap-2 text-xs text-bn-muted">
             <span>币安 · 按最终平仓日（北京时间）｜{data.start ?? "最早记录"} 至 {data.end}</span>
             <Link href="/backtest" className="text-bn-yellow hover:underline">
-              {months?.length ? `固定回测 ${months[0]} 至 ${months[months.length - 1]} · 不随日期切换` : "查看回测"} ↗
+              {months?.length
+                ? `固定回测 ${months[0]} 至 ${months[months.length - 1]}${
+                    holdout?.length ? `（样本外 ${holdout[0]}~${holdout[holdout.length - 1]}）` : ""
+                  } · 不随日期切换`
+                : "查看回测"}{" "}
+              ↗
             </Link>
           </div>
+          {backtestBook?.metrics_oos && (
+            <div className="text-xs text-bn-muted">
+              回测基线拆分：样本内 {backtestBook.metrics_is?.trades ?? "—"} 笔 ·{" "}
+              {signed(backtestBook.metrics_is?.net_pnl_usdt ?? 0)} U；样本外 {backtestBook.metrics_oos.trades} 笔 ·{" "}
+              {signed(backtestBook.metrics_oos.net_pnl_usdt)} U
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {MODES.map((mode) => (
               <Overview key={mode.id} mode={mode} metrics={data.books[mode.id]?.metrics}

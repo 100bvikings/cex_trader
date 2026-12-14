@@ -290,6 +290,7 @@ def format_summary(
         lines += [
             "",
             f"波动达标 {diag['move_candidates']} 次 → 技术评估 {diag['technical_evaluations']} 次"
+            f" → 告警评分 {diag.get('alert_candidates', 0)} 次 / 发出 {diag.get('alerts_emitted', 0)} 次"
             f" → 合成泵峰 {diag.get('synthetic_pumps', 0)} 次"
             f" → 衰竭评估 {diag.get('exhaustion_evaluations', 0)} 次"
             f" → 成交 {m['trades']} 笔",

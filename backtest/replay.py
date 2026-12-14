@@ -2,11 +2,12 @@
 
 覆盖路径（与 monitor 共用同一份代码）：
 - 开仓：``OpenFlowService.maybe_open_futures_technical``（1h 结构 + 4h 趋势 + 急跌急拉 scalp）
-- 开仓：大幅上涨分钟合成泵峰后调用 ``maybe_open_short_exhaustion``（打分跟空 / 衰竭空）
+- 开仓：波动分钟上按实盘 ``ScoringEngine`` + 4h 泵阈值重建 ``PUMP_USDT_M``，再走
+  ``emit_futures_from_alert``（跟多）与 ``maybe_open_short_exhaustion``（打分跟空 / 衰竭空）
 - 平仓：``evaluate_futures_positions``（ROE 止损、保本、分批、脉冲、均线失效、移动止盈、超时）
 - 执行：``PaperFuturesExecutor``（名义区间、槽位替换、手续费、资金费）
 
-未覆盖：真实告警打分跟多、新币上线事件、现货 pump（缺少历史告警归档）。
+未覆盖：新币上线 / Upbit 公告事件、现货 pump（无对应历史事件归档）。
 """
 
 from __future__ import annotations
@@ -31,10 +32,13 @@ import yaml
 from analysis.db import Database
 from analysis.trip_metrics import summarize_trips
 from backtest.dataset import ROOT, Dataset, SymbolData
+from core.alert_intervals import buy_alert_kline_interval, interval_minutes_for
 from core.futures_patrol import evaluate_futures_positions
 from core.futures_signals import note_pump_for_short, short_pump_track_enabled, technical_opens_enabled
-from core.models import Candle
+from core.models import AlertLevel, Candle, Market
 from core.profit_management import effective_stop_loss_pct
+from core.pump_detector import compute_pump_metrics, has_pump_trigger
+from core.scoring.engine import ScoringEngine
 from live.services.open_flow import OpenFlowService
 from trading.futures_fees import futures_fee_rate
 from trading.futures_paper import PaperFuturesExecutor
@@ -42,8 +46,8 @@ from trading.wallets import DualWalletLedger
 
 logger = logging.getLogger(__name__)
 
-# 模拟器语义（撮合、止损成交价、时间推进、样本外拆分）变化时递增；会触发「基线重建」
-ENGINE_VERSION = 3
+# 模拟器语义（撮合、止损、告警重建、样本外）变化时递增；会触发「基线重建」
+ENGINE_VERSION = 4
 
 BAR_MS = 60_000
 STOP_TYPES = {"FUT_STOP_LOSS", "FUT_BREAKEVEN_STOP"}
@@ -235,7 +239,7 @@ def _prepare_config(config: dict[str, Any], sim: dict[str, Any]) -> dict[str, An
     # 热点板块轮动依赖实时全市场涨幅，回放里不可得
     pm = cfg["trading"].setdefault("profit_management", {})
     pm.setdefault("sector_rotation", {})["enabled"] = False
-    # 合成泵峰没有真实告警分；若开启，去掉打分跟空，只保留幅度衰竭，避免滥开。
+    # 合成泵峰没有评分引擎；若开启，去掉打分跟空，只保留幅度衰竭。
     if bool(sim.get("synthetic_pump", False)):
         short = fut.setdefault("open_triggers", {}).setdefault("short", {})
         modes = [m for m in (short.get("modes") or []) if m != "alert_follow"]
@@ -324,16 +328,25 @@ class StrategyReplay:
         }
         self.move_candidates = 0
         self.technical_evaluations = 0
+        self.alert_candidates = 0
+        self.alerts_emitted = 0
         self.synthetic_pumps = 0
         self.exhaustion_evaluations = 0
+        self.replay_alerts = bool(self.sim.get("replay_alerts", True))
         self.synthetic_pump = bool(self.sim.get("synthetic_pump", False))
         self.synthetic_pump_move_pct = float(self.sim.get("synthetic_pump_move_pct", 12))
         self.synthetic_pump_base_score = float(self.sim.get("synthetic_pump_base_score", 80))
+        self.alert_interval = buy_alert_kline_interval(self.config)
+        self.alert_iv_min = interval_minutes_for(self.alert_interval)
+        self.scoring = ScoringEngine(self.config)
+        self.scoring.set_pump_config(self.config.get("pump", {}))
+        self.alert_cooldown_min = float((self.config.get("alerts") or {}).get("cooldown_minutes", 30))
+        self._alert_last: dict[str, datetime] = {}
         self.equity_points: list[tuple[int, float]] = []
 
     # ---- 开仓 ----
     def _note_synthetic_pump(self, sym: str, price: float, chg5: float, now: datetime) -> None:
-        """无历史告警归档时，用大幅上涨分钟近似泵峰，仅驱动开空路径。"""
+        """可选：无评分时的合成泵峰（默认关）。"""
         if not self.synthetic_pump or not short_pump_track_enabled(self.config):
             return
         if chg5 < self.synthetic_pump_move_pct or price <= 0:
@@ -356,8 +369,70 @@ class StrategyReplay:
         if after and after is not before:
             self.synthetic_pumps += 1
 
+    def _maybe_alert(self, sym: str, i: int, price: float, qvol: float, now: datetime) -> None:
+        """用与实盘相同的泵阈值 + ScoringEngine，在波动分钟上重建合约告警。"""
+        if not self.replay_alerts:
+            return
+        last = self._alert_last.get(sym)
+        if last and (now - last).total_seconds() < self.alert_cooldown_min * 60:
+            return
+        series = self.series[sym]
+        raw = series.klines(i, self.alert_interval, 72)
+        if len(raw) < 20:
+            return
+        candles = [Candle.from_kline(k) for k in raw]
+        metrics = compute_pump_metrics(
+            candles, Market.USDT_M, self.config.get("pump", {}), self.alert_iv_min
+        )
+        metrics.quote_volume_24h = qvol
+        self.alert_candidates += 1
+        if not has_pump_trigger(metrics):
+            return
+        score = self.scoring.score_buy(
+            candles, metrics, Market.USDT_M, alert_type="PUMP_USDT_M"
+        )
+        score.details["change_1h_pct"] = float(getattr(metrics, "change_1h_pct", 0) or 0)
+        score.details["kline_interval"] = self.alert_interval
+        level = AlertLevel(self.scoring.level_from_score(score))
+        # 与实盘 open_triggers.long.alert_levels 对齐：默认只要 A/S
+        long_levels = set(
+            (self.config.get("trading") or {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("long", {})
+            .get("alert_levels")
+            or ["A", "S"]
+        )
+        # 泵峰跟踪仍需一定分数；过低的 C 级不记峰、不开仓
+        min_pump = float(
+            (self.config.get("trading") or {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("short", {})
+            .get("min_pump_score", 55)
+        )
+        if score.total < min_pump and level.value not in long_levels:
+            return
+        self._alert_last[sym] = now
+        self.alerts_emitted += 1
+        with self.db.session() as conn:
+            self.loop.run_until_complete(
+                self.open_flow.emit_futures_from_alert(
+                    conn,
+                    symbol=sym,
+                    market=Market.USDT_M,
+                    alert_type="PUMP_USDT_M",
+                    level=level,
+                    score=score,
+                    price=price,
+                    signal_time=now,
+                    alert_id=None,
+                    exchange="binance",
+                )
+            )
+
     def _maybe_exhaustion(self, sym: str, price: float, now: datetime) -> None:
-        if not self.synthetic_pump or sym not in self.host.state.futures_pump_store:
+        if sym not in self.host.state.futures_pump_store:
             return
         self.exhaustion_evaluations += 1
         self.loop.run_until_complete(
@@ -371,6 +446,7 @@ class StrategyReplay:
         self.host.state.volume_cache[sym] = qvol
         self.move_candidates += 1
         self._note_synthetic_pump(sym, price, chg5, now)
+        self._maybe_alert(sym, i, price, qvol, now)
         self.loop.run_until_complete(
             self.open_flow.maybe_open_futures_technical(
                 sym,
@@ -672,6 +748,8 @@ class StrategyReplay:
             "diagnostics": {
                 "move_candidates": self.move_candidates,
                 "technical_evaluations": self.technical_evaluations,
+                "alert_candidates": self.alert_candidates,
+                "alerts_emitted": self.alerts_emitted,
                 "synthetic_pumps": self.synthetic_pumps,
                 "exhaustion_evaluations": self.exhaustion_evaluations,
                 "holdout_months": sorted(holdout),
