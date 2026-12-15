@@ -347,14 +347,33 @@ def create_app(
         level: str | None = None,
         symbol: str | None = None,
         venue: str | None = Query(None),
+        start_date: str | None = Query(
+            None, description="北京时间起始日 YYYY-MM-DD（含）"
+        ),
+        end_date: str | None = Query(
+            None, description="北京时间结束日 YYYY-MM-DD（含）"
+        ),
     ):
         assert _db
         exchange_filter = (venue or "").strip().lower() or None
         if exchange_filter in ("all", ""):
             exchange_filter = None
+        start = (start_date or "").strip()[:10] or None
+        end = (end_date or "").strip()[:10] or None
+        if start and len(start) != 10:
+            raise HTTPException(status_code=400, detail="start_date must be YYYY-MM-DD")
+        if end and len(end) != 10:
+            raise HTTPException(status_code=400, detail="end_date must be YYYY-MM-DD")
+        if start and end and start > end:
+            raise HTTPException(status_code=400, detail="start_date must be <= end_date")
         with _db.session() as conn:
             total = _db.count_alerts(
-                conn, level=level, symbol=symbol, exchange=exchange_filter
+                conn,
+                level=level,
+                symbol=symbol,
+                exchange=exchange_filter,
+                start_date=start,
+                end_date=end,
             )
             rows = _db.get_recent_alerts(
                 conn,
@@ -363,6 +382,8 @@ def create_app(
                 level=level,
                 symbol=symbol,
                 exchange=exchange_filter,
+                start_date=start,
+                end_date=end,
             )
         return {"items": [row_to_alert(r) for r in rows], "total": total}
 

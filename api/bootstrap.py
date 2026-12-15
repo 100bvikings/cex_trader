@@ -163,17 +163,26 @@ def build_dashboard_bootstrap(
     summary = build_dashboard_summary(
         db, config, rest=rest, monitor_ref=monitor_ref, exchange=exchange
     )
+    today = shanghai_today()
     with db.session() as conn:
-        alerts_total = db.count_alerts(conn, exchange=exchange)
+        # 总览告警预览：仅北京时间当天，时间倒序
+        alerts_total = db.count_alerts(
+            conn, exchange=exchange, start_date=today, end_date=today
+        )
         alert_rows = db.get_recent_alerts(
-            conn, limit=alerts_limit, offset=0, exchange=exchange
+            conn,
+            limit=alerts_limit,
+            offset=0,
+            exchange=exchange,
+            start_date=today,
+            end_date=today,
         )
         trades_total = db.count_trades(conn, exchange=exchange)
         trade_rows = db.get_trades(
             conn, limit=trades_limit, offset=0, exchange=exchange
         )
-    # 便于总览卡片一次取齐：总数 + 今日
-    summary = {**summary, "alerts_total": alerts_total}
+    # 便于总览卡片一次取齐：当日条数（与列表口径一致）
+    summary = {**summary, "alerts_total": alerts_total, "alerts_today": alerts_total}
     return {
         "summary": summary,
         "alerts": {
