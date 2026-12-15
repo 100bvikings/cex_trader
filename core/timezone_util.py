@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -33,6 +33,17 @@ def sqlite_shanghai_date(column: str) -> str:
     """SQLite 表达式：将 ISO 时间列转为北京时间日期 YYYY-MM-DD。"""
     normalized = f"substr(replace({column}, 'T', ' '), 1, 19)"
     return f"date(datetime({normalized}, '{SHANGHAI_OFFSET_SQL}'))"
+
+
+def shanghai_day_utc_iso_bounds(day: str) -> tuple[str, str]:
+    """北京时间自然日 [start, end) 对应的 UTC ISO 边界，便于 signal_time 区间过滤。"""
+    d = date.fromisoformat(str(day).strip()[:10])
+    start = datetime(d.year, d.month, d.day, tzinfo=SHANGHAI)
+    end = start + timedelta(days=1)
+    return (
+        start.astimezone(timezone.utc).isoformat(),
+        end.astimezone(timezone.utc).isoformat(),
+    )
 
 
 def parse_iso_to_utc_timestamp(iso: str) -> int:

@@ -74,9 +74,11 @@ def main() -> None:
         assert summary_bn["alerts_today"] == 1, summary_bn
 
         boot = build_dashboard_bootstrap(db, cfg, alerts_limit=10, exchange="binance")
-        assert boot["alerts"]["total"] == 2, boot["alerts"]  # TODAY + YDAY, spot/okx excluded
-        assert boot["summary"]["alerts_total"] == 2
+        # 总览预览仅当天：binance 今日仅 TODAYUSDT
+        assert boot["alerts"]["total"] == 1, boot["alerts"]
+        assert boot["summary"]["alerts_total"] == 1
         assert boot["summary"]["alerts_today"] == 1
+        assert boot["alerts"]["items"][0]["symbol"] == "TODAYUSDT"
 
     print("test_alerts_today_count: OK")
 
