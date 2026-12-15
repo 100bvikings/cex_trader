@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from core.alert_direction import direction_label_zh, infer_alert_direction
 from core.models import AlertSignal
 
 
@@ -48,9 +49,23 @@ def send_test_message(config: dict[str, Any]) -> None:
 
 def format_alert_message(signal: AlertSignal, balance: float | None = None) -> str:
     sb = signal.score
+    direction = infer_alert_direction(
+        signal.alert_type,
+        score_breakdown=signal.score.to_dict() if signal.score else None,
+    )
+    label = direction_label_zh(direction)
+    if direction == "LONG":
+        emoji = "🚀"
+    elif direction == "SHORT":
+        emoji = "🔻"
+    elif direction in ("EXIT_LONG", "EXIT_SHORT"):
+        emoji = "📉"
+    else:
+        emoji = "ℹ️"
     lines = [
-        f"{'🚀' if 'SELL' not in signal.alert_type else '📉'} "
-        f"[{signal.level.value}][{signal.alert_type}][{signal.market.value.upper()}] {signal.symbol}",
+        f"{emoji} [{signal.level.value}][{label}][{signal.alert_type}]"
+        f"[{signal.market.value.upper()}] {signal.symbol}",
+        f"方向 {label}",
         f"总分 {sb.total:.0f} | 动{sb.momentum:.0f} 量{sb.volume_price:.0f} "
         f"技{sb.technical:.0f} 筹{sb.chip_leverage:.0f} 催{sb.catalyst:.0f} 资{sb.flow:.0f}",
         f"价格 ${signal.price:.6g}",

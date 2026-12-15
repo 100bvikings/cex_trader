@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AlertItem } from "@/components/AlertCard";
 import { ScoreHoverTrigger } from "@/components/AlertScoreBreakdown";
 import SignalSourceBadge from "@/components/SignalSourceBadge";
+import { alertDirectionOf, directionClass } from "@/lib/alertDirection";
 import { alertAnchor, displaySymbol, fmtTime, levelClass, orderAnchor } from "@/lib/format";
 import { inferSignalSource } from "@/lib/signalSources";
 
@@ -20,6 +21,7 @@ function alertRowClass(alert: AlertItem) {
 }
 
 function AlertMobileCard({ a }: { a: AlertItem }) {
+  const { label: dirLabel, direction } = alertDirectionOf(a);
   return (
     <article
       id={a.alert_no ? alertAnchor(a.alert_no) : undefined}
@@ -31,6 +33,7 @@ function AlertMobileCard({ a }: { a: AlertItem }) {
             <span className={`font-mono text-lg font-bold ${levelClass(a.alert_level)}`}>
               {a.alert_level}
             </span>
+            <span className={`font-mono text-sm font-bold ${directionClass(direction)}`}>{dirLabel}</span>
             <Link href={`/symbol/${a.symbol}`} className="truncate font-mono font-semibold hover:text-bn-yellow">
               {displaySymbol(a.symbol)}
             </Link>
@@ -84,6 +87,7 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
               <th className="px-4 py-3 font-medium">时间</th>
               <th className="px-4 py-3 font-medium">单号</th>
               <th className="px-4 py-3 font-medium">等级</th>
+              <th className="px-4 py-3 font-medium">方向</th>
               <th className="px-4 py-3 font-medium">币种</th>
               <th className="px-4 py-3 font-medium">市场</th>
               <th className="px-4 py-3 font-medium">信号源</th>
@@ -94,7 +98,9 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
             </tr>
           </thead>
           <tbody>
-            {alerts.map((a) => (
+            {alerts.map((a) => {
+              const { label: dirLabel, direction } = alertDirectionOf(a);
+              return (
               <tr
                 key={a.id ?? a.signal_time}
                 id={a.alert_no ? alertAnchor(a.alert_no) : undefined}
@@ -108,6 +114,9 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
                 </td>
                 <td className={`px-4 py-2.5 font-mono font-bold ${levelClass(a.alert_level)}`}>
                   {a.alert_level}
+                </td>
+                <td className={`px-4 py-2.5 font-mono text-sm font-bold ${directionClass(direction)}`}>
+                  {dirLabel}
                 </td>
                 <td className="px-4 py-2.5">
                   <Link href={`/symbol/${a.symbol}`} className="font-mono hover:text-bn-yellow">
@@ -137,7 +146,8 @@ export default function AlertList({ alerts }: { alerts: AlertItem[] }) {
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

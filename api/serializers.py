@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from core.alert_direction import alert_direction_fields
 from core.models import AlertSignal
 from core.signal_sources import infer_signal_source, source_label_zh
 from trading.order_no import make_alert_no
@@ -30,6 +31,10 @@ def alert_signal_to_dict(signal: AlertSignal) -> dict[str, Any]:
         "venues_seen": list(getattr(signal, "venues_seen", None) or []),
         "signal_source": source,
         "signal_source_label": source_label_zh(source),
+        **alert_direction_fields(
+            signal.alert_type,
+            score_breakdown=signal.score.to_dict() if signal.score else None,
+        ),
         "metrics": {
             "change_1m_pct": signal.metrics.change_1m_pct,
             "change_5m_pct": signal.metrics.change_5m_pct,
@@ -83,6 +88,11 @@ def row_to_alert(row: Any) -> dict[str, Any]:
         "venues_seen": venues_seen,
         "signal_source": signal_source,
         "signal_source_label": source_label_zh(signal_source),
+        **alert_direction_fields(
+            str(row["alert_type"] or ""),
+            trade_order_no=row["trade_order_no"] if "trade_order_no" in keys else None,
+            score_breakdown=breakdown if isinstance(breakdown, dict) else None,
+        ),
     }
 
 

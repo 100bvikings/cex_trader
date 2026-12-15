@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-14 — 告警方向（多 / 空 / 平多 / 平空）
+
+- API 告警字段增加 `direction` / `direction_label`（由 `alert_type` + 持仓 side / 成交单号推断）。
+- 总览告警预览、告警列表、币种页卡片、日报告警链接、K 线告警标记与 Telegram 告警文案均展示方向。
+- 语义：泵/上币/技术多 → 多；打分跟空/技术空 → 空；离场 → **平多 / 平空**（现货 `SELL_*` 默认平多；合约读 `score_breakdown.details.side` 或 `CLOSE_LONG`/`CLOSE_SHORT` 单号）。
+
+---
+
 ## 2026-12-14 — 告警重建回放 + 样本外 UI + 按基线收紧入场
 
 - 回测引擎 v4：波动分钟上用实盘 `ScoringEngine` + 4h 泵阈值重建 `PUMP_USDT_M`，走 `emit_futures_from_alert`（跟多）；泵峰跟踪与打分跟空路径仍在引擎内，默认策略暂不启用。
