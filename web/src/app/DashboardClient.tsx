@@ -82,35 +82,57 @@ export default function DashboardClient({
       if (showLoading) setLoading(true);
       // 告警/成交按顶部 venue；资产卡片由 PortfolioAssetsPanel 按所/Tab 单独拉取
       const today = shanghaiTodayKey();
+      // 分接口拉取：告警/成交失败不阻断总览主体
       const boot = apiFetch<DashboardBootstrap>(
         `/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20&venue=${encodeURIComponent(venueQuery)}`,
-      );
-      const al = apiFetch<{ items: AlertItem[]; total: number }>(
-        `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}&start_date=${today}&end_date=${today}`,
-      );
-      const tr = apiFetch<{ items: TradePreview[] }>(
-        `/api/trades?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
-      );
-      Promise.all([boot, al, tr])
-        .then(([data, alertRes, tradeRes]) => {
+      )
+        .then((data) => {
           if (cancelled) return;
           setSummary(data.summary);
+          if (data.alerts?.items?.length) {
+            const todayItems = [...data.alerts.items].sort(
+              (a, b) =>
+                new Date(b.signal_time).getTime() - new Date(a.signal_time).getTime(),
+            );
+            setAlerts(todayItems);
+            setAlertsTotal(
+              typeof data.alerts.total === "number"
+                ? data.alerts.total
+                : data.summary?.alerts_today ?? todayItems.length,
+            );
+          }
+          if (data.trades?.items) setTrades(data.trades.items);
+        })
+        .catch(() => {});
+
+      const al = apiFetch<{ items: AlertItem[]; total: number }>(
+        `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}&start_date=${today}&end_date=${today}`,
+      )
+        .then((alertRes) => {
+          if (cancelled) return;
           const todayItems = [...(alertRes.items || [])].sort(
             (a, b) =>
               new Date(b.signal_time).getTime() - new Date(a.signal_time).getTime(),
           );
           setAlerts(todayItems);
           setAlertsTotal(
-            typeof alertRes.total === "number"
-              ? alertRes.total
-              : data.summary?.alerts_today ?? data.alerts?.total ?? 0,
+            typeof alertRes.total === "number" ? alertRes.total : todayItems.length,
           );
+        })
+        .catch(() => {});
+
+      const tr = apiFetch<{ items: TradePreview[] }>(
+        `/api/trades?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
+      )
+        .then((tradeRes) => {
+          if (cancelled) return;
           setTrades(tradeRes.items || []);
         })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
+        .catch(() => {});
+
+      Promise.allSettled([boot, al, tr]).finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     };
     refresh(true);
     const t = setInterval(() => refresh(false), 15000);

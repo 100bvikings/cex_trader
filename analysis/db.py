@@ -1636,7 +1636,8 @@ class Database:
         if end_date:
             q += f" AND {sh_date} <= ?"
             params.append(str(end_date).strip()[:10])
-        q += " ORDER BY julianday(signal_time) DESC, id DESC LIMIT ? OFFSET ?"
+        # id 自增近似时间序，走主键索引；避免 julianday(全表表达式) 拖垮总览
+        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()
 
