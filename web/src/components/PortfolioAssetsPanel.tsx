@@ -76,25 +76,25 @@ export default function PortfolioAssetsPanel({
     const load = (showLoading = false) => {
       if (showLoading) setLoading(true);
       const vq = encodeURIComponent(portfolioVenue);
-      const port = apiFetch<PortfolioPayload>(`/api/portfolio?venue=${vq}`);
-      const boot = apiFetch<{ summary: BootSummary }>(
-        `/api/dashboard/bootstrap?alerts_limit=1&trades_limit=1&venue=${vq}`,
-      );
-      Promise.all([port, boot])
-        .then(([p, b]) => {
-          if (cancelled) return;
-          setPortfolio(p);
-          setStats(b.summary || null);
+      const port = apiFetch<PortfolioPayload>(`/api/portfolio?venue=${vq}`)
+        .then((p) => {
+          if (!cancelled) setPortfolio(p);
         })
         .catch(() => {
-          if (!cancelled) {
-            setPortfolio(null);
-            setStats(null);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!cancelled) setPortfolio(null);
         });
+      const boot = apiFetch<{ summary: BootSummary }>(
+        `/api/dashboard/bootstrap?alerts_limit=1&trades_limit=1&venue=${vq}`,
+      )
+        .then((b) => {
+          if (!cancelled) setStats(b.summary || null);
+        })
+        .catch(() => {
+          if (!cancelled) setStats(null);
+        });
+      Promise.allSettled([port, boot]).finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     };
     load(true);
     const t = setInterval(() => load(false), 15_000);

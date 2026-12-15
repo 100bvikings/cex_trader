@@ -1559,6 +1559,29 @@ class Database:
             values,
         )
 
+    @staticmethod
+    def _alert_date_range_sql(
+        *,
+        start_date: str | None,
+        end_date: str | None,
+    ) -> tuple[str, list[Any]]:
+        """北京日用 UTC 区间过滤，避免 date()/julianday 全表扫。"""
+        from core.timezone_util import shanghai_day_utc_iso_bounds
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if start_date:
+            start_utc, _ = shanghai_day_utc_iso_bounds(start_date)
+            clauses.append("signal_time >= ?")
+            params.append(start_utc)
+        if end_date:
+            _, end_utc = shanghai_day_utc_iso_bounds(end_date)
+            clauses.append("signal_time < ?")
+            params.append(end_utc)
+        if not clauses:
+            return "", []
+        return " AND " + " AND ".join(clauses), params
+
     def count_alerts(
         self,
         conn: sqlite3.Connection,
@@ -1570,8 +1593,6 @@ class Database:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> int:
-        from core.timezone_util import sqlite_shanghai_date
-
         q = "SELECT COUNT(*) AS n FROM alert_log WHERE 1=1"
         params: list[Any] = []
         if level:
@@ -1588,13 +1609,11 @@ class Database:
                 " AND LOWER(COALESCE(market,''))!='spot'"
                 " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
             )
-        sh_date = sqlite_shanghai_date("signal_time")
-        if start_date:
-            q += f" AND {sh_date} >= ?"
-            params.append(str(start_date).strip()[:10])
-        if end_date:
-            q += f" AND {sh_date} <= ?"
-            params.append(str(end_date).strip()[:10])
+        range_sql, range_params = self._alert_date_range_sql(
+            start_date=start_date, end_date=end_date
+        )
+        q += range_sql
+        params.extend(range_params)
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1611,8 +1630,6 @@ class Database:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> list[sqlite3.Row]:
-        from core.timezone_util import sqlite_shanghai_date
-
         q = "SELECT * FROM alert_log WHERE 1=1"
         params: list[Any] = []
         if level:
@@ -1629,13 +1646,11 @@ class Database:
                 " AND LOWER(COALESCE(market,''))!='spot'"
                 " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
             )
-        sh_date = sqlite_shanghai_date("signal_time")
-        if start_date:
-            q += f" AND {sh_date} >= ?"
-            params.append(str(start_date).strip()[:10])
-        if end_date:
-            q += f" AND {sh_date} <= ?"
-            params.append(str(end_date).strip()[:10])
+        range_sql, range_params = self._alert_date_range_sql(
+            start_date=start_date, end_date=end_date
+        )
+        q += range_sql
+        params.extend(range_params)
         # id 自增近似时间序，走主键索引；避免 julianday(全表表达式) 拖垮总览
         q += " ORDER BY id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])

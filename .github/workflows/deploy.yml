@@ -48,7 +48,13 @@ jobs:
 
           # 注意顺序：先 clean/reset，再 checkout -B。
           # 先 checkout 会因本地改动的 compose / api.ts、未跟踪的 nginx 脚本而失败。
-          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+          # ServerAlive*：长 docker build 时避免中间代理空闲掐断 SSH
+          ssh -i ~/.ssh/deploy_key -p "$PORT" \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=20 \
+            -o ServerAliveCountMax=90 \
+            -o TCPKeepAlive=yes \
+            "$SSH_USER@$HOST" \
             "set -euo pipefail
              cd $DEPLOY_DIR
              git fetch origin main

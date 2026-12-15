@@ -64,7 +64,9 @@ fi
 
 log "compose=$COMPOSE_FILE  build=[$BUILD_SERVICES]  force-recreate=all"
 
-log "构建镜像: $BUILD_SERVICES"
+log "构建镜像: $BUILD_SERVICES（串行，降低 VPS OOM / SSH 中断风险）"
+# 并行 build web+api 易把小内存 VPS 打到 Connection reset；串行更稳
+export COMPOSE_PARALLEL_LIMIT="${COMPOSE_PARALLEL_LIMIT:-1}"
 # shellcheck disable=SC2086
 compose build $BUILD_SERVICES
 

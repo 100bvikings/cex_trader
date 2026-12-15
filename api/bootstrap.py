@@ -14,7 +14,7 @@ from api.portfolio import (
 from api.serializers import row_to_alert, row_to_trade
 from api.strategy_docs import effective_config
 from binance.rest_client import BinanceRestClient
-from core.timezone_util import shanghai_today, sqlite_shanghai_date
+from core.timezone_util import shanghai_day_utc_iso_bounds, shanghai_today
 from trading.mode_util import trading_mode as resolve_trading_mode
 
 
@@ -45,7 +45,7 @@ def build_dashboard_summary(
             conn, config=config, monitor_ref=monitor_ref, run_id="live"
         )
         today = shanghai_today()
-        date_expr = sqlite_shanghai_date("signal_time")
+        day_start, day_end = shanghai_day_utc_iso_bounds(today)
         # 与 /api/alerts 一致：排除现货 / PUMP_SPOT，避免总数与今日口径漂移
         spot_excl = (
             " AND LOWER(COALESCE(market,''))!='spot'"
@@ -54,17 +54,17 @@ def build_dashboard_summary(
         if exch:
             alerts_today = conn.execute(
                 f"""SELECT COUNT(*) as n FROM alert_log
-                   WHERE {date_expr} = ?
+                   WHERE signal_time >= ? AND signal_time < ?
                      AND LOWER(COALESCE(exchange, 'binance')) = ?
                      {spot_excl}""",
-                (today, exch),
+                (day_start, day_end, exch),
             ).fetchone()["n"]
         else:
             alerts_today = conn.execute(
                 f"""SELECT COUNT(*) as n FROM alert_log
-                   WHERE {date_expr} = ?
+                   WHERE signal_time >= ? AND signal_time < ?
                      {spot_excl}""",
-                (today,),
+                (day_start, day_end),
             ).fetchone()["n"]
         # 胜率按仓位净盈亏（避免分批止盈把一仓拆成多笔「赢」）
         from api.trade_stats import position_close_stats
