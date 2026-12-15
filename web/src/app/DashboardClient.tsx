@@ -16,6 +16,7 @@ import SignalSourcesPanel from "@/components/SignalSourcesPanel";
 import VenuesOverview from "@/components/VenuesOverview";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
+import { shanghaiTodayKey } from "@/lib/format";
 import type { SignalSourceStatus } from "@/lib/signalSources";
 
 export type DashboardSummary = {
@@ -80,11 +81,12 @@ export default function DashboardClient({
     const refresh = (showLoading = false) => {
       if (showLoading) setLoading(true);
       // 告警/成交按顶部 venue；资产卡片由 PortfolioAssetsPanel 按所/Tab 单独拉取
+      const today = shanghaiTodayKey();
       const boot = apiFetch<DashboardBootstrap>(
         `/api/dashboard/bootstrap?alerts_limit=20&trades_limit=20&venue=${encodeURIComponent(venueQuery)}`,
       );
       const al = apiFetch<{ items: AlertItem[]; total: number }>(
-        `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
+        `/api/alerts?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}&start_date=${today}&end_date=${today}`,
       );
       const tr = apiFetch<{ items: TradePreview[] }>(
         `/api/trades?limit=20&offset=0&venue=${encodeURIComponent(venueQuery)}`,
@@ -93,11 +95,15 @@ export default function DashboardClient({
         .then(([data, alertRes, tradeRes]) => {
           if (cancelled) return;
           setSummary(data.summary);
-          setAlerts(alertRes.items || []);
+          const todayItems = [...(alertRes.items || [])].sort(
+            (a, b) =>
+              new Date(b.signal_time).getTime() - new Date(a.signal_time).getTime(),
+          );
+          setAlerts(todayItems);
           setAlertsTotal(
             typeof alertRes.total === "number"
               ? alertRes.total
-              : data.alerts?.total ?? 0,
+              : data.summary?.alerts_today ?? data.alerts?.total ?? 0,
           );
           setTrades(tradeRes.items || []);
         })

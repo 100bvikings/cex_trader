@@ -64,6 +64,11 @@ export function fmtDateKey(iso: string) {
   });
 }
 
+/** 今天 YYYY-MM-DD（北京时间） */
+export function shanghaiTodayKey() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: APP_TIMEZONE });
+}
+
 /** 图表 / Tooltip 日期 */
 export function fmtDateLabel(iso: string) {
   const d = iso.length <= 10 ? parseInstant(`${iso}T12:00:00Z`) : parseInstant(iso);

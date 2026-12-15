@@ -91,11 +91,13 @@ export function AlertPreviewCard({
       <Link href="/alerts" className="group block shrink-0">
         <div className="text-xs uppercase tracking-wide text-bn-muted">告警记录</div>
         <div className="mt-1 flex items-end justify-between gap-2">
-          <span className="font-mono text-2xl font-semibold text-bn-text">{totalAlerts}</span>
+          <span className="font-mono text-2xl font-semibold text-bn-text">
+            {alertsToday || totalAlerts}
+          </span>
           <span className="text-xs text-bn-yellow group-hover:underline">全部告警 →</span>
         </div>
         <div className="mt-0.5 text-xs text-bn-muted">
-          今日（北京时间）{alertsToday}
+          今日（北京时间）· 新→旧
           {alerts.length > VISIBLE_ROWS ? ` · 屏显 ${VISIBLE_ROWS} 条滚动` : ""}
         </div>
       </Link>

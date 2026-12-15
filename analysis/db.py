@@ -1567,7 +1567,11 @@ class Database:
         symbol: str | None = None,
         exchange: str | None = None,
         exclude_spot: bool = True,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> int:
+        from core.timezone_util import sqlite_shanghai_date
+
         q = "SELECT COUNT(*) AS n FROM alert_log WHERE 1=1"
         params: list[Any] = []
         if level:
@@ -1584,6 +1588,13 @@ class Database:
                 " AND LOWER(COALESCE(market,''))!='spot'"
                 " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
             )
+        sh_date = sqlite_shanghai_date("signal_time")
+        if start_date:
+            q += f" AND {sh_date} >= ?"
+            params.append(str(start_date).strip()[:10])
+        if end_date:
+            q += f" AND {sh_date} <= ?"
+            params.append(str(end_date).strip()[:10])
         row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0
 
@@ -1597,7 +1608,11 @@ class Database:
         symbol: str | None = None,
         exchange: str | None = None,
         exclude_spot: bool = True,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> list[sqlite3.Row]:
+        from core.timezone_util import sqlite_shanghai_date
+
         q = "SELECT * FROM alert_log WHERE 1=1"
         params: list[Any] = []
         if level:
@@ -1614,7 +1629,14 @@ class Database:
                 " AND LOWER(COALESCE(market,''))!='spot'"
                 " AND UPPER(COALESCE(alert_type,''))!='PUMP_SPOT'"
             )
-        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        sh_date = sqlite_shanghai_date("signal_time")
+        if start_date:
+            q += f" AND {sh_date} >= ?"
+            params.append(str(start_date).strip()[:10])
+        if end_date:
+            q += f" AND {sh_date} <= ?"
+            params.append(str(end_date).strip()[:10])
+        q += " ORDER BY julianday(signal_time) DESC, id DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return conn.execute(q, params).fetchall()
 
