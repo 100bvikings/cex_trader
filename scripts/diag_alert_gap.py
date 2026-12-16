@@ -231,6 +231,30 @@ def main() -> None:
             for ts, base, side, sym in newest[:6]:
                 payload = ((sides.get(base) or {}).get(side) or {})
                 print("resonance_row", payload)
+            naive_n = aware_n = bad_n = 0
+            naive_samples = []
+            for base, mkts in (sides.items() if isinstance(sides, dict) else []):
+                if not isinstance(mkts, dict):
+                    continue
+                for side, payload in mkts.items():
+                    if not isinstance(payload, dict):
+                        continue
+                    raw = str(payload.get("signal_time") or "")
+                    try:
+                        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    except ValueError:
+                        bad_n += 1
+                        continue
+                    if dt.tzinfo is None:
+                        naive_n += 1
+                        if len(naive_samples) < 5:
+                            naive_samples.append((base, side, raw))
+                    else:
+                        aware_n += 1
+            print(
+                "resonance_timezones",
+                {"aware": aware_n, "naive": naive_n, "bad": bad_n, "naive_samples": naive_samples},
+            )
         seq = conn.execute(
             "SELECT name, seq FROM sqlite_sequence WHERE name='alert_log'"
         ).fetchone()
@@ -459,6 +483,7 @@ def main() -> None:
                 traceback.print_exc()
 
         probe_live_analyze(cfg, rows[:8])
+        probe_swallowed_analyze(rows[:3])
     except Exception as exc:
         import traceback
         print("gainer probe failed:", exc)
@@ -608,6 +633,102 @@ def probe_live_analyze(cfg: dict, rows: list[tuple[float, float, str]]) -> None:
     print("replica_levels", levels)
     rest.close()
     metrics_client.close()
+
+
+def probe_swallowed_analyze(rows: list[tuple[float, float, str]]) -> None:
+    """Run the production analyze_symbol path on a DB copy and print swallowed errors."""
+    import asyncio
+    import shutil
+    import traceback
+
+    import live.services.scan as scan_mod
+    from core.config_manager import ConfigManager
+    from core.models import Market
+    from monitor import LiveMonitor
+
+    print("=== swallowed analyze probe ===")
+    src_db = Path("/app/data/trades.db")
+    if not src_db.is_file():
+        src_db = Path("data/trades.db")
+    dst_db = Path("/tmp/alert-probe.db")
+    shutil.copy2(src_db, dst_db)
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(src_db) + suffix)
+        if side.exists():
+            shutil.copy2(side, Path(str(dst_db) + suffix))
+
+    aggressive = "--aggressive" in str(os.environ.get("MONITOR_ARGS", ""))
+    mgr = ConfigManager(Path("/app/config.yaml"), aggressive_cli=aggressive)
+    cfg = mgr.get_effective()
+    cfg.setdefault("runtime", {})["db_path"] = str(dst_db)
+    mon = LiveMonitor(cfg, aggressive=aggressive, config_path="/app/config.yaml")
+
+    cool_src = Path("/app/data/alert_cooldown.json")
+    cool_dst = Path("/tmp/alert-probe-cooldown.json")
+    if cool_src.is_file():
+        shutil.copy2(cool_src, cool_dst)
+    mon.alert_manager._cooldown_path = cool_dst
+    mon.alert_manager._load_cooldown()
+    mon.alert_manager._debug_path = Path("/tmp/alert-probe-c.log")
+    mon.alert_manager.persist_cooldown = True
+
+    emit_calls: list[tuple[str, str, float, bool]] = []
+    orig_emit = mon.alert_manager.should_emit
+
+    def wrapped_emit(signal):
+        result = orig_emit(signal)
+        level = getattr(signal.level, "value", signal.level)
+        emit_calls.append((signal.symbol, str(level), float(signal.score.total), bool(result)))
+        print("probe_should_emit", signal.symbol, level, signal.score.total, result)
+        return result
+
+    mon.alert_manager.should_emit = wrapped_emit
+
+    async def _no_open(*_a, **kwargs):
+        print("probe_open_stub", kwargs.get("symbol"), kwargs.get("alert_type"))
+
+    mon.open_flow.emit_buy_from_alert = _no_open
+    mon.open_flow.emit_futures_from_alert = _no_open
+    mon.notify.push_dashboard_event = lambda *_a, **_k: None
+
+    def debug_hook(msg, *args):
+        text = msg % args if args else str(msg)
+        print("probe_scan_debug", text)
+        if "failed" in text:
+            traceback.print_exc()
+
+    scan_mod.logger.debug = debug_hook
+
+    pending = getattr(mon.resonance, "_pending", {}) or {}
+    naive = 0
+    for sides in pending.values():
+        if not isinstance(sides, dict):
+            continue
+        for pump in sides.values():
+            ts = getattr(pump, "signal_time", None)
+            if ts is not None and getattr(ts, "tzinfo", None) is None:
+                naive += 1
+    print("probe_loaded_resonance", {"bases": len(pending), "naive_times": naive})
+
+    for chg, vol, sym in rows:
+        emit_calls.clear()
+        try:
+            asyncio.run(
+                mon.scan.analyze_symbol(
+                    sym,
+                    Market.USDT_M,
+                    0.0,
+                    quote_volume_24h=vol,
+                    change_24h_pct=chg,
+                    source="gainer",
+                )
+            )
+            print("probe_analyze_returned", sym, "emit_calls", list(emit_calls))
+        except Exception as exc:
+            print("probe_analyze_raised", sym, type(exc).__name__, exc)
+            traceback.print_exc()
+    mon.rest.close()
+    mon.futures_metrics.close()
 
 
 if __name__ == "__main__":
