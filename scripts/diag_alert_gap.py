@@ -76,9 +76,42 @@ def main() -> None:
                 "level": r["alert_level"],
                 "score": r["score"],
                 "signal_time": r["signal_time"],
+                "source": r["signal_source"],
                 "sh": shanghai_date(r["signal_time"]),
             }
         )
+    after = conn.execute(
+        """SELECT id, symbol, alert_type, alert_level, score, signal_time, alert_no
+           FROM alert_log
+           WHERE signal_time >= '2026-12-11T22:00:00'
+           ORDER BY id"""
+    ).fetchall()
+    print(f"=== alerts since 2026-12-11T22:00Z n={len(after)} ===")
+    for r in after:
+        print(dict(r), "sh", shanghai_date(r["signal_time"]))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(alert_log)")]
+    print("alert_log_cols", cols)
+    if "trade_records" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        trades = conn.execute(
+            """SELECT id, symbol, side, alert_type, signal_time, created_at
+               FROM trade_records
+               WHERE signal_time >= '2026-12-11T22:50:00'
+               ORDER BY id DESC LIMIT 12"""
+        ).fetchall()
+        print(f"=== trades after last alert n_shown={len(trades)} ===")
+        for r in trades:
+            print(dict(r), "sh", shanghai_date(r["signal_time"]))
+        trade_n = conn.execute(
+            "SELECT COUNT(*) AS n FROM trade_records WHERE signal_time >= '2026-12-12T00:42:21'"
+        ).fetchone()["n"]
+        print("trades_since_c_cutoff", trade_n)
+        kinds = conn.execute(
+            """SELECT COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n
+               FROM trade_records
+               WHERE signal_time >= '2026-12-12T00:42:21'
+               GROUP BY 1 ORDER BY n DESC"""
+        ).fetchall()
+        print("trade_types_since_c_cutoff", [dict(r) for r in kinds])
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     print("tables", sorted(tables))
@@ -104,6 +137,16 @@ def main() -> None:
                     if isinstance(payload, dict):
                         newest.append((str(payload.get("signal_time") or ""), base, side, payload.get("symbol")))
             newest.sort(reverse=True)
+            markets = {}
+            both = []
+            for base, mkts in (sides.items() if isinstance(sides, dict) else []):
+                if not isinstance(mkts, dict):
+                    continue
+                keys = tuple(sorted(mkts))
+                markets[keys] = markets.get(keys, 0) + 1
+                if "spot" in mkts and "usdt_m" in mkts:
+                    both.append(base)
+            print("resonance_market_sets", markets, "both_sides", both[:20], "both_n", len(both))
             print("resonance_newest", newest[:8])
             for ts, base, side, sym in newest[:6]:
                 payload = ((sides.get(base) or {}).get(side) or {})

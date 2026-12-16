@@ -84,6 +84,24 @@ jobs:
              docker exec binance-pump-monitor sed -n '158,185p' /app/live/services/scan.py || true
              echo '=== deployed AlertSignal fields ==='
              docker exec binance-pump-monitor grep -n 'signal_source\|class AlertSignal' /app/core/models.py || true
+             echo '=== deployed resonance register ==='
+             docker exec binance-pump-monitor sed -n '38,73p' /app/core/resonance.py || true
+             echo '=== monitor process cwd and alert files ==='
+             MPID=\$(docker inspect --format '{{.State.Pid}}' binance-pump-monitor)
+             echo "host_pid=\$MPID"
+             sudo -n ls -l /proc/\$MPID/cwd /proc/\$MPID/root/app/logs/debug/c_signals.log /proc/\$MPID/root/app/data/alert_cooldown.json 2>/dev/null || ls -l /proc/\$MPID/cwd || true
+             sudo -n readlink /proc/\$MPID/cwd || readlink /proc/\$MPID/cwd || true
+             sudo -n tr '\\0' ' ' < /proc/\$MPID/cmdline; echo
+             docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null'
+             echo '=== strace emit files 25s ==='
+             if ! command -v strace >/dev/null 2>&1; then sudo -n apt-get install -y strace >/tmp/strace-install.log 2>&1 || true; fi
+             if command -v strace >/dev/null 2>&1; then
+               sudo -n timeout 25 strace -f -p "\$MPID" -e trace=openat,open,rename,unlink -o /tmp/alert-strace.txt || true
+               echo "strace_lines=\$(wc -l < /tmp/alert-strace.txt 2>/dev/null || echo 0)"
+               grep -E 'c_signals|alert_cooldown|trades.db' /tmp/alert-strace.txt | tail -n 40 || true
+             else
+               echo 'strace unavailable'
+             fi
              echo '=== monitor uid and file perms ==='
              docker exec binance-pump-monitor sh -c 'id; ps -o pid,user,cmd -p 1; ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json; test -w /app/logs/debug/c_signals.log && echo c_writable || echo c_not_writable; test -w /app/data/alert_cooldown.json && echo cd_writable || echo cd_not_writable' || true
              echo '=== monitor env ==='
