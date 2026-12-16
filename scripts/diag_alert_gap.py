@@ -102,6 +102,62 @@ def main() -> None:
         for line in lines[-8:]:
             print("C", line)
 
+    cool = Path("/app/data/alert_cooldown.json")
+    if not cool.is_file():
+        cool = Path("data/alert_cooldown.json")
+    if cool.is_file():
+        data = json.loads(cool.read_text())
+        print(f"=== cooldown n={len(data)} mtime={cool.stat().st_mtime} ===")
+        items = list(data.items())
+        naive = aware = 0
+        latest = ""
+        for k, v in items:
+            s = str(v)
+            if s > latest:
+                latest = s
+            try:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    naive += 1
+                else:
+                    aware += 1
+            except Exception:
+                naive += 1
+        print({"naive": naive, "aware": aware, "latest": latest})
+        for k, v in items[-8:]:
+            print("CD", k, v)
+        for key in ("usdt_m:FRAXUSDT:PUMP_USDT_M", "usdt_m:ARKUSDT:PUMP_USDT_M", "usdt_m:BLUAIUSDT:PUMP_USDT_M"):
+            print("CDKEY", key, data.get(key))
+
+    mlog = Path("/app/logs/monitor.log")
+    if not mlog.is_file():
+        mlog = Path("logs/monitor.log")
+    if mlog.is_file():
+        print(f"=== monitor.log size={mlog.stat().st_size} mtime={datetime.fromtimestamp(mlog.stat().st_mtime, tz=timezone.utc).isoformat()} ===")
+        # scan last ~8MB for alert-path clues since Dec 12
+        with mlog.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 8_000_000))
+            text = f.read().decode("utf-8", "replace")
+        keys = (
+            "Alert venue",
+            "Analyze ",
+            "failed",
+            "Traceback",
+            "ERROR",
+            "Gainer scan",
+            "notify",
+            "create_task",
+            "chip_leverage",
+            "insert",
+            "UNIQUE",
+        )
+        hits = [ln for ln in text.splitlines() if any(k in ln for k in keys)]
+        print(f"monitor.log recent hits={len(hits)}")
+        for ln in hits[-40:]:
+            print("LOG", ln[:300])
+
     # public Binance futures 24h gainers right now + live score probe
     try:
         import urllib.request
@@ -176,8 +232,37 @@ def main() -> None:
                     "momentum": getattr(score, "momentum", None),
                 }
             )
+            # dry-run post-score emit path that analyze_symbol uses
+            from core.models import AlertLevel, AlertSignal, PumpMetrics
+            from datetime import datetime, timezone
+            from core.alert_manager import AlertManager
+            from api.serializers import alert_signal_to_dict
+
+            try:
+                sig = AlertSignal(
+                    symbol=sym,
+                    market=Market.USDT_M,
+                    alert_type="PUMP_USDT_M",
+                    level=AlertLevel(level),
+                    score=score,
+                    price=float(candles[-1].close),
+                    metrics=metrics,
+                    signal_time=datetime.now(timezone.utc),
+                    signal_source="binance_market",
+                )
+                payload = alert_signal_to_dict(sig)
+                print("  serialize_ok", payload.get("alert_no"), payload.get("alert_level"))
+                am = AlertManager(cfg, db=None, persist_cooldown=False)
+                # do not mutate live cooldown; just exercise compare logic if key exists
+                print("  should_emit_dry", am.should_emit(sig), "debug_c", am.debug_log_c)
+            except Exception as exc:
+                import traceback
+                print("  emit_path_failed", type(exc).__name__, exc)
+                traceback.print_exc()
     except Exception as exc:
+        import traceback
         print("gainer probe failed:", exc)
+        traceback.print_exc()
 
 
 if __name__ == "__main__":
