@@ -107,6 +107,17 @@ def main() -> None:
         "alerts_shanghai_today",
         {"date": now_sh.strftime("%Y-%m-%d"), "start_utc": today_start_utc.isoformat(), "n": today_n},
     )
+    power_alerts = conn.execute(
+        """SELECT id, symbol, alert_type, alert_level, score, signal_time, signal_source
+           FROM alert_log
+           WHERE symbol LIKE 'POWER%'
+           ORDER BY id DESC LIMIT 12"""
+    ).fetchall()
+    print("=== POWER alerts ===")
+    for r in power_alerts:
+        print(dict(r), "sh", shanghai_date(r["signal_time"]))
+    power_today = [r for r in power_alerts if str(r["signal_time"] or "") >= today_start_utc.isoformat()]
+    print("power_alerts_shanghai_today", len(power_today))
 
     last = conn.execute(
         """SELECT id, symbol, alert_type, alert_level, score, market, exchange,
@@ -225,6 +236,7 @@ def main() -> None:
             fut_newest = [row for row in newest if row[2] == "usdt_m"][:3]
             print("resonance_newest_spot", spot_newest)
             print("resonance_newest_usdt_m", fut_newest)
+            print("resonance_power", (sides.get("POWER") if isinstance(sides, dict) else None))
             for base in both:
                 print("resonance_both", base, sides.get(base))
             print("resonance_newest", newest[:8])
@@ -279,6 +291,10 @@ def main() -> None:
         print(f"c_signals lines={len(lines)}")
         for line in lines[-8:]:
             print("C", line)
+        power_c = [line for line in lines if "POWER" in line and line.startswith("2026-12-16")]
+        print("power_c_today", len(power_c))
+        for line in power_c[-12:]:
+            print("POWER_C", line)
 
     cool = Path("/app/data/alert_cooldown.json")
     if not cool.is_file():
@@ -311,6 +327,7 @@ def main() -> None:
             "usdt_m:VTHOUSDT:PUMP_USDT_M",
             "usdt_m:SUPERUSDT:PUMP_USDT_M",
             "usdt_m:BIOUSDT:PUMP_USDT_M",
+            "usdt_m:POWERUSDT:PUMP_USDT_M",
         ):
             print("CDKEY", key, data.get(key))
         # Replay live AlertManager emit against copied state; never write production files.
@@ -404,6 +421,29 @@ def main() -> None:
         print(f"=== binance futures gainers chg>=5 vol>=1M n={len(rows)} ===")
         for chg, vol, sym in rows[:15]:
             print(f"  {sym} +{chg:.2f}% vol={vol/1e6:.1f}M")
+        power_row = next((row for row in rows if row[2] == "POWERUSDT"), None)
+        print("power_gainer_row", None if power_row is None else {
+            "chg": round(power_row[0], 2),
+            "vol": power_row[1],
+            "rank": rows.index(power_row) + 1,
+        })
+        try:
+            with urllib.request.urlopen(
+                "https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=POWERUSDT", timeout=15
+            ) as resp:
+                tick = json.loads(resp.read().decode())
+            print(
+                "power_ticker",
+                {
+                    "last": tick.get("lastPrice"),
+                    "chg": tick.get("priceChangePercent"),
+                    "vol": tick.get("quoteVolume"),
+                    "high": tick.get("highPrice"),
+                    "low": tick.get("lowPrice"),
+                },
+            )
+        except Exception as exc:
+            print("power_ticker_failed", type(exc).__name__, exc)
 
         import yaml
         from core.aggressive import apply_aggressive_mode
@@ -431,7 +471,10 @@ def main() -> None:
         )
         engine = ScoringEngine(cfg)
         engine.set_pump_config(cfg.get("pump", {}))
-        for chg, vol, sym in rows[:5]:
+        score_rows = list(rows[:5])
+        if power_row is not None and power_row not in score_rows:
+            score_rows.append(power_row)
+        for chg, vol, sym in score_rows:
             kurl = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={interval}&limit=72"
             with urllib.request.urlopen(kurl, timeout=15) as resp:
                 raw = json.loads(resp.read().decode())
@@ -482,8 +525,11 @@ def main() -> None:
                 print("  emit_path_failed", type(exc).__name__, exc)
                 traceback.print_exc()
 
-        probe_live_analyze(cfg, rows[:8])
-        probe_swallowed_analyze(rows[:3])
+        analyze_rows = list(rows[:8])
+        if power_row is not None and power_row not in analyze_rows:
+            analyze_rows.append(power_row)
+        probe_live_analyze(cfg, analyze_rows)
+        probe_swallowed_analyze(analyze_rows[:3] if power_row is None else [power_row])
     except Exception as exc:
         import traceback
         print("gainer probe failed:", exc)

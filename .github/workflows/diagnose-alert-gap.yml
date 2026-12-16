@@ -105,7 +105,10 @@ jobs:
              echo '=== gainer scans today utc ==='
              grep 'Gainer scan usdt_m analyzed' logs/monitor.log | grep '2026-12-16 ' | tail -n 12 || true
              echo '=== alert venue today utc ==='
-             grep 'Alert venue' logs/monitor.log | grep '2026-12-16 ' | tail -n 8 || true
+             grep 'Alert venue' logs/monitor.log | grep '2026-12-16 ' | tail -n 20 || true
+             echo '=== POWER today ==='
+             grep 'POWER' logs/monitor.log | grep '2026-12-16 ' | grep -E 'Alert venue|Gainer scan|Analyze |klines\?symbol=POWER' | tail -n 30 || true
+             grep 'POWERUSDT' logs/debug/c_signals.log | grep '2026-12-16' | tail -n 12 || true
              echo '=== files after trace ==='
              ls -l --time-style=full-iso logs/debug/c_signals.log data/alert_cooldown.json || true
              docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_alert_gap.py --after
