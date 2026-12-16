@@ -98,6 +98,15 @@ def main() -> None:
     mn = conn.execute("SELECT MIN(id) AS v FROM alert_log").fetchone()["v"]
     mx = conn.execute("SELECT MAX(id) AS v FROM alert_log").fetchone()["v"]
     print(f"alert_log count={n} min_id={mn} max_id={mx}")
+    today_start_utc = now_sh.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    today_n = conn.execute(
+        "SELECT COUNT(*) AS n FROM alert_log WHERE signal_time >= ?",
+        (today_start_utc.isoformat(),),
+    ).fetchone()["n"]
+    print(
+        "alerts_shanghai_today",
+        {"date": now_sh.strftime("%Y-%m-%d"), "start_utc": today_start_utc.isoformat(), "n": today_n},
+    )
 
     last = conn.execute(
         """SELECT id, symbol, alert_type, alert_level, score, market, exchange,
