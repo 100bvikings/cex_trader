@@ -70,8 +70,8 @@ jobs:
              docker inspect --format '{{.State.Health.Status}} {{range .State.Health.Log}}{{.Start}} {{.ExitCode}} {{.Output}}{{end}}' binance-pump-monitor || true
              echo
              echo '=== c_signals after cutoff ==='
-             awk '$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | wc -l
-             awk '$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | tail -n 12 || true
+             awk '\$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | wc -l
+             awk '\$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | tail -n 12 || true
              echo '=== monitor env ==='
              docker exec binance-pump-monitor printenv MONITOR_ARGS || true
              docker exec binance-pump-monitor ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json || true
