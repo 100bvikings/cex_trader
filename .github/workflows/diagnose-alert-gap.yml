@@ -92,7 +92,7 @@ jobs:
              sudo -n ls -l /proc/\$MPID/cwd /proc/\$MPID/root/app/logs/debug/c_signals.log /proc/\$MPID/root/app/data/alert_cooldown.json 2>/dev/null || ls -l /proc/\$MPID/cwd || true
              sudo -n readlink /proc/\$MPID/cwd || readlink /proc/\$MPID/cwd || true
              sudo -n tr '\\0' ' ' < /proc/\$MPID/cmdline; echo
-             docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null'
+             docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null' || true
              echo '=== strace emit files 25s ==='
              if ! command -v strace >/dev/null 2>&1; then sudo -n apt-get install -y strace >/tmp/strace-install.log 2>&1 || true; fi
              if command -v strace >/dev/null 2>&1; then

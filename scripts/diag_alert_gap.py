@@ -147,6 +147,12 @@ def main() -> None:
                 if "spot" in mkts and "usdt_m" in mkts:
                     both.append(base)
             print("resonance_market_sets", markets, "both_sides", both[:20], "both_n", len(both))
+            spot_newest = [row for row in newest if row[2] == "spot"][:6]
+            fut_newest = [row for row in newest if row[2] == "usdt_m"][:3]
+            print("resonance_newest_spot", spot_newest)
+            print("resonance_newest_usdt_m", fut_newest)
+            for base in both:
+                print("resonance_both", base, sides.get(base))
             print("resonance_newest", newest[:8])
             for ts, base, side, sym in newest[:6]:
                 payload = ((sides.get(base) or {}).get(side) or {})
