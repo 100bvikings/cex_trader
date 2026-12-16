@@ -58,6 +58,14 @@ def main() -> None:
                   signal_source, signal_time
            FROM alert_log ORDER BY id DESC LIMIT 8"""
     ).fetchall()
+    bio = conn.execute(
+        """SELECT id, symbol, alert_level, score, signal_time
+           FROM alert_log WHERE symbol IN ('BIOUSDT','VTHOUSDT')
+           ORDER BY id DESC LIMIT 6"""
+    ).fetchall()
+    print("=== BIO/VTHO alerts ===")
+    for r in bio:
+        print(dict(r), "sh", shanghai_date(r["signal_time"]))
     print("=== recent 8 alerts by id ===")
     for r in last:
         print(
@@ -81,6 +89,22 @@ def main() -> None:
         print(f"=== runtime_state n={len(rows)} ===")
         for r in rows:
             print({"key": r["key"], "updated_at": r["updated_at"], "v": r["v"]})
+        pending_row = conn.execute(
+            "SELECT value_json FROM runtime_state WHERE key='resonance_pending'"
+        ).fetchone()
+        if pending_row:
+            pending = json.loads(pending_row["value_json"] or "{}")
+            sides = pending.get("pending") or pending
+            print("resonance_pending_bases", sorted(sides)[:40], "n", len(sides))
+            newest = []
+            for base, mkts in (sides.items() if isinstance(sides, dict) else []):
+                if not isinstance(mkts, dict):
+                    continue
+                for side, payload in mkts.items():
+                    if isinstance(payload, dict):
+                        newest.append((str(payload.get("signal_time") or ""), base, side, payload.get("symbol")))
+            newest.sort(reverse=True)
+            print("resonance_newest", newest[:8])
 
     for fname in (
         "data/alert_cooldown.json",
@@ -126,7 +150,13 @@ def main() -> None:
         print({"naive": naive, "aware": aware, "latest": latest})
         for k, v in items[-8:]:
             print("CD", k, v)
-        for key in ("usdt_m:FRAXUSDT:PUMP_USDT_M", "usdt_m:ARKUSDT:PUMP_USDT_M", "usdt_m:BLUAIUSDT:PUMP_USDT_M"):
+        for key in (
+            "usdt_m:FRAXUSDT:PUMP_USDT_M",
+            "usdt_m:ARKUSDT:PUMP_USDT_M",
+            "usdt_m:BLUAIUSDT:PUMP_USDT_M",
+            "usdt_m:VTHOUSDT:PUMP_USDT_M",
+            "usdt_m:BIOUSDT:PUMP_USDT_M",
+        ):
             print("CDKEY", key, data.get(key))
 
     mlog = Path("/app/logs/monitor.log")

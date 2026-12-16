@@ -70,8 +70,16 @@ jobs:
              docker inspect --format '{{.State.Health.Status}} {{range .State.Health.Log}}{{.Start}} {{.ExitCode}} {{.Output}}{{end}}' binance-pump-monitor || true
              echo
              echo '=== c_signals after cutoff ==='
-             awk '\$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | wc -l
-             awk '\$1 >= "2026-12-12T00:42:21"' logs/debug/c_signals.log | tail -n 12 || true
+             awk '\$1 >= \"2026-12-12T00:42:21\"' logs/debug/c_signals.log | wc -l || true
+             awk '\$1 >= \"2026-12-12T00:42:21\"' logs/debug/c_signals.log | tail -n 12 || true
+             echo '=== last kline requests ==='
+             grep 'fapi/v1/klines' logs/monitor.log | tail -n 8 || true
+             echo '=== klines around last gainer ==='
+             grep -E '^2026-12-16 00:5[6-9]|^2026-12-16 01:0' logs/monitor.log | grep -E 'klines|Gainer scan|Alert venue' | tail -n 40 || true
+             echo '=== klines after Dec12 restart ==='
+             grep 'fapi/v1/klines' logs/monitor.log | grep -E '2026-12-12 00:5|2026-12-12 01:' | tail -n 10 || true
+             echo '=== deployed monitor attrs ==='
+             docker exec binance-pump-monitor grep -n 'self.rest\|self.scoring\|self.futures_metrics\|self.resonance\|self.alert_manager\|self.paper' /app/monitor.py | head -n 20 || true
              echo '=== monitor env ==='
              docker exec binance-pump-monitor printenv MONITOR_ARGS || true
              docker exec binance-pump-monitor ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json || true
