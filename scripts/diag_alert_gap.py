@@ -105,6 +105,13 @@ def main() -> None:
                         newest.append((str(payload.get("signal_time") or ""), base, side, payload.get("symbol")))
             newest.sort(reverse=True)
             print("resonance_newest", newest[:8])
+            for ts, base, side, sym in newest[:6]:
+                payload = ((sides.get(base) or {}).get(side) or {})
+                print("resonance_row", payload)
+        seq = conn.execute(
+            "SELECT name, seq FROM sqlite_sequence WHERE name='alert_log'"
+        ).fetchone()
+        print("alert_log_seq", dict(seq) if seq else None)
 
     for fname in (
         "data/alert_cooldown.json",
@@ -409,6 +416,7 @@ def probe_live_analyze(cfg: dict, rows: list[tuple[float, float, str]]) -> None:
             step = "serialize"
             alert_signal_to_dict(signal)
             step = "should_emit"
+            am._debug_path = Path("/tmp/diag_c_signals.log")
             emit = am.should_emit(signal)
             levels[level.value] = levels.get(level.value, 0) + 1
             details = score.details or {}
