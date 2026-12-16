@@ -94,7 +94,7 @@ jobs:
              sudo -n tr '\\0' ' ' < /proc/\$MPID/cmdline; echo
              docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null' || true
              echo '=== recover leftover strace ==='
-             sudo -n pkill -f 'strace -f -p' || true
+             sudo -n pkill -x strace || true
              ls -l /tmp/alert-strace.txt || true
              echo strace_lines=\$(wc -l < /tmp/alert-strace.txt 2>/dev/null || echo 0)
              echo '=== strace unique opens ==='
