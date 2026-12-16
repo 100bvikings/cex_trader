@@ -9,7 +9,7 @@ on:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -93,11 +93,11 @@ jobs:
              sudo -n readlink /proc/\$MPID/cwd || readlink /proc/\$MPID/cwd || true
              sudo -n tr '\\0' ' ' < /proc/\$MPID/cmdline; echo
              docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null' || true
-             echo '=== strace emit files 120s ==='
+             echo '=== strace emit files 18m ==='
              date -u +trace_start=%Y-%m-%dT%H:%M:%SZ
              if ! command -v strace >/dev/null 2>&1; then sudo -n apt-get install -y strace >/tmp/strace-install.log 2>&1 || true; fi
              if command -v strace >/dev/null 2>&1; then
-               sudo -n timeout 120 strace -f -p \$MPID -e trace=openat,open,rename,unlink -o /tmp/alert-strace.txt || true
+               sudo -n timeout 1080 strace -f -p \$MPID -e trace=openat,open,rename,unlink -o /tmp/alert-strace.txt || true
                echo strace_lines=\$(wc -l < /tmp/alert-strace.txt 2>/dev/null || echo 0)
                echo '=== strace unique opens ==='
                grep openat /tmp/alert-strace.txt | cut -d, -f2 | sort | uniq -c | sort -nr | head -n 30 || true
