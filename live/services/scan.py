@@ -20,6 +20,7 @@ from core.strategy_log import log_strategy_event
 from core.trend_context import allow_long
 from exchanges.alert_route import attach_venue_to_signal
 from notifier.telegram import notify_signal
+from runtime.state_store import save_resonance
 
 if TYPE_CHECKING:
     from live.ports import MonitorHost
@@ -228,7 +229,7 @@ class ScanService:
                 )
 
         except Exception as exc:
-            logger.debug("Analyze %s failed: %s", symbol, exc)
+            logger.warning("Analyze %s failed: %s", symbol, exc, exc_info=True)
 
     async def run_gainer_scan_market(
         self,
