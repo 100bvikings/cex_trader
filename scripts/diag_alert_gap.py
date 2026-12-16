@@ -118,6 +118,78 @@ def main() -> None:
         print(dict(r), "sh", shanghai_date(r["signal_time"]))
     power_today = [r for r in power_alerts if str(r["signal_time"] or "") >= today_start_utc.isoformat()]
     print("power_alerts_shanghai_today", len(power_today))
+    power_detail = conn.execute(
+        """SELECT id, alert_level, score, price, signal_time, score_breakdown
+           FROM alert_log
+           WHERE symbol='POWERUSDT' AND signal_time >= ?
+           ORDER BY id""",
+        (today_start_utc.isoformat(),),
+    ).fetchall()
+    print("=== POWER alert detail today ===")
+    for r in power_detail:
+        detail = {}
+        raw = r["score_breakdown"]
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {}
+            if isinstance(parsed, dict):
+                details = parsed.get("details") if isinstance(parsed.get("details"), dict) else parsed
+                detail = {
+                    "rsi": details.get("rsi"),
+                    "change_1h_pct": details.get("change_1h_pct"),
+                    "pump_score": details.get("pump_score"),
+                    "entry_quality_delta": details.get("entry_quality_delta"),
+                    "momentum": parsed.get("momentum"),
+                }
+        print(
+            {
+                "id": r["id"],
+                "level": r["alert_level"],
+                "score": r["score"],
+                "price": r["price"],
+                "signal_time": r["signal_time"],
+                "sh": shanghai_date(r["signal_time"]),
+                **detail,
+            }
+        )
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "trade_records" in tables:
+        power_trades = conn.execute(
+            """SELECT id, side, price, quantity, cost_usdt, alert_type, alert_level, score,
+                      signal_time, pnl_usdt, pnl_pct, created_at, fee_usdt
+               FROM trade_records
+               WHERE symbol='POWERUSDT' AND signal_time >= ?
+               ORDER BY id""",
+            (today_start_utc.isoformat(),),
+        ).fetchall()
+        print("power_trades_today", len(power_trades))
+        for r in power_trades:
+            print("POWER_TRADE", dict(r), "sh", shanghai_date(r["signal_time"]))
+    if "positions" in tables:
+        power_pos = conn.execute(
+            """SELECT id, status, position_side, entry_price, entry_time, exit_time,
+                      leverage, margin_usdt, peak_price, trough_price
+               FROM positions
+               WHERE symbol='POWERUSDT' AND entry_time >= ?
+               ORDER BY id""",
+            (today_start_utc.isoformat(),),
+        ).fetchall()
+        print("power_positions_today", len(power_pos))
+        for r in power_pos:
+            print("POWER_POS", dict(r))
+    if "strategy_events" in tables:
+        power_ev = conn.execute(
+            """SELECT event_time, event_type, side, score, price, pnl_pct, reason
+               FROM strategy_events
+               WHERE symbol='POWERUSDT' AND event_time >= ?
+               ORDER BY id""",
+            (today_start_utc.isoformat(),),
+        ).fetchall()
+        print("power_events_today", len(power_ev))
+        for r in power_ev:
+            print("POWER_EV", dict(r), "sh", shanghai_date(r["event_time"]))
 
     last = conn.execute(
         """SELECT id, symbol, alert_type, alert_level, score, market, exchange,
@@ -444,6 +516,104 @@ def main() -> None:
             )
         except Exception as exc:
             print("power_ticker_failed", type(exc).__name__, exc)
+        try:
+            start_ms = int(datetime(2026, 12, 16, 7, 50, tzinfo=timezone.utc).timestamp() * 1000)
+            kurl = (
+                "https://fapi.binance.com/fapi/v1/klines?symbol=POWERUSDT"
+                f"&interval=1m&startTime={start_ms}&limit=1500"
+            )
+            with urllib.request.urlopen(kurl, timeout=20) as resp:
+                kl = json.loads(resp.read().decode())
+            print("power_1m_n", len(kl))
+            entry_ms = int(datetime(2026, 12, 16, 7, 52, tzinfo=timezone.utc).timestamp() * 1000)
+            after = [k for k in kl if int(k[0]) >= entry_ms]
+            if after:
+                entry = float(after[0][1])
+                highs = [float(k[2]) for k in after]
+                lows = [float(k[3]) for k in after]
+                last = float(after[-1][4])
+                max_high = max(highs)
+                min_low = min(lows)
+                print(
+                    "power_path_from_a",
+                    {
+                        "entry_open": entry,
+                        "first_bar": datetime.fromtimestamp(after[0][0] / 1000, timezone.utc).isoformat(),
+                        "last_bar": datetime.fromtimestamp(after[-1][0] / 1000, timezone.utc).isoformat(),
+                        "last_close": last,
+                        "max_high": max_high,
+                        "min_low": min_low,
+                        "max_up_pct": round((max_high / entry - 1) * 100, 3),
+                        "max_down_pct": round((min_low / entry - 1) * 100, 3),
+                        "hold_to_now_pct": round((last / entry - 1) * 100, 3),
+                    },
+                )
+                marks = []
+                for k in after:
+                    ts = datetime.fromtimestamp(int(k[0]) / 1000, timezone.utc)
+                    hi = float(k[2])
+                    lo = float(k[3])
+                    for name, level, side in (
+                        ("up_0.5", entry * 1.005, "high"),
+                        ("up_1.5", entry * 1.015, "high"),
+                        ("up_4", entry * 1.04, "high"),
+                        ("down_1", entry * 0.99, "low"),
+                    ):
+                        hit = hi >= level if side == "high" else lo <= level
+                        if hit and name not in {m["name"] for m in marks}:
+                            marks.append({"name": name, "utc": ts.isoformat(), "high": hi, "low": lo})
+                print("power_first_hits", marks)
+                # conservative 1m replay: stop 1% price, stale if 28m peak < 0.5%,
+                # first TP 1.5% close half, second 4% close 35% of original
+                stop = entry * 0.99
+                peak = entry
+                qty = 1.0
+                realized = 0.0
+                events = []
+                stale_checked = False
+                for k in after:
+                    ts = datetime.fromtimestamp(int(k[0]) / 1000, timezone.utc)
+                    hi = float(k[2])
+                    lo = float(k[3])
+                    cl = float(k[4])
+                    held_min = (int(k[0]) - entry_ms) / 60000
+                    if lo <= stop:
+                        realized += qty * ((stop / entry) - 1)
+                        events.append({"utc": ts.isoformat(), "exit": "stop", "px": stop, "qty": qty})
+                        qty = 0.0
+                        break
+                    peak = max(peak, hi)
+                    if qty > 0.5 and hi >= entry * 1.015:
+                        realized += 0.5 * 0.015
+                        qty -= 0.5
+                        events.append({"utc": ts.isoformat(), "exit": "tp1", "px": entry * 1.015})
+                    if qty > 0.15 and hi >= entry * 1.04:
+                        close_qty = 0.35
+                        realized += close_qty * 0.04
+                        qty -= close_qty
+                        events.append({"utc": ts.isoformat(), "exit": "tp2", "px": entry * 1.04})
+                    if not stale_checked and held_min >= 28:
+                        stale_checked = True
+                        if (peak / entry - 1) * 100 < 0.5 and qty > 0:
+                            realized += qty * ((cl / entry) - 1)
+                            events.append({"utc": ts.isoformat(), "exit": "stale", "px": cl, "qty": qty})
+                            qty = 0.0
+                            break
+                if qty > 0:
+                    realized += qty * ((last / entry) - 1)
+                    events.append({"exit": "hold_now", "px": last, "qty": qty})
+                fee = 0.0004 * 2
+                print(
+                    "power_rule_replay",
+                    {
+                        "events": events,
+                        "gross_pct": round(realized * 100, 3),
+                        "net_pct_after_taker": round((realized - fee) * 100, 3),
+                        "roe_5x_net_pct": round((realized - fee) * 5 * 100, 2),
+                    },
+                )
+        except Exception as exc:
+            print("power_path_failed", type(exc).__name__, exc)
 
         import yaml
         from core.aggressive import apply_aggressive_mode
@@ -467,6 +637,12 @@ def main() -> None:
                 "buy_alert_kline_interval": interval,
                 "alert_min_score": (cfg.get("scoring") or {}).get("alert_min_score"),
                 "debug_log_c_level": (cfg.get("alerts") or {}).get("debug_log_c_level"),
+                "long_min_score": (
+                    ((cfg.get("trading") or {}).get("futures_paper") or {})
+                    .get("open_triggers", {})
+                    .get("long", {})
+                    .get("min_score")
+                ),
             },
         )
         engine = ScoringEngine(cfg)
