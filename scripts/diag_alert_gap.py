@@ -39,7 +39,53 @@ def shanghai_date(iso: str | None) -> str:
     return dt.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def print_resonance_after() -> None:
+    db_path = find_db()
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute(
+        "SELECT updated_at, value_json FROM runtime_state WHERE key='resonance_pending'"
+    ).fetchone()
+    print("resonance_updated", row[0] if row else None)
+    pending = {}
+    if row and row[1]:
+        data = json.loads(row[1])
+        pending = data.get("pending") or {}
+    newest = []
+    for _base, sides in pending.items():
+        if not isinstance(sides, dict):
+            continue
+        for side, payload in sides.items():
+            if isinstance(payload, dict):
+                newest.append(
+                    (
+                        str(payload.get("signal_time") or ""),
+                        payload.get("symbol"),
+                        side,
+                        payload.get("score"),
+                    )
+                )
+    newest.sort(reverse=True)
+    print("resonance_newest_after", newest[:5])
+    for path in (
+        Path("/app/logs/debug/c_signals.log"),
+        Path("/app/data/alert_cooldown.json"),
+    ):
+        if path.is_file():
+            st = path.stat()
+            print(
+                "after_file",
+                str(path),
+                "mtime",
+                datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                "size",
+                st.st_size,
+            )
+
+
 def main() -> None:
+    if "--after" in sys.argv:
+        print_resonance_after()
+        return
     db_path = find_db()
     now_utc = datetime.now(timezone.utc)
     now_sh = now_utc.astimezone(SHANGHAI)
@@ -112,6 +158,25 @@ def main() -> None:
                GROUP BY 1 ORDER BY n DESC"""
         ).fetchall()
         print("trade_types_since_c_cutoff", [dict(r) for r in kinds])
+    if "strategy_events" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        ev = conn.execute(
+            """SELECT event_type, COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n,
+                      MAX(event_time) AS last_time
+               FROM strategy_events
+               WHERE event_time >= '2026-12-11T22:50:00'
+               GROUP BY 1, 2
+               ORDER BY n DESC
+               LIMIT 30"""
+        ).fetchall()
+        print("strategy_events_since_last_alert", [dict(r) for r in ev])
+        pump_ev = conn.execute(
+            """SELECT id, event_type, symbol, alert_type, score, event_time, reason
+               FROM strategy_events
+               WHERE event_time >= '2026-12-11T22:50:00'
+                 AND COALESCE(alert_type,'') IN ('PUMP_USDT_M','PUMP_SPOT','RESONANCE')
+               ORDER BY id DESC LIMIT 12"""
+        ).fetchall()
+        print("pump_strategy_events", [dict(r) for r in pump_ev])
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     print("tables", sorted(tables))

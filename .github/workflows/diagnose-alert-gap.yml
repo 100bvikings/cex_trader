@@ -9,7 +9,7 @@ on:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -93,15 +93,26 @@ jobs:
              sudo -n readlink /proc/\$MPID/cwd || readlink /proc/\$MPID/cwd || true
              sudo -n tr '\\0' ' ' < /proc/\$MPID/cmdline; echo
              docker exec binance-pump-monitor sh -c 'pwd; ls -l /proc/1/cwd; find / -name c_signals.log 2>/dev/null; find / -name alert_cooldown.json 2>/dev/null' || true
-             echo '=== strace emit files 25s ==='
+             echo '=== strace emit files 120s ==='
+             date -u +trace_start=%Y-%m-%dT%H:%M:%SZ
              if ! command -v strace >/dev/null 2>&1; then sudo -n apt-get install -y strace >/tmp/strace-install.log 2>&1 || true; fi
              if command -v strace >/dev/null 2>&1; then
-               sudo -n timeout 25 strace -f -p \$MPID -e trace=openat,open,rename,unlink -o /tmp/alert-strace.txt || true
+               sudo -n timeout 120 strace -f -p \$MPID -e trace=openat,open,rename,unlink -o /tmp/alert-strace.txt || true
                echo strace_lines=\$(wc -l < /tmp/alert-strace.txt 2>/dev/null || echo 0)
-               grep -E 'c_signals|alert_cooldown|trades.db' /tmp/alert-strace.txt | tail -n 40 || true
+               echo '=== strace unique opens ==='
+               grep openat /tmp/alert-strace.txt | cut -d, -f2 | sort | uniq -c | sort -nr | head -n 30 || true
+               echo c_signals_opens=\$(grep -c c_signals /tmp/alert-strace.txt || true)
+               echo cooldown_opens=\$(grep -c alert_cooldown /tmp/alert-strace.txt || true)
+               echo db_opens=\$(grep -c trades.db /tmp/alert-strace.txt || true)
              else
                echo 'strace unavailable'
              fi
+             date -u +trace_end=%Y-%m-%dT%H:%M:%SZ
+             echo '=== files after trace ==='
+             ls -l --time-style=full-iso logs/debug/c_signals.log data/alert_cooldown.json || true
+             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_alert_gap.py --after
+             echo '=== klines/gainer during trace window ==='
+             grep -E 'klines\?symbol=|Gainer scan|Alert venue' logs/monitor.log | tail -n 20 || true
              echo '=== monitor uid and file perms ==='
              docker exec binance-pump-monitor sh -c 'id; ps -o pid,user,cmd -p 1; ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json; test -w /app/logs/debug/c_signals.log && echo c_writable || echo c_not_writable; test -w /app/data/alert_cooldown.json && echo cd_writable || echo cd_not_writable' || true
              echo '=== monitor env ==='
