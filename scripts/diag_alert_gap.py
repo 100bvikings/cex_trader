@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -55,9 +56,9 @@ def main() -> None:
     last = conn.execute(
         """SELECT id, symbol, alert_type, alert_level, score, market, exchange,
                   signal_source, signal_time
-           FROM alert_log ORDER BY id DESC LIMIT 20"""
+           FROM alert_log ORDER BY id DESC LIMIT 8"""
     ).fetchall()
-    print("=== recent 20 alerts by id ===")
+    print("=== recent 8 alerts by id ===")
     for r in last:
         print(
             {
@@ -66,71 +67,66 @@ def main() -> None:
                 "type": r["alert_type"],
                 "level": r["alert_level"],
                 "score": r["score"],
-                "market": r["market"],
-                "exchange": r["exchange"],
-                "source": r["signal_source"],
                 "signal_time": r["signal_time"],
                 "sh": shanghai_date(r["signal_time"]),
             }
         )
 
-    hist = conn.execute(
-        """SELECT substr(replace(signal_time,'T',' '),1,10) AS utc_day, COUNT(*) AS n
-           FROM alert_log
-           GROUP BY 1
-           ORDER BY 1 DESC
-           LIMIT 12"""
-    ).fetchall()
-    print("=== utc day hist ===")
-    for r in hist:
-        print(dict(r))
-
-    by_type = conn.execute(
-        """SELECT alert_type, COUNT(*) AS n, MAX(signal_time) AS last_t
-           FROM alert_log GROUP BY 1 ORDER BY last_t DESC"""
-    ).fetchall()
-    print("=== last alert_type times ===")
-    for r in by_type:
-        print({"type": r["alert_type"], "n": r["n"], "last": r["last_t"], "sh": shanghai_date(r["last_t"])})
-
-    trades_n = conn.execute("SELECT COUNT(*) AS n FROM trade_records").fetchone()["n"]
-    last_trades = conn.execute(
-        """SELECT id, symbol, side, alert_type, mode, signal_time, pnl_usdt
-           FROM trade_records ORDER BY id DESC LIMIT 12"""
-    ).fetchall()
-    print(f"=== trade_records count={trades_n} recent 12 ===")
-    for r in last_trades:
-        print(
-            {
-                "id": r["id"],
-                "symbol": r["symbol"],
-                "side": r["side"],
-                "type": r["alert_type"],
-                "mode": r["mode"],
-                "signal_time": r["signal_time"],
-                "sh": shanghai_date(r["signal_time"]),
-                "pnl": r["pnl_usdt"],
-            }
-        )
-
-    trade_hist = conn.execute(
-        """SELECT substr(replace(signal_time,'T',' '),1,10) AS utc_day, COUNT(*) AS n
-           FROM trade_records GROUP BY 1 ORDER BY 1 DESC LIMIT 12"""
-    ).fetchall()
-    print("=== trade utc day hist ===")
-    for r in trade_hist:
-        print(dict(r))
-
-    # runtime / monitor stats if present
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    print("tables_has_runtime", "runtime_state" in tables or "kv_store" in tables)
-    for tname in ("runtime_state", "kv_store", "monitor_stats"):
-        if tname in tables:
-            cols = [c[1] for c in conn.execute(f"PRAGMA table_info({tname})")]
-            print(f"{tname} cols={cols}")
-            rows = conn.execute(f"SELECT * FROM {tname} LIMIT 20").fetchall()
-            for r in rows:
-                print(dict(r))
+    print("tables", sorted(tables))
+    if "runtime_state" in tables:
+        rows = conn.execute(
+            "SELECT key, updated_at, substr(value_json,1,240) AS v FROM runtime_state ORDER BY updated_at DESC"
+        ).fetchall()
+        print(f"=== runtime_state n={len(rows)} ===")
+        for r in rows:
+            print({"key": r["key"], "updated_at": r["updated_at"], "v": r["v"]})
+
+    for fname in (
+        "data/alert_cooldown.json",
+        "/app/data/alert_cooldown.json",
+        "data/config_overrides.yaml",
+        "/app/data/config_overrides.yaml",
+        "logs/debug/c_signals.log",
+        "/app/logs/debug/c_signals.log",
+    ):
+        p = Path(fname)
+        print(f"file {p} exists={p.is_file()} size={p.stat().st_size if p.is_file() else 0}")
+
+    cpath = Path("/app/logs/debug/c_signals.log")
+    if not cpath.is_file():
+        cpath = Path("logs/debug/c_signals.log")
+    if cpath.is_file():
+        lines = cpath.read_text(errors="replace").splitlines()
+        print(f"c_signals lines={len(lines)}")
+        for line in lines[-8:]:
+            print("C", line)
+
+    # public Binance futures 24h gainers right now
+    try:
+        import urllib.request
+
+        url = "https://fapi.binance.com/fapi/v1/ticker/24hr"
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            tickers = json.loads(resp.read().decode())
+        rows = []
+        for t in tickers:
+            sym = str(t.get("symbol") or "")
+            if not sym.endswith("USDT") or "_" in sym:
+                continue
+            try:
+                chg = float(t.get("priceChangePercent") or 0)
+                vol = float(t.get("quoteVolume") or 0)
+            except (TypeError, ValueError):
+                continue
+            if vol >= 5_000_000 and chg >= 5.0:
+                rows.append((chg, vol, sym))
+        rows.sort(reverse=True)
+        print(f"=== binance futures gainers chg>=5 vol>=5M n={len(rows)} ===")
+        for chg, vol, sym in rows[:15]:
+            print(f"  {sym} +{chg:.2f}% vol={vol/1e6:.1f}M")
+    except Exception as exc:
+        print("gainer probe failed:", exc)
 
 
 if __name__ == "__main__":

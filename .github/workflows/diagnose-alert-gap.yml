@@ -54,11 +54,15 @@ jobs:
              docker exec \"\$CTR\" python /tmp/diag_alert_gap.py
              echo
              echo '=== monitor health ==='
-             docker exec binance-pump-monitor python -c \"import urllib.request,json; print(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read().decode()[:2000])\" || true
+             curl -sS -m 8 http://127.0.0.1:8080/health | head -c 2500 || true
              echo
-             echo '=== monitor alert-ish logs 48h ==='
-             docker logs binance-pump-monitor --since 48h 2>&1 \
-               | grep -Ein 'Alert venue|alert_manager|PUMP_|RESONANCE|C-level|score=|cooldown|Skip|pump detected|gainer|ERROR|Traceback|insert_alert' \
-               | tail -n 80 || true
+             echo '=== monitor logs tail ==='
+             docker logs binance-pump-monitor --tail 60 2>&1 || true
+             echo '=== monitor gainer/alert grep 96h ==='
+             docker logs binance-pump-monitor --since 96h 2>&1 \
+               | grep -E 'Gainer scan|gainer_scan|Alert venue|PUMP_|analyzed |ERROR|Traceback|WS |futures WS|signal' \
+               | tail -n 100 || true
+             echo '=== api logs tail ==='
+             docker logs binance-pump-api --tail 20 2>&1 || true
              echo '=== done ==='
             "
