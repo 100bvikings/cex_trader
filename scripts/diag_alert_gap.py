@@ -118,6 +118,61 @@ def main() -> None:
         print(dict(r), "sh", shanghai_date(r["signal_time"]))
     power_today = [r for r in power_alerts if str(r["signal_time"] or "") >= today_start_utc.isoformat()]
     print("power_alerts_shanghai_today", len(power_today))
+    type_rows = conn.execute(
+        """SELECT COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n
+           FROM alert_log
+           WHERE signal_time >= ?
+           GROUP BY 1 ORDER BY n DESC""",
+        (today_start_utc.isoformat(),),
+    ).fetchall()
+    print("alert_types_shanghai_today", [dict(r) for r in type_rows])
+    recent_types = conn.execute(
+        """SELECT COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n,
+                  MAX(signal_time) AS last_time
+           FROM alert_log
+           WHERE signal_time >= '2026-12-01T00:00:00'
+           GROUP BY 1 ORDER BY n DESC"""
+    ).fetchall()
+    print("alert_types_since_dec1", [dict(r) for r in recent_types])
+    short_alerts = conn.execute(
+        """SELECT id, symbol, alert_type, alert_level, score, signal_time
+           FROM alert_log
+           WHERE alert_type LIKE 'SHORT%' OR alert_type LIKE '%SHORT%'
+           ORDER BY id DESC LIMIT 8"""
+    ).fetchall()
+    print("recent_short_alerts", [dict(r) for r in short_alerts])
+    import yaml
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "trade_records" in tables:
+        trade_sides = conn.execute(
+            """SELECT side, COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n
+               FROM trade_records
+               WHERE signal_time >= ?
+               GROUP BY 1, 2 ORDER BY n DESC""",
+            (today_start_utc.isoformat(),),
+        ).fetchall()
+        print("trade_sides_shanghai_today", [dict(r) for r in trade_sides])
+        short_trades = conn.execute(
+            """SELECT id, symbol, side, alert_type, signal_time, pnl_usdt
+               FROM trade_records
+               WHERE side LIKE '%short%' OR alert_type LIKE '%SHORT%'
+               ORDER BY id DESC LIMIT 8"""
+        ).fetchall()
+        print("recent_short_trades", [dict(r) for r in short_trades])
+    for cfg_path in (Path("/app/config.yaml"), Path("config.yaml"), Path("/app/data/config_overrides.yaml"), Path("data/config_overrides.yaml")):
+        if cfg_path.is_file():
+            try:
+                loaded = yaml.safe_load(cfg_path.read_text()) or {}
+            except Exception as exc:
+                print("cfg_read_failed", str(cfg_path), type(exc).__name__, exc)
+                continue
+            short = (
+                ((loaded.get("trading") or {}).get("futures_paper") or {})
+                .get("open_triggers", {})
+                .get("short", {})
+            )
+            print("short_modes", str(cfg_path), short.get("modes"), short.get("enabled"))
     power_detail = conn.execute(
         """SELECT id, alert_level, score, price, signal_time, score_breakdown
            FROM alert_log
