@@ -1,0 +1,64 @@
+# 诊断：最近几天是否仍写入 alert_log
+name: Diagnose alert gap
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-alert-gap-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect alert_log / trades / monitor logs on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-\$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_alert_gap.py \
+            "$SSH_USER@$HOST:/tmp/diag_alert_gap.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD || true
+             git log -1 --oneline || true
+             echo '=== docker ps ==='
+             docker ps --format '{{.Names}} {{.Status}}' || true
+             CTR=''
+             for c in binance-pump-monitor binance-pump-api; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             done
+             echo \"=== container \$CTR ===\"
+             if [ -z \"\$CTR\" ]; then echo 'no container'; exit 1; fi
+             docker cp /tmp/diag_alert_gap.py \"\$CTR\":/tmp/diag_alert_gap.py
+             docker exec \"\$CTR\" python /tmp/diag_alert_gap.py
+             echo
+             echo '=== monitor health ==='
+             docker exec binance-pump-monitor python -c \"import urllib.request,json; print(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read().decode()[:2000])\" || true
+             echo
+             echo '=== monitor alert-ish logs 48h ==='
+             docker logs binance-pump-monitor --since 48h 2>&1 \
+               | grep -Ein 'Alert venue|alert_manager|PUMP_|RESONANCE|C-level|score=|cooldown|Skip|pump detected|gainer|ERROR|Traceback|insert_alert' \
+               | tail -n 80 || true
+             echo '=== done ==='
+            "
