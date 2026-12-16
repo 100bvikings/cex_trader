@@ -252,16 +252,162 @@ def main() -> None:
                 payload = alert_signal_to_dict(sig)
                 print("  serialize_ok", payload.get("alert_no"), payload.get("alert_level"))
                 am = AlertManager(cfg, db=None, persist_cooldown=False)
-                # do not mutate live cooldown; just exercise compare logic if key exists
+                am.debug_log_c = False
                 print("  should_emit_dry", am.should_emit(sig), "debug_c", am.debug_log_c)
             except Exception as exc:
                 import traceback
                 print("  emit_path_failed", type(exc).__name__, exc)
                 traceback.print_exc()
+
+        probe_live_analyze(cfg, rows[:8])
     except Exception as exc:
         import traceback
         print("gainer probe failed:", exc)
         traceback.print_exc()
+
+
+def probe_live_analyze(cfg: dict, rows: list[tuple[float, float, str]]) -> None:
+    """Replay analyze_symbol steps with the live REST client; do not emit or persist."""
+    import inspect
+    import traceback
+
+    from binance.futures_metrics import FuturesMetricsClient
+    from binance.rest_client import BinanceRestClient
+    from core.alert_intervals import buy_alert_kline_interval, interval_minutes_for
+    from core.alert_manager import AlertManager
+    from core.config_manager import ConfigManager
+    from core.models import AlertLevel, AlertSignal, Candle, Market
+    from core.profit_management import sector_of_symbol
+    from core.pump_detector import apply_gainer_scan_trigger, compute_pump_metrics
+    from core.resonance import PendingPump, ResonanceTracker
+    from core.scoring.engine import ScoringEngine
+    from api.serializers import alert_signal_to_dict
+    from live.services import scan as scan_mod
+
+    print("=== live analyze replica ===")
+    src = inspect.getsource(scan_mod.ScanService.analyze_symbol)
+    print(
+        "scan_flags",
+        {
+            "state.sector_heat": "self._h.state.sector_heat" in src,
+            "legacy._sector_heat": "self._h._sector_heat" in src,
+            "score.chip_leverage": "score.chip_leverage" in src,
+            "logger.debug Analyze": 'logger.debug("Analyze %s failed' in src
+            or "logger.debug('Analyze %s failed" in src,
+        },
+    )
+    try:
+        mgr = ConfigManager(Path("/app/config.yaml"), aggressive_cli="--aggressive" in str(os.environ.get("MONITOR_ARGS", "")))
+        live_cfg = mgr.get_effective()
+        print(
+            "effective_cfg",
+            {
+                "alert_min_score": (live_cfg.get("scoring") or {}).get("alert_min_score"),
+                "debug_log_c_level": (live_cfg.get("alerts") or {}).get("debug_log_c_level"),
+                "buy_alert_kline_interval": buy_alert_kline_interval(live_cfg),
+                "futures_base_url": (live_cfg.get("binance") or {}).get("futures_base_url"),
+                "overrides_exists": Path("/app/data/config_overrides.yaml").is_file(),
+            },
+        )
+        cfg = live_cfg
+    except Exception as exc:
+        print("config_manager_failed", type(exc).__name__, exc)
+        traceback.print_exc()
+
+    bcfg = cfg.get("binance") or {}
+    rest = BinanceRestClient(
+        str(bcfg.get("spot_base_url") or "https://api.binance.com"),
+        str(bcfg.get("futures_base_url") or "https://fapi.binance.com"),
+        float(bcfg.get("request_delay", 0.05) or 0.05),
+    )
+    metrics_client = FuturesMetricsClient(str(bcfg.get("futures_base_url") or "https://fapi.binance.com"))
+    engine = ScoringEngine(cfg)
+    engine.set_pump_config(cfg.get("pump", {}))
+    interval = buy_alert_kline_interval(cfg)
+    iv_min = interval_minutes_for(interval)
+    resonance = ResonanceTracker.from_config(cfg)
+    am = AlertManager(cfg, db=None, persist_cooldown=False)
+    am.debug_log_c = False
+    heat: dict[str, float] = {}
+    levels = {"A": 0, "B": 0, "C": 0, "fail": 0}
+
+    for chg, vol, sym in rows:
+        step = "start"
+        try:
+            step = "klines"
+            raw = rest.get_klines(sym, interval, market="usdt_m", limit=72)
+            candles = [Candle.from_kline(k) for k in raw]
+            if not candles:
+                print({"symbol": sym, "step": step, "empty_candles": True})
+                levels["fail"] += 1
+                continue
+            step = "metrics"
+            metrics = compute_pump_metrics(candles, Market.USDT_M, cfg.get("pump", {}), iv_min)
+            metrics.quote_volume_24h = vol
+            metrics.change_24h_pct = chg
+            triggered = apply_gainer_scan_trigger(metrics, change_24h_pct=chg, min_change_24h_pct=5.0)
+            step = "score"
+            score = engine.score_buy(candles, metrics, Market.USDT_M, alert_type="PUMP_USDT_M")
+            step = "sector"
+            sec = sector_of_symbol(sym)
+            prev = float(heat.get(sec, float(metrics.change_24h_pct or 0)))
+            heat[sec] = prev * 0.7 + float(metrics.change_24h_pct or 0) * 0.3
+            step = "leverage"
+            lev_score, _ = metrics_client.score_leverage(
+                sym,
+                cfg.get("scoring", {}).get("dimensions", {}).get("chip_leverage", {}).get("usdt_m", {}),
+            )
+            score.chip_leverage = lev_score
+            step = "level"
+            level = AlertLevel(engine.level_from_score(score))
+            signal_time = datetime.now(timezone.utc)
+            step = "resonance"
+            pending = PendingPump(sym, "usdt_m", score.total, float(candles[-1].close), signal_time, "PUMP_USDT_M")
+            suppress, merged = resonance.register(pending)
+            step = "signal"
+            signal = AlertSignal(
+                symbol=sym,
+                market=Market.USDT_M,
+                alert_type="PUMP_USDT_M",
+                level=level,
+                score=score,
+                price=float(candles[-1].close),
+                metrics=metrics,
+                signal_time=signal_time,
+                signal_source="binance_market",
+            )
+            step = "serialize"
+            alert_signal_to_dict(signal)
+            step = "should_emit"
+            emit = am.should_emit(signal)
+            levels[level.value] = levels.get(level.value, 0) + 1
+            details = score.details or {}
+            print(
+                {
+                    "symbol": sym,
+                    "chg": round(chg, 2),
+                    "triggered": triggered,
+                    "windows": list(metrics.triggered_windows),
+                    "score": score.total,
+                    "level": level.value,
+                    "pump_score": details.get("pump_score"),
+                    "entry_quality": details.get("entry_quality"),
+                    "rsi": details.get("rsi"),
+                    "lev": lev_score,
+                    "suppress": suppress,
+                    "merged": bool(merged),
+                    "should_emit": emit,
+                    "last_close": candles[-1].close,
+                    "last_open_time": getattr(candles[-1], "open_time", None),
+                }
+            )
+        except Exception as exc:
+            levels["fail"] += 1
+            print({"symbol": sym, "failed_step": step, "error": f"{type(exc).__name__}: {exc}"})
+            traceback.print_exc()
+    print("replica_levels", levels)
+    rest.close()
+    metrics_client.close()
 
 
 if __name__ == "__main__":
