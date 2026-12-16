@@ -82,6 +82,8 @@ jobs:
              docker exec binance-pump-monitor grep -n 'self.rest\|self.scoring\|self.futures_metrics\|self.resonance\|self.alert_manager\|self.paper' /app/monitor.py | head -n 20 || true
              echo '=== deployed analyze emit block ==='
              docker exec binance-pump-monitor sed -n '158,185p' /app/live/services/scan.py || true
+             echo '=== deployed AlertSignal fields ==='
+             docker exec binance-pump-monitor grep -n 'signal_source\|class AlertSignal' /app/core/models.py || true
              echo '=== monitor uid and file perms ==='
              docker exec binance-pump-monitor sh -c 'id; ps -o pid,user,cmd -p 1; ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json; test -w /app/logs/debug/c_signals.log && echo c_writable || echo c_not_writable; test -w /app/data/alert_cooldown.json && echo cd_writable || echo cd_not_writable' || true
              echo '=== monitor env ==='

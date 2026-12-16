@@ -162,9 +162,48 @@ def main() -> None:
             "usdt_m:ARKUSDT:PUMP_USDT_M",
             "usdt_m:BLUAIUSDT:PUMP_USDT_M",
             "usdt_m:VTHOUSDT:PUMP_USDT_M",
+            "usdt_m:SUPERUSDT:PUMP_USDT_M",
             "usdt_m:BIOUSDT:PUMP_USDT_M",
         ):
             print("CDKEY", key, data.get(key))
+        # Replay live AlertManager emit against copied state; never write production files.
+        try:
+            from core.models import AlertLevel, AlertSignal, Market, PumpMetrics, ScoreBreakdown
+            from core.alert_manager import AlertManager
+            from core.config_manager import ConfigManager
+
+            live_cfg = ConfigManager(
+                Path("/app/config.yaml"),
+                aggressive_cli="--aggressive" in str(os.environ.get("MONITOR_ARGS", "")),
+            ).get_effective()
+            am = AlertManager(live_cfg, db=None, persist_cooldown=False)
+            am._cooldown = {
+                k: datetime.fromisoformat(str(v).replace("Z", "+00:00")) for k, v in data.items()
+            }
+            am._debug_path = Path("/tmp/diag_c_signals.log")
+            am._cooldown_path = Path("/tmp/diag_alert_cooldown.json")
+            now = datetime.now(timezone.utc)
+            for sym, score_v, level_v in (
+                ("SUPERUSDT", 69.6, "B"),
+                ("VTHOUSDT", 64.1, "B"),
+                ("FHEUSDT", 34.4, "C"),
+            ):
+                sig = AlertSignal(
+                    symbol=sym,
+                    market=Market.USDT_M,
+                    alert_type="PUMP_USDT_M",
+                    level=AlertLevel(level_v),
+                    score=ScoreBreakdown(total=score_v),
+                    price=1.0,
+                    metrics=PumpMetrics(),
+                    signal_time=now,
+                    signal_source="binance_market",
+                )
+                print("live_am_emit", sym, level_v, am.should_emit(sig), "debug_c", am.debug_log_c)
+        except Exception as exc:
+            import traceback
+            print("live_am_emit_failed", type(exc).__name__, exc)
+            traceback.print_exc()
 
     mlog = Path("/app/logs/monitor.log")
     if not mlog.is_file():
