@@ -233,8 +233,7 @@ def main() -> None:
                 }
             )
             # dry-run post-score emit path that analyze_symbol uses
-            from core.models import AlertLevel, AlertSignal, PumpMetrics
-            from datetime import datetime, timezone
+            from core.models import AlertLevel, AlertSignal
             from core.alert_manager import AlertManager
             from api.serializers import alert_signal_to_dict
 
