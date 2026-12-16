@@ -102,7 +102,7 @@ def main() -> None:
         for line in lines[-8:]:
             print("C", line)
 
-    # public Binance futures 24h gainers right now
+    # public Binance futures 24h gainers right now + live score probe
     try:
         import urllib.request
 
@@ -119,12 +119,63 @@ def main() -> None:
                 vol = float(t.get("quoteVolume") or 0)
             except (TypeError, ValueError):
                 continue
-            if vol >= 5_000_000 and chg >= 5.0:
+            if vol >= 1_000_000 and chg >= 5.0:
                 rows.append((chg, vol, sym))
         rows.sort(reverse=True)
-        print(f"=== binance futures gainers chg>=5 vol>=5M n={len(rows)} ===")
+        print(f"=== binance futures gainers chg>=5 vol>=1M n={len(rows)} ===")
         for chg, vol, sym in rows[:15]:
             print(f"  {sym} +{chg:.2f}% vol={vol/1e6:.1f}M")
+
+        import yaml
+        from core.aggressive import apply_aggressive_mode
+        from core.alert_intervals import buy_alert_kline_interval
+        from core.models import Candle, Market
+        from core.pump_detector import apply_gainer_scan_trigger, compute_pump_metrics
+        from core.scoring.engine import ScoringEngine
+
+        cfg = yaml.safe_load(Path("/app/config.yaml").read_text() if Path("/app/config.yaml").is_file() else Path("config.yaml").read_text())
+        aggressive = str(os.environ.get("MONITOR_ARGS", "")).find("--aggressive") >= 0 or bool(
+            (cfg.get("aggressive_mode") or {}).get("enabled")
+        )
+        if aggressive:
+            cfg = apply_aggressive_mode({**cfg, "aggressive_mode": {**(cfg.get("aggressive_mode") or {}), "enabled": True}})
+        interval = buy_alert_kline_interval(cfg)
+        print(
+            "=== scoring probe ===",
+            {
+                "MONITOR_ARGS": os.environ.get("MONITOR_ARGS"),
+                "aggressive": aggressive,
+                "buy_alert_kline_interval": interval,
+                "alert_min_score": (cfg.get("scoring") or {}).get("alert_min_score"),
+                "debug_log_c_level": (cfg.get("alerts") or {}).get("debug_log_c_level"),
+            },
+        )
+        engine = ScoringEngine(cfg)
+        engine.set_pump_config(cfg.get("pump", {}))
+        for chg, vol, sym in rows[:5]:
+            kurl = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={interval}&limit=72"
+            with urllib.request.urlopen(kurl, timeout=15) as resp:
+                raw = json.loads(resp.read().decode())
+            candles = [Candle.from_kline(k) for k in raw]
+            metrics = compute_pump_metrics(candles, Market.USDT_M, cfg.get("pump", {}), {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}.get(interval, 5))
+            metrics.quote_volume_24h = vol
+            metrics.change_24h_pct = chg
+            triggered = apply_gainer_scan_trigger(metrics, change_24h_pct=chg, min_change_24h_pct=5.0)
+            score = engine.score_buy(candles, metrics, Market.USDT_M, alert_type="PUMP_USDT_M")
+            level = engine.level_from_score(score)
+            print(
+                {
+                    "symbol": sym,
+                    "chg": round(chg, 2),
+                    "interval": interval,
+                    "candles": len(candles),
+                    "triggered": triggered,
+                    "windows": list(metrics.triggered_windows),
+                    "score": score.total,
+                    "level": level,
+                    "momentum": getattr(score, "momentum", None),
+                }
+            )
     except Exception as exc:
         print("gainer probe failed:", exc)
 

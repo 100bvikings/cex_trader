@@ -53,8 +53,11 @@ jobs:
              docker cp /tmp/diag_alert_gap.py \"\$CTR\":/tmp/diag_alert_gap.py
              docker exec \"\$CTR\" python /tmp/diag_alert_gap.py
              echo
+             echo '=== monitor env ==='
+             docker exec binance-pump-monitor printenv MONITOR_ARGS || true
+             docker exec binance-pump-monitor ls -l /app/logs/debug/c_signals.log /app/data/alert_cooldown.json || true
              echo '=== monitor health ==='
-             curl -sS -m 8 http://127.0.0.1:8080/health | head -c 2500 || true
+             curl -sS -m 8 http://127.0.0.1:8080/health | head -c 800 || true
              echo
              echo '=== monitor logs tail ==='
              docker logs binance-pump-monitor --tail 60 2>&1 || true
