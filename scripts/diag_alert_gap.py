@@ -118,6 +118,78 @@ def main() -> None:
         print(dict(r), "sh", shanghai_date(r["signal_time"]))
     power_today = [r for r in power_alerts if str(r["signal_time"] or "") >= today_start_utc.isoformat()]
     print("power_alerts_shanghai_today", len(power_today))
+    bot_day_start = datetime(2026, 12, 17, 0, 0, 0, tzinfo=SHANGHAI).astimezone(timezone.utc)
+    bot_day_end = datetime(2026, 12, 18, 0, 0, 0, tzinfo=SHANGHAI).astimezone(timezone.utc)
+    bot_alerts = conn.execute(
+        """SELECT id, symbol, alert_type, alert_level, score, price, signal_time, score_breakdown
+           FROM alert_log
+           WHERE symbol LIKE 'BOT%'
+             AND signal_time >= ? AND signal_time < ?
+           ORDER BY id""",
+        (bot_day_start.isoformat(), bot_day_end.isoformat()),
+    ).fetchall()
+    print("=== BOT alerts Shanghai 2026-12-17 ===", len(bot_alerts))
+    for r in bot_alerts:
+        detail = {}
+        raw = r["score_breakdown"]
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {}
+            if isinstance(parsed, dict):
+                details = parsed.get("details") if isinstance(parsed.get("details"), dict) else parsed
+                detail = {
+                    "rsi": details.get("rsi"),
+                    "change_1h_pct": details.get("change_1h_pct"),
+                    "pump_score": details.get("pump_score"),
+                    "entry_quality_delta": details.get("entry_quality_delta"),
+                    "momentum": parsed.get("momentum"),
+                }
+        print(
+            {
+                "id": r["id"],
+                "level": r["alert_level"],
+                "score": r["score"],
+                "price": r["price"],
+                "signal_time": r["signal_time"],
+                "sh": shanghai_date(r["signal_time"]),
+                **detail,
+            }
+        )
+    if "trade_records" in {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        bot_trades = conn.execute(
+            """SELECT id, side, price, alert_type, alert_level, score, signal_time, pnl_usdt
+               FROM trade_records
+               WHERE symbol LIKE 'BOT%'
+                 AND signal_time >= ? AND signal_time < ?
+               ORDER BY id""",
+            (bot_day_start.isoformat(), bot_day_end.isoformat()),
+        ).fetchall()
+        print("bot_trades_dec17", len(bot_trades))
+        for r in bot_trades:
+            print("BOT_TRADE", dict(r), "sh", shanghai_date(r["signal_time"]))
+    if "strategy_events" in {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        bot_ev = conn.execute(
+            """SELECT event_time, event_type, side, score, price, reason, details_json
+               FROM strategy_events
+               WHERE symbol LIKE 'BOT%'
+                 AND event_time >= ? AND event_time < ?
+               ORDER BY id""",
+            (bot_day_start.isoformat(), bot_day_end.isoformat()),
+        ).fetchall()
+        print("bot_events_dec17", len(bot_ev))
+        for r in bot_ev:
+            print("BOT_EV", dict(r), "sh", shanghai_date(r["event_time"]))
+    if "positions" in {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        bot_pos = conn.execute(
+            """SELECT id, status, position_side, entry_price, entry_time, exit_time, leverage, margin_usdt
+               FROM positions
+               WHERE symbol LIKE 'BOT%' AND entry_time >= ?
+               ORDER BY id DESC LIMIT 8""",
+            (bot_day_start.isoformat(),),
+        ).fetchall()
+        print("bot_positions_since_dec17", [dict(r) for r in bot_pos])
     type_rows = conn.execute(
         """SELECT COALESCE(alert_type,'(none)') AS alert_type, COUNT(*) AS n
            FROM alert_log

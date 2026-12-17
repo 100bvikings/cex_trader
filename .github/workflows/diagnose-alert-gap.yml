@@ -111,6 +111,8 @@ jobs:
              grep 'POWERUSDT' logs/debug/c_signals.log | grep '2026-12-16' | tail -n 12 || true
              echo '=== POWER open/skip ==='
              grep 'POWERUSDT' logs/monitor.log | grep '2026-12-16 ' | grep -E 'Skip |open|BUY|chase|追高|min_score|opened|filled' | tail -n 30 || true
+             echo '=== BOT Dec17 ==='
+             grep 'BOTUSDT' logs/monitor.log | grep '2026-12-17 ' | grep -E 'Alert venue|Skip |open|BUY|chase|追高|min_score|opened|filled|Futures' | tail -n 40 || true
              echo '=== files after trace ==='
              ls -l --time-style=full-iso logs/debug/c_signals.log data/alert_cooldown.json || true
              docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_alert_gap.py --after
