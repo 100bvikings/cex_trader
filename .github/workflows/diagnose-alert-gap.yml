@@ -45,13 +45,73 @@ jobs:
              echo '=== docker ps ==='
              docker ps --format '{{.Names}} {{.Status}}' || true
              CTR=''
-             for c in binance-pump-monitor binance-pump-api; do
-               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             # Prefer a healthy container; monitor may be up but refusing exec.
+             for c in binance-pump-api binance-pump-monitor; do
+               if docker ps --format '{{.Names}} {{.Status}}' | grep -E \"^\$c .*\\(healthy\\)\" >/dev/null; then
+                 CTR=\$c; break
+               fi
              done
+             if [ -z \"\$CTR\" ]; then
+               for c in binance-pump-api binance-pump-monitor; do
+                 if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+               done
+             fi
              echo \"=== container \$CTR ===\"
              if [ -z \"\$CTR\" ]; then echo 'no container'; exit 1; fi
              docker cp /tmp/diag_alert_gap.py \"\$CTR\":/tmp/diag_alert_gap.py
-             docker exec -w /app -e PYTHONPATH=/app \"\$CTR\" python /tmp/diag_alert_gap.py
+             if ! docker exec -w /app -e PYTHONPATH=/app \"\$CTR\" python /tmp/diag_alert_gap.py; then
+               echo 'docker exec diagnose failed; host sqlite BOT fallback'
+               python3 - <<'PY'
+import json, sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+SH = ZoneInfo("Asia/Shanghai")
+db = Path("data/trades.db")
+print("host_db", db, db.exists(), db.stat().st_size if db.exists() else 0)
+conn = sqlite3.connect(str(db))
+conn.row_factory = sqlite3.Row
+start = datetime(2026,12,17,0,0,tzinfo=SH).astimezone(timezone.utc).isoformat()
+end = datetime(2026,12,18,0,0,tzinfo=SH).astimezone(timezone.utc).isoformat()
+rows = conn.execute(
+    """SELECT id, symbol, alert_type, alert_level, score, price, signal_time, score_breakdown
+       FROM alert_log WHERE symbol LIKE 'BOT%' AND signal_time >= ? AND signal_time < ? ORDER BY id""",
+    (start, end),
+).fetchall()
+print("BOT alerts Shanghai 2026-12-17", len(rows))
+for r in rows:
+    detail = {}
+    raw = r["score_breakdown"]
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            details = parsed.get("details") if isinstance(parsed, dict) and isinstance(parsed.get("details"), dict) else (parsed if isinstance(parsed, dict) else {})
+            detail = {k: details.get(k) for k in ("rsi", "change_1h_pct", "pump_score", "entry_quality_delta")}
+            detail["momentum"] = parsed.get("momentum") if isinstance(parsed, dict) else None
+        except Exception:
+            pass
+    print({**{k: r[k] for k in ("id","alert_level","score","price","signal_time")}, **detail})
+tables = {x[0] for x in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+if "trade_records" in tables:
+    trades = conn.execute(
+        """SELECT id, side, price, alert_type, score, signal_time, pnl_usdt FROM trade_records
+           WHERE symbol LIKE 'BOT%' AND signal_time >= ? AND signal_time < ? ORDER BY id""",
+        (start, end),
+    ).fetchall()
+    print("bot_trades_dec17", len(trades))
+    for t in trades: print(dict(t))
+if "strategy_events" in tables:
+    ev = conn.execute(
+        """SELECT event_time, event_type, side, score, price, reason FROM strategy_events
+           WHERE symbol LIKE 'BOT%' AND event_time >= ? AND event_time < ? ORDER BY id""",
+        (start, end),
+    ).fetchall()
+    print("bot_events_dec17", len(ev))
+    for e in ev: print(dict(e))
+PY
+             fi
+             echo '=== BOT Dec17 host log ==='
+             grep 'BOTUSDT' logs/monitor.log | grep '2026-12-17 ' | grep -E 'Alert venue|Skip |open|BUY|chase|追高|min_score|opened|filled|Futures' | tail -n 50 || true
              echo '=== host monitor.log ==='
              ls -l logs/monitor.log logs/debug/c_signals.log data/alert_cooldown.json || true
              echo '=== last Alert venue ==='
