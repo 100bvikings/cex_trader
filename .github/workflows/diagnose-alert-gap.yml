@@ -129,7 +129,7 @@ jobs:
              grep 'BOTUSDT' logs/monitor.log | grep '2026-12-17 ' | grep -E 'Alert venue|Skip |open|BUY|chase|追高|min_score|opened|filled|Futures' | tail -n 40 || true
              echo '=== files after trace ==='
              ls -l --time-style=full-iso logs/debug/c_signals.log data/alert_cooldown.json || true
-             docker exec -w /app -e PYTHONPATH=/app binance-pump-monitor python /tmp/diag_alert_gap.py --after
+             docker exec -w /app -e PYTHONPATH=/app \"\$CTR\" python /tmp/diag_alert_gap.py --after || true
              echo '=== klines/gainer during trace window ==='
              grep -E 'klines\?symbol=|Gainer scan|Alert venue' logs/monitor.log | tail -n 20 || true
              echo '=== monitor uid and file perms ==='
