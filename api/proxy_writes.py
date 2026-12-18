@@ -28,6 +28,10 @@ def is_write_route(method: str, path: str) -> bool:
         return True
     if method == "POST" and path.startswith("/api/positions/") and path.endswith("/close"):
         return True
+    if method == "POST" and path == "/api/chart-labels":
+        return True
+    if method in ("PATCH", "DELETE") and path.startswith("/api/chart-labels/"):
+        return True
     return False
 
 
