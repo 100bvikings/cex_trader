@@ -582,7 +582,8 @@ trading:
         - S
         # 告警跟多：抬分减少追高假突破
         min_score: 88
-        # 15m 发现高分后：用真实 15m RSI / 1h 涨幅追高过滤；过热则等回撤再开
+        # 发现仍用 4h（15m 发现样本外不过门禁）；追高 RSI/1h 涨幅必须来自真实短周期
+        # 过热则等回撤再开（回撤阈值按样本外放宽）
         entry:
           chase_rsi_interval: 15m
           chase_change_interval: 1h
@@ -590,9 +591,9 @@ trading:
           htf_block_downtrend: true
           pullback:
             enabled: true
-            min_pullback_pct: 3.0
+            min_pullback_pct: 2.0
             max_wait_minutes: 90
-            cool_rsi_below: 68
+            cool_rsi_below: 72
       short:
         enabled: true
         # v4 告警重建：PUMP 跟多为正；SHORT_SCORE_FOLLOW 182 笔胜率~25% 净亏~-310U
@@ -733,8 +734,8 @@ runtime:
   log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  # 15m 发现泵启动；4h 仅作开仓质量确认，避免伪 1h 指标滞后
-  buy_alert_kline_interval: 15m
+  # 泵发现：4h（与门禁样本外一致）。追高过滤另取真实 15m/1h，见 long.entry
+  buy_alert_kline_interval: 4h
   buy_alert_confirm_interval: 4h
   sell_alert_kline_interval: 1h
   position_patrol_kline_interval: 1h

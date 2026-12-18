@@ -58,9 +58,9 @@ CFG = {
                     "entry": {
                         "pullback": {
                             "enabled": True,
-                            "min_pullback_pct": 3.0,
+                            "min_pullback_pct": 2.0,
                             "max_wait_minutes": 90,
-                            "cool_rsi_below": 68,
+                            "cool_rsi_below": 72,
                         }
                     }
                 }
@@ -154,7 +154,7 @@ def test_pullback_opens_after_chase_skip() -> None:
         )
         is None
     )
-    # 回撤达标但 RSI 仍热
+    # 回撤达标但 RSI 仍热（须 ≥ cool_rsi_below）
     assert (
         check_long_pullback(
             store,
@@ -162,7 +162,7 @@ def test_pullback_opens_after_chase_skip() -> None:
             price=18.9,
             now=t0 + timedelta(minutes=20),
             config=CFG,
-            rsi=70.0,
+            rsi=73.0,
             change_1h_pct=6.0,
         )
         is None
@@ -177,7 +177,7 @@ def test_pullback_opens_after_chase_skip() -> None:
         change_1h_pct=4.0,
     )
     assert intent is not None
-    assert intent["pullback_pct"] >= 3.0
+    assert intent["pullback_pct"] >= 2.0
     assert intent["score"] == 94.6
     assert "BOTUSDT" not in store
 

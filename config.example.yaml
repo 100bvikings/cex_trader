@@ -565,9 +565,9 @@ trading:
           htf_block_downtrend: true
           pullback:
             enabled: true
-            min_pullback_pct: 3.0
+            min_pullback_pct: 2.0
             max_wait_minutes: 90
-            cool_rsi_below: 68
+            cool_rsi_below: 72
       short:
         enabled: true
         modes:
@@ -701,7 +701,7 @@ runtime:
   log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  buy_alert_kline_interval: 15m
+  buy_alert_kline_interval: 4h
   buy_alert_confirm_interval: 4h
   sell_alert_kline_interval: 1h
   position_patrol_kline_interval: 1h

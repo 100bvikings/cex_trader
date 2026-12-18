@@ -40,9 +40,9 @@ CFG_NEW = {
                     "entry": {
                         "pullback": {
                             "enabled": True,
-                            "min_pullback_pct": 3.0,
+                            "min_pullback_pct": 2.0,
                             "max_wait_minutes": 90,
-                            "cool_rsi_below": 68,
+                            "cool_rsi_below": 72,
                         }
                     },
                 }
