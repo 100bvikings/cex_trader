@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from core.alert_entry_context import (
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.alert_entry_context import (  # noqa: E402
     bars_for_minutes,
     check_long_pullback,
     note_long_pullback,
     short_tf_chase_metrics,
 )
-from core.models import Candle
-from core.profit_management import chase_entry_adjustment
-from core.pump_detector import bars_for_minutes as pump_bars
-from core.pump_detector import compute_pump_metrics
-from core.models import Market
+from core.models import Candle, Market  # noqa: E402
+from core.profit_management import chase_entry_adjustment  # noqa: E402
+from core.pump_detector import bars_for_minutes as pump_bars  # noqa: E402
+from core.pump_detector import compute_pump_metrics  # noqa: E402
 
 
 def _c(o: float, h: float, l: float, c: float, i: int = 0) -> Candle:

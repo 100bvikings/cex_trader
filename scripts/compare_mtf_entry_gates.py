@@ -2,14 +2,21 @@
 """对照旧口径（4h 上伪 1h）与新口径（真实 15m RSI / 1h 涨幅 + 回撤）的开仓门。
 
 用法：
-  PYTHONPATH=. python scripts/compare_mtf_entry_gates.py
+  python scripts/compare_mtf_entry_gates.py
 """
 
 from __future__ import annotations
 
-from core.alert_entry_context import check_long_pullback, note_long_pullback
-from core.profit_management import chase_entry_adjustment
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.alert_entry_context import check_long_pullback, note_long_pullback  # noqa: E402
+from core.profit_management import chase_entry_adjustment  # noqa: E402
 
 
 CFG_NEW = {
