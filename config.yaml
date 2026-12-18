@@ -468,7 +468,7 @@ trading:
     # 总纲：只吃趋势中间段；复盘与开仓必须遵循
     philosophy: >
       做空：4h 压在 MA99 下定趋势，1h 严格穿 MA7/25/99 向下，K 线形态确认。
-      做多：4h MA25 斜率上行，1h 回撤/回踩找点（可启用穿三均线向上）。
+      做多：4h MA25 斜率上行，1h 回撤/回踩为主，穿三均线向上作补充。
       盈利分批锁定中段；硬止损按 ROE 早砍，禁止深亏拖延。
     mid_trend:
       enabled: true
@@ -644,10 +644,10 @@ trading:
         - 7
         - 25
         - 99
-        # 1h：多=回撤/回踩；空=严格穿 MA7/25/99 向下 + K 线形态
-        triple_cross_long: false
+        # 1h：多=回撤/回踩为主，穿三均线向上作补充；空=严格穿三均线向下
+        triple_cross_long: true
         triple_cross_short: true
-        # 严格穿线：门禁样本上过松会净亏；保留能力，仅高质量触发
+        # 严格穿线：门禁样本上过松会净亏；仅高质量触发
         triple_cross_min_break_pct: 0.6
         triple_cross_max_stack_pct: 0.8
         pullback_long: true

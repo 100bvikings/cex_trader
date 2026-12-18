@@ -483,9 +483,9 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             "币安 4h/1h 均线为 MA7、MA25、MA99。"
                             "做空：4h 收盘压在 MA99 下定空头大趋势；"
                             "1h K 线严格向下穿过三均线，再加看跌 K 线形态确认。"
-                            "做多：4h 仍用 MA25 斜率确认上行（门禁上 MA99 站位做多变差）；"
-                            "1h 回撤 MA25 / 回踩 MA99，加看涨形态；亦可出现穿三均线向上。"
-                            "结构单不得逆 4h 趋势；不用 4h 单独开单。"
+                            "做多：4h 仍用 MA25 斜率确认上行；"
+                            "1h 以回撤 MA25 / 回踩 MA99 为主，穿三均线向上仅作补充；"
+                            "再加看涨形态。结构单不得逆 4h 趋势；不用 4h 单独开单。"
                         ),
                     },
                     {
@@ -556,8 +556,8 @@ def build_strategy_docs(config: dict[str, Any], *, aggressive: bool = False) -> 
                             {
                                 "label": "做多",
                                 "value": (
-                                    "4h MA25 上行；1h 回撤 MA25 或回踩 MA99 未跌破，"
-                                    "或向上穿三均线；同时看涨 K 线"
+                                    "4h MA25 上行；1h 回撤 MA25 / 回踩 MA99 为主，"
+                                    "穿三均线向上作补充；同时看涨 K 线"
                                 ),
                             },
                             {

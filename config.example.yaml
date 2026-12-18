@@ -613,7 +613,7 @@ trading:
         - 7
         - 25
         - 99
-        triple_cross_long: false
+        triple_cross_long: true
         triple_cross_short: true
         triple_cross_min_break_pct: 0.6
         triple_cross_max_stack_pct: 0.8
