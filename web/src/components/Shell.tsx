@@ -24,6 +24,7 @@ const nav = [
   { href: "/reports", label: "报表" },
   { href: "/strategy", label: "策略" },
   { href: "/strategy-analysis", label: "策略分析" },
+  { href: "/labels", label: "打标" },
   { href: "/backtest", label: "回测" },
 ];
 

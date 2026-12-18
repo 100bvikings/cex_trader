@@ -206,6 +206,21 @@ CREATE TABLE IF NOT EXISTS strategy_events (
     run_id TEXT
 );
 
+CREATE TABLE IF NOT EXISTS chart_labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    market TEXT NOT NULL DEFAULT 'usdt_m',
+    exchange TEXT NOT NULL DEFAULT 'binance',
+    interval TEXT NOT NULL,
+    bar_time INTEGER NOT NULL,
+    price REAL NOT NULL,
+    side TEXT NOT NULL,
+    quality TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 """
 
 
@@ -365,6 +380,33 @@ class Database:
         self._backfill_order_numbers(conn)
         self._backfill_alert_numbers(conn)
         self._migrate_strategy_events(conn)
+        self._migrate_chart_labels(conn)
+
+    def _migrate_chart_labels(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS chart_labels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                market TEXT NOT NULL DEFAULT 'usdt_m',
+                exchange TEXT NOT NULL DEFAULT 'binance',
+                interval TEXT NOT NULL,
+                bar_time INTEGER NOT NULL,
+                price REAL NOT NULL,
+                side TEXT NOT NULL,
+                quality TEXT NOT NULL,
+                note TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chart_labels_symbol "
+            "ON chart_labels(symbol, exchange, bar_time DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chart_labels_created "
+            "ON chart_labels(created_at DESC)"
+        )
 
     def _migrate_strategy_events(self, conn: sqlite3.Connection) -> None:
         conn.execute(
@@ -2004,4 +2046,134 @@ class Database:
             row = conn.execute(
                 "SELECT COUNT(DISTINCT report_date) AS n FROM daily_pnl_reports"
             ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def insert_chart_label(
+        self,
+        conn: sqlite3.Connection,
+        label: dict[str, Any],
+    ) -> int:
+        now = datetime.utcnow().isoformat()
+        cur = conn.execute(
+            """INSERT INTO chart_labels
+               (symbol, market, exchange, interval, bar_time, price,
+                side, quality, note, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(label["symbol"]).upper(),
+                label.get("market") or "usdt_m",
+                str(label.get("exchange") or "binance").lower(),
+                str(label["interval"]),
+                int(label["bar_time"]),
+                float(label["price"]),
+                str(label["side"]).upper(),
+                str(label["quality"]).lower(),
+                label.get("note"),
+                now,
+                now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def update_chart_label(
+        self,
+        conn: sqlite3.Connection,
+        label_id: int,
+        updates: dict[str, Any],
+    ) -> bool:
+        allowed = {"side", "quality", "note", "price", "bar_time", "interval"}
+        fields: list[str] = []
+        params: list[Any] = []
+        for key, value in updates.items():
+            if key not in allowed:
+                continue
+            if key == "side" and value is not None:
+                value = str(value).upper()
+            if key == "quality" and value is not None:
+                value = str(value).lower()
+            fields.append(f"{key}=?")
+            params.append(value)
+        if not fields:
+            return False
+        fields.append("updated_at=?")
+        params.append(datetime.utcnow().isoformat())
+        params.append(int(label_id))
+        cur = conn.execute(
+            f"UPDATE chart_labels SET {', '.join(fields)} WHERE id=?",
+            params,
+        )
+        return cur.rowcount > 0
+
+    def delete_chart_label(self, conn: sqlite3.Connection, label_id: int) -> bool:
+        cur = conn.execute("DELETE FROM chart_labels WHERE id=?", (int(label_id),))
+        return cur.rowcount > 0
+
+    def get_chart_label(
+        self, conn: sqlite3.Connection, label_id: int
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT * FROM chart_labels WHERE id=?", (int(label_id),)
+        ).fetchone()
+
+    def list_chart_labels(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        side: str | None = None,
+        quality: str | None = None,
+        interval: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        q = "SELECT * FROM chart_labels WHERE 1=1"
+        params: list[Any] = []
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol.upper())
+        if exchange and exchange not in ("all", ""):
+            q += " AND exchange=?"
+            params.append(exchange.lower())
+        if side:
+            q += " AND side=?"
+            params.append(side.upper())
+        if quality:
+            q += " AND quality=?"
+            params.append(quality.lower())
+        if interval:
+            q += " AND interval=?"
+            params.append(interval)
+        q += " ORDER BY bar_time DESC, id DESC LIMIT ? OFFSET ?"
+        params.extend([int(limit), int(offset)])
+        return list(conn.execute(q, params).fetchall())
+
+    def count_chart_labels(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        side: str | None = None,
+        quality: str | None = None,
+        interval: str | None = None,
+    ) -> int:
+        q = "SELECT COUNT(*) AS n FROM chart_labels WHERE 1=1"
+        params: list[Any] = []
+        if symbol:
+            q += " AND symbol=?"
+            params.append(symbol.upper())
+        if exchange and exchange not in ("all", ""):
+            q += " AND exchange=?"
+            params.append(exchange.lower())
+        if side:
+            q += " AND side=?"
+            params.append(side.upper())
+        if quality:
+            q += " AND quality=?"
+            params.append(quality.lower())
+        if interval:
+            q += " AND interval=?"
+            params.append(interval)
+        row = conn.execute(q, params).fetchone()
         return int(row["n"]) if row else 0

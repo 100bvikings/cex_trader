@@ -1288,6 +1288,157 @@ def create_app(
             "trades": [dict(t) for t in trades],
         }
 
+    def _chart_label_row(row: Any) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "symbol": row["symbol"],
+            "market": row["market"],
+            "exchange": row["exchange"],
+            "interval": row["interval"],
+            "bar_time": int(row["bar_time"]),
+            "price": float(row["price"]),
+            "side": row["side"],
+            "quality": row["quality"],
+            "note": row["note"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @app.get("/api/chart-labels")
+    async def list_chart_labels(
+        symbol: str | None = Query(None),
+        exchange: str | None = Query(None),
+        side: str | None = Query(None),
+        quality: str | None = Query(None),
+        interval: str | None = Query(None),
+        limit: int = Query(500, le=2000),
+        offset: int = Query(0, ge=0),
+    ):
+        assert _db
+        with _db._connect() as conn:
+            rows = _db.list_chart_labels(
+                conn,
+                symbol=symbol,
+                exchange=exchange,
+                side=side,
+                quality=quality,
+                interval=interval,
+                limit=limit,
+                offset=offset,
+            )
+            total = _db.count_chart_labels(
+                conn,
+                symbol=symbol,
+                exchange=exchange,
+                side=side,
+                quality=quality,
+                interval=interval,
+            )
+        return {
+            "items": [_chart_label_row(r) for r in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @app.post("/api/chart-labels")
+    async def create_chart_label(request: Request):
+        assert _db
+        if _read_only:
+            raise HTTPException(status_code=403, detail="Read-only API")
+        body = await request.json()
+        symbol = str(body.get("symbol") or "").strip().upper()
+        side = str(body.get("side") or "").strip().upper()
+        quality = str(body.get("quality") or "").strip().lower()
+        interval = str(body.get("interval") or "").strip()
+        if not symbol:
+            raise HTTPException(status_code=400, detail="symbol required")
+        if side not in ("LONG", "SHORT"):
+            raise HTTPException(status_code=400, detail="side must be LONG or SHORT")
+        if quality not in ("good", "bad"):
+            raise HTTPException(status_code=400, detail="quality must be good or bad")
+        if not interval:
+            raise HTTPException(status_code=400, detail="interval required")
+        try:
+            bar_time = int(body["bar_time"])
+            price = float(body["price"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="bar_time and price required"
+            ) from exc
+        label = {
+            "symbol": symbol,
+            "market": body.get("market") or "usdt_m",
+            "exchange": body.get("exchange") or "binance",
+            "interval": interval,
+            "bar_time": bar_time,
+            "price": price,
+            "side": side,
+            "quality": quality,
+            "note": body.get("note"),
+        }
+        with _db._connect() as conn:
+            label_id = _db.insert_chart_label(conn, label)
+            conn.commit()
+            row = _db.get_chart_label(conn, label_id)
+        assert row is not None
+        return _chart_label_row(row)
+
+    @app.patch("/api/chart-labels/{label_id}")
+    async def patch_chart_label(label_id: int, request: Request):
+        assert _db
+        if _read_only:
+            raise HTTPException(status_code=403, detail="Read-only API")
+        body = await request.json()
+        updates: dict[str, Any] = {}
+        if "side" in body:
+            side = str(body["side"] or "").strip().upper()
+            if side not in ("LONG", "SHORT"):
+                raise HTTPException(status_code=400, detail="side must be LONG or SHORT")
+            updates["side"] = side
+        if "quality" in body:
+            quality = str(body["quality"] or "").strip().lower()
+            if quality not in ("good", "bad"):
+                raise HTTPException(
+                    status_code=400, detail="quality must be good or bad"
+                )
+            updates["quality"] = quality
+        if "note" in body:
+            updates["note"] = body["note"]
+        if "price" in body:
+            try:
+                updates["price"] = float(body["price"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="invalid price") from exc
+        if "bar_time" in body:
+            try:
+                updates["bar_time"] = int(body["bar_time"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="invalid bar_time") from exc
+        if "interval" in body:
+            updates["interval"] = str(body["interval"] or "").strip()
+        if not updates:
+            raise HTTPException(status_code=400, detail="no updates")
+        with _db._connect() as conn:
+            if not _db.get_chart_label(conn, label_id):
+                raise HTTPException(status_code=404, detail="label not found")
+            _db.update_chart_label(conn, label_id, updates)
+            conn.commit()
+            row = _db.get_chart_label(conn, label_id)
+        assert row is not None
+        return _chart_label_row(row)
+
+    @app.delete("/api/chart-labels/{label_id}")
+    async def delete_chart_label(label_id: int):
+        assert _db
+        if _read_only:
+            raise HTTPException(status_code=403, detail="Read-only API")
+        with _db._connect() as conn:
+            if not _db.delete_chart_label(conn, label_id):
+                raise HTTPException(status_code=404, detail="label not found")
+            conn.commit()
+        return {"ok": True, "id": label_id}
+
     @app.websocket("/ws/alerts")
     async def ws_alerts(websocket: WebSocket, auth: str | None = Query(None)):
         if not parse_ws_auth(auth, _config):
