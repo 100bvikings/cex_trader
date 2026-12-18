@@ -501,6 +501,8 @@ trading:
         close_pct: 100
       chase_entry:
         enabled: true
+        rsi_interval: 15m
+        change_interval: 1h
         rsi_reduce: 70
         size_mult_hot: 0.35
         rsi_skip: 76
@@ -556,6 +558,16 @@ trading:
         - A
         - S
         min_score: 85
+        entry:
+          chase_rsi_interval: 15m
+          chase_change_interval: 1h
+          htf_confirm_interval: 4h
+          htf_block_downtrend: true
+          pullback:
+            enabled: true
+            min_pullback_pct: 2.0
+            max_wait_minutes: 90
+            cool_rsi_below: 72
       short:
         enabled: true
         modes:
@@ -690,6 +702,7 @@ runtime:
   health_port: 8080
   position_patrol_seconds: 15
   buy_alert_kline_interval: 4h
+  buy_alert_confirm_interval: 4h
   sell_alert_kline_interval: 1h
   position_patrol_kline_interval: 1h
   market_quotes_refresh_seconds: 15

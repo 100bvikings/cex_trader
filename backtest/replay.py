@@ -315,6 +315,7 @@ class StrategyReplay:
                 volume_cache={},
                 sector_heat={},
                 futures_pump_store={},
+                futures_long_pullback_store={},
                 hot_symbols=set(),
                 futures_tech_last={},
             ),
@@ -439,6 +440,13 @@ class StrategyReplay:
             self.open_flow.maybe_open_short_exhaustion(sym, price, signal_time=now)
         )
 
+    def _maybe_long_pullback(self, sym: str, price: float, now: datetime) -> None:
+        if sym not in self.host.state.futures_long_pullback_store:
+            return
+        self.loop.run_until_complete(
+            self.open_flow.maybe_open_long_pullback(sym, price, signal_time=now)
+        )
+
     def _maybe_open(self, sym: str, i: int, chg1: float, chg5: float, now: datetime) -> None:
         series = self.series[sym]
         qvol = series.quote_volume_24h(i)
@@ -447,6 +455,7 @@ class StrategyReplay:
         self.move_candidates += 1
         self._note_synthetic_pump(sym, price, chg5, now)
         self._maybe_alert(sym, i, price, qvol, now)
+        self._maybe_long_pullback(sym, price, now)
         self.loop.run_until_complete(
             self.open_flow.maybe_open_futures_technical(
                 sym,

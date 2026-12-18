@@ -1,0 +1,4427 @@
+{
+ "id": "20261218-054732-change",
+ "title": "真实短周期追高与回撤开多",
+ "description": "保留4h发现；追高改用真实15m RSI/1h涨幅；回撤放宽至2%/RSI72。15m发现因样本外胜率不过门禁未启用。",
+ "created_at": "2026-12-18T05:47:32+00:00",
+ "pr": 116,
+ "branch": "cursor/mtf-pump-entry-15m-6735",
+ "head_commit": "c72006a310754d924d05b2541f8420c89e665d2d",
+ "spec_hash": "34ba5f9b71f007a4",
+ "dataset_id": "59e7f6b21ab0eb44",
+ "dataset": {
+  "months": [
+   "2024-12",
+   "2025-01",
+   "2025-02",
+   "2025-03",
+   "2025-04",
+   "2025-05",
+   "2025-06",
+   "2025-07",
+   "2025-08",
+   "2025-09",
+   "2025-10",
+   "2025-11",
+   "2025-12",
+   "2026-01",
+   "2026-02",
+   "2026-03",
+   "2026-04",
+   "2026-05",
+   "2026-06",
+   "2026-07",
+   "2026-08",
+   "2026-09",
+   "2026-10",
+   "2026-11"
+  ],
+  "warmup_months": [
+   "2024-11"
+  ],
+  "holdout_months": [
+   "2025-12",
+   "2026-01",
+   "2026-02",
+   "2026-03",
+   "2026-04",
+   "2026-05",
+   "2026-06",
+   "2026-07",
+   "2026-08",
+   "2026-09",
+   "2026-10",
+   "2026-11"
+  ],
+  "interval": "1m",
+  "symbols": 68
+ },
+ "simulation": {
+  "initial_balance_usdt": 2000,
+  "slippage_bps": 5,
+  "funding": true,
+  "replay_alerts": true,
+  "synthetic_pump": false,
+  "synthetic_pump_move_pct": 12,
+  "synthetic_pump_base_score": 80
+ },
+ "gate": {
+  "require_net_pnl_increase": true,
+  "require_win_rate_increase": false,
+  "min_trades": 15,
+  "oos": {
+   "min_trades": 5,
+   "min_net_pnl_usdt": -40,
+   "min_win_rate": 25
+  }
+ },
+ "result": {
+  "engine_version": 4,
+  "diagnostics": {
+   "move_candidates": 128913,
+   "technical_evaluations": 22798,
+   "alert_candidates": 121474,
+   "alerts_emitted": 587,
+   "synthetic_pumps": 0,
+   "exhaustion_evaluations": 0,
+   "holdout_months": [
+    "2025-12",
+    "2026-01",
+    "2026-02",
+    "2026-03",
+    "2026-04",
+    "2026-05",
+    "2026-06",
+    "2026-07",
+    "2026-08",
+    "2026-09",
+    "2026-10",
+    "2026-11"
+   ],
+   "missing_funding_archives": [
+    "TONUSDT-fundingRate-2026-07.zip",
+    "TONUSDT-fundingRate-2026-08.zip",
+    "TONUSDT-fundingRate-2026-09.zip",
+    "TONUSDT-fundingRate-2026-10.zip",
+    "TONUSDT-fundingRate-2026-11.zip"
+   ]
+  },
+  "metrics": {
+   "trades": 123,
+   "wins": 44,
+   "losses": 79,
+   "win_rate": 35.77,
+   "net_pnl_usdt": -45.56,
+   "return_pct": -2.28,
+   "profit_factor": 0.817,
+   "avg_win_usdt": 4.62,
+   "avg_loss_usdt": -3.15,
+   "fees_usdt": 72.43,
+   "funding_usdt": -1.18,
+   "avg_hold_hours": 0.23,
+   "max_drawdown_pct": 4.04,
+   "final_equity_usdt": 1954.44
+  },
+  "metrics_is": {
+   "trades": 68,
+   "wins": 25,
+   "losses": 43,
+   "win_rate": 36.76,
+   "net_pnl_usdt": -17.69,
+   "return_pct": -0.88,
+   "profit_factor": 0.855,
+   "avg_win_usdt": 4.18,
+   "avg_loss_usdt": -2.84,
+   "fees_usdt": 36.78,
+   "funding_usdt": -0.93,
+   "avg_hold_hours": 0.26,
+   "max_drawdown_pct": 4.04,
+   "final_equity_usdt": 1954.44
+  },
+  "metrics_oos": {
+   "trades": 55,
+   "wins": 19,
+   "losses": 36,
+   "win_rate": 34.55,
+   "net_pnl_usdt": -27.87,
+   "return_pct": -1.39,
+   "profit_factor": 0.78,
+   "avg_win_usdt": 5.21,
+   "avg_loss_usdt": -3.52,
+   "fees_usdt": 35.65,
+   "funding_usdt": -0.25,
+   "avg_hold_hours": 0.21
+  },
+  "by_month": {
+   "2024-12": {
+    "trades": 8,
+    "wins": 3,
+    "losses": 5,
+    "win_rate": 37.5,
+    "net_pnl_usdt": -14.65,
+    "return_pct": -0.73,
+    "profit_factor": 0.315,
+    "avg_win_usdt": 2.25,
+    "avg_loss_usdt": -4.28,
+    "fees_usdt": 5.35,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.23
+   },
+   "2025-01": {
+    "trades": 6,
+    "wins": 1,
+    "losses": 5,
+    "win_rate": 16.67,
+    "net_pnl_usdt": -6.39,
+    "return_pct": -0.32,
+    "profit_factor": 0.247,
+    "avg_win_usdt": 2.09,
+    "avg_loss_usdt": -1.7,
+    "fees_usdt": 4.14,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.16
+   },
+   "2025-02": {
+    "trades": 6,
+    "wins": 4,
+    "losses": 2,
+    "win_rate": 66.67,
+    "net_pnl_usdt": 18.38,
+    "return_pct": 0.92,
+    "profit_factor": 3.84,
+    "avg_win_usdt": 6.21,
+    "avg_loss_usdt": -3.24,
+    "fees_usdt": 3.57,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.43
+   },
+   "2025-03": {
+    "trades": 8,
+    "wins": 4,
+    "losses": 4,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 23.44,
+    "return_pct": 1.17,
+    "profit_factor": 6.178,
+    "avg_win_usdt": 6.99,
+    "avg_loss_usdt": -1.13,
+    "fees_usdt": 3.44,
+    "funding_usdt": -0.01,
+    "avg_hold_hours": 0.65
+   },
+   "2025-04": {
+    "trades": 6,
+    "wins": 1,
+    "losses": 5,
+    "win_rate": 16.67,
+    "net_pnl_usdt": -10.92,
+    "return_pct": -0.55,
+    "profit_factor": 0.066,
+    "avg_win_usdt": 0.77,
+    "avg_loss_usdt": -2.34,
+    "fees_usdt": 2.24,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.12
+   },
+   "2025-05": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": -5.5,
+    "return_pct": -0.27,
+    "profit_factor": 0.068,
+    "avg_win_usdt": 0.4,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.17,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.28
+   },
+   "2025-06": {
+    "trades": 2,
+    "wins": 0,
+    "losses": 2,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -3.54,
+    "return_pct": -0.18,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 0.54,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.03
+   },
+   "2025-07": {
+    "trades": 4,
+    "wins": 1,
+    "losses": 3,
+    "win_rate": 25.0,
+    "net_pnl_usdt": -5.16,
+    "return_pct": -0.26,
+    "profit_factor": 0.018,
+    "avg_win_usdt": 0.09,
+    "avg_loss_usdt": -1.75,
+    "fees_usdt": 1.08,
+    "funding_usdt": -0.05,
+    "avg_hold_hours": 0.11
+   },
+   "2025-08": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 6.57,
+    "return_pct": 0.33,
+    "profit_factor": 2.114,
+    "avg_win_usdt": 12.46,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.81,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.28
+   },
+   "2025-09": {
+    "trades": 3,
+    "wins": 3,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 11.83,
+    "return_pct": 0.59,
+    "profit_factor": null,
+    "avg_win_usdt": 3.94,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 2.08,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.6
+   },
+   "2025-10": {
+    "trades": 5,
+    "wins": 1,
+    "losses": 4,
+    "win_rate": 20.0,
+    "net_pnl_usdt": -5.95,
+    "return_pct": -0.3,
+    "profit_factor": 0.609,
+    "avg_win_usdt": 9.26,
+    "avg_loss_usdt": -3.8,
+    "fees_usdt": 3.87,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.12
+   },
+   "2025-11": {
+    "trades": 16,
+    "wins": 5,
+    "losses": 11,
+    "win_rate": 31.25,
+    "net_pnl_usdt": -25.8,
+    "return_pct": -1.29,
+    "profit_factor": 0.237,
+    "avg_win_usdt": 1.6,
+    "avg_loss_usdt": -3.07,
+    "fees_usdt": 7.5,
+    "funding_usdt": -0.88,
+    "avg_hold_hours": 0.13
+   },
+   "2025-12": {
+    "trades": 4,
+    "wins": 1,
+    "losses": 3,
+    "win_rate": 25.0,
+    "net_pnl_usdt": -9.52,
+    "return_pct": -0.48,
+    "profit_factor": 0.298,
+    "avg_win_usdt": 4.04,
+    "avg_loss_usdt": -4.52,
+    "fees_usdt": 2.33,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.12
+   },
+   "2026-01": {
+    "trades": 3,
+    "wins": 1,
+    "losses": 2,
+    "win_rate": 33.33,
+    "net_pnl_usdt": -1.34,
+    "return_pct": -0.07,
+    "profit_factor": 0.622,
+    "avg_win_usdt": 2.2,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 1.44,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.26
+   },
+   "2026-02": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": -5.78,
+    "return_pct": -0.29,
+    "profit_factor": 0.02,
+    "avg_win_usdt": 0.12,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.17,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.09
+   },
+   "2026-03": {
+    "trades": 2,
+    "wins": 0,
+    "losses": 2,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -7.54,
+    "return_pct": -0.38,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -3.77,
+    "fees_usdt": 1.79,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.43
+   },
+   "2026-04": {
+    "trades": 7,
+    "wins": 3,
+    "losses": 4,
+    "win_rate": 42.86,
+    "net_pnl_usdt": -3.53,
+    "return_pct": -0.18,
+    "profit_factor": 0.749,
+    "avg_win_usdt": 3.51,
+    "avg_loss_usdt": -3.51,
+    "fees_usdt": 4.41,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.14
+   },
+   "2026-05": {
+    "trades": 7,
+    "wins": 3,
+    "losses": 4,
+    "win_rate": 42.86,
+    "net_pnl_usdt": 12.73,
+    "return_pct": 0.64,
+    "profit_factor": 2.298,
+    "avg_win_usdt": 7.51,
+    "avg_loss_usdt": -2.45,
+    "fees_usdt": 5.06,
+    "funding_usdt": -0.14,
+    "avg_hold_hours": 0.14
+   },
+   "2026-06": {
+    "trades": 10,
+    "wins": 5,
+    "losses": 5,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 25.66,
+    "return_pct": 1.28,
+    "profit_factor": 3.24,
+    "avg_win_usdt": 7.42,
+    "avg_loss_usdt": -2.29,
+    "fees_usdt": 5.25,
+    "funding_usdt": -0.11,
+    "avg_hold_hours": 0.32
+   },
+   "2026-08": {
+    "trades": 4,
+    "wins": 0,
+    "losses": 4,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -19.34,
+    "return_pct": -0.97,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -4.83,
+    "fees_usdt": 3.59,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.08
+   },
+   "2026-09": {
+    "trades": 6,
+    "wins": 2,
+    "losses": 4,
+    "win_rate": 33.33,
+    "net_pnl_usdt": -7.02,
+    "return_pct": -0.35,
+    "profit_factor": 0.542,
+    "avg_win_usdt": 4.15,
+    "avg_loss_usdt": -3.83,
+    "fees_usdt": 3.51,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.27
+   },
+   "2026-10": {
+    "trades": 5,
+    "wins": 2,
+    "losses": 3,
+    "win_rate": 40.0,
+    "net_pnl_usdt": -7.05,
+    "return_pct": -0.35,
+    "profit_factor": 0.538,
+    "avg_win_usdt": 4.1,
+    "avg_loss_usdt": -5.08,
+    "fees_usdt": 3.87,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.33
+   },
+   "2026-11": {
+    "trades": 5,
+    "wins": 1,
+    "losses": 4,
+    "win_rate": 20.0,
+    "net_pnl_usdt": -5.15,
+    "return_pct": -0.26,
+    "profit_factor": 0.535,
+    "avg_win_usdt": 5.93,
+    "avg_loss_usdt": -2.77,
+    "fees_usdt": 3.24,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.05
+   }
+  },
+  "by_entry_type": {
+   "FUT_SCALP_REBOUND": {
+    "trades": 3,
+    "wins": 1,
+    "losses": 2,
+    "win_rate": 33.33,
+    "net_pnl_usdt": 0.61,
+    "return_pct": 0.03,
+    "profit_factor": 1.232,
+    "avg_win_usdt": 3.25,
+    "avg_loss_usdt": -1.32,
+    "fees_usdt": 0.95,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.26
+   },
+   "FUT_TECH_LONG": {
+    "trades": 8,
+    "wins": 4,
+    "losses": 4,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 7.34,
+    "return_pct": 0.37,
+    "profit_factor": 1.58,
+    "avg_win_usdt": 5.0,
+    "avg_loss_usdt": -3.16,
+    "fees_usdt": 7.21,
+    "funding_usdt": -0.01,
+    "avg_hold_hours": 0.37
+   },
+   "PUMP_USDT_M": {
+    "trades": 112,
+    "wins": 39,
+    "losses": 73,
+    "win_rate": 34.82,
+    "net_pnl_usdt": -53.5,
+    "return_pct": -2.68,
+    "profit_factor": 0.771,
+    "avg_win_usdt": 4.62,
+    "avg_loss_usdt": -3.2,
+    "fees_usdt": 64.27,
+    "funding_usdt": -1.17,
+    "avg_hold_hours": 0.22
+   }
+  },
+  "by_side": {
+   "LONG": {
+    "trades": 123,
+    "wins": 44,
+    "losses": 79,
+    "win_rate": 35.77,
+    "net_pnl_usdt": -45.56,
+    "return_pct": -2.28,
+    "profit_factor": 0.817,
+    "avg_win_usdt": 4.62,
+    "avg_loss_usdt": -3.15,
+    "fees_usdt": 72.43,
+    "funding_usdt": -1.18,
+    "avg_hold_hours": 0.23
+   }
+  },
+  "by_exit_type": {
+   "FUT_BREAKEVEN_STOP": {
+    "trades": 37,
+    "wins": 19,
+    "losses": 18,
+    "win_rate": 51.35,
+    "net_pnl_usdt": 15.69,
+    "return_pct": 0.78,
+    "profit_factor": 1.769,
+    "avg_win_usdt": 1.9,
+    "avg_loss_usdt": -1.13,
+    "fees_usdt": 21.41,
+    "funding_usdt": -0.25,
+    "avg_hold_hours": 0.18
+   },
+   "FUT_CORE_TREND_EXIT": {
+    "trades": 14,
+    "wins": 14,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 77.32,
+    "return_pct": 3.87,
+    "profit_factor": null,
+    "avg_win_usdt": 5.52,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 10.2,
+    "funding_usdt": -0.0,
+    "avg_hold_hours": 0.67
+   },
+   "FUT_STALE_ENTRY_EXIT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -3.45,
+    "return_pct": -0.17,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -3.45,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.47
+   },
+   "FUT_STOP_LOSS": {
+    "trades": 60,
+    "wins": 0,
+    "losses": 60,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -225.17,
+    "return_pct": -11.26,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -3.75,
+    "fees_usdt": 34.34,
+    "funding_usdt": -0.92,
+    "avg_hold_hours": 0.08
+   },
+   "FUT_TRAILING_STOP": {
+    "trades": 11,
+    "wins": 11,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 90.05,
+    "return_pct": 4.5,
+    "profit_factor": null,
+    "avg_win_usdt": 8.19,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 5.58,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.65
+   }
+  },
+  "by_symbol": {
+   "1000BONKUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 12.46,
+    "return_pct": 0.62,
+    "profit_factor": null,
+    "avg_win_usdt": 12.46,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.91,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.52
+   },
+   "1000FLOKIUSDT": {
+    "trades": 4,
+    "wins": 1,
+    "losses": 3,
+    "win_rate": 25.0,
+    "net_pnl_usdt": -4.43,
+    "return_pct": -0.22,
+    "profit_factor": 0.522,
+    "avg_win_usdt": 4.83,
+    "avg_loss_usdt": -3.09,
+    "fees_usdt": 2.97,
+    "funding_usdt": -0.05,
+    "avg_hold_hours": 0.1
+   },
+   "1000PEPEUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 0.92,
+    "return_pct": 0.05,
+    "profit_factor": null,
+    "avg_win_usdt": 0.92,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.27,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.92
+   },
+   "ADAUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 3.27,
+    "return_pct": 0.16,
+    "profit_factor": null,
+    "avg_win_usdt": 3.27,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.2
+   },
+   "APEUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": -3.45,
+    "return_pct": -0.17,
+    "profit_factor": 0.415,
+    "avg_win_usdt": 2.44,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.8,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.19
+   },
+   "AXSUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -1.77,
+    "return_pct": -0.09,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 0.27,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.22
+   },
+   "BOMEUSDT": {
+    "trades": 4,
+    "wins": 0,
+    "losses": 4,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -9.93,
+    "return_pct": -0.5,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -2.48,
+    "fees_usdt": 1.7,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.18
+   },
+   "CRVUSDT": {
+    "trades": 2,
+    "wins": 0,
+    "losses": 2,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -6.39,
+    "return_pct": -0.32,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -3.2,
+    "fees_usdt": 1.17,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.28
+   },
+   "DOTUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 8.99,
+    "return_pct": 0.45,
+    "profit_factor": 19.163,
+    "avg_win_usdt": 9.48,
+    "avg_loss_usdt": -0.49,
+    "fees_usdt": 1.18,
+    "funding_usdt": -0.01,
+    "avg_hold_hours": 0.49
+   },
+   "EIGENUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 16.27,
+    "return_pct": 0.81,
+    "profit_factor": 10.201,
+    "avg_win_usdt": 18.04,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 1.19,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.1
+   },
+   "ENAUSDT": {
+    "trades": 4,
+    "wins": 2,
+    "losses": 2,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 17.12,
+    "return_pct": 0.86,
+    "profit_factor": 3.679,
+    "avg_win_usdt": 11.75,
+    "avg_loss_usdt": -3.2,
+    "fees_usdt": 2.36,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.37
+   },
+   "FARTCOINUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -0.58,
+    "return_pct": -0.03,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -0.58,
+    "fees_usdt": 0.31,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.3
+   },
+   "FETUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 9.26,
+    "return_pct": 0.46,
+    "profit_factor": null,
+    "avg_win_usdt": 9.26,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.91,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.45
+   },
+   "FILUSDT": {
+    "trades": 2,
+    "wins": 0,
+    "losses": 2,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -2.66,
+    "return_pct": -0.13,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -1.33,
+    "fees_usdt": 0.54,
+    "funding_usdt": -0.87,
+    "avg_hold_hours": 0.03
+   },
+   "GALAUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -0.49,
+    "return_pct": -0.02,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -0.49,
+    "fees_usdt": 0.27,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.15
+   },
+   "GOATUSDT": {
+    "trades": 8,
+    "wins": 3,
+    "losses": 5,
+    "win_rate": 37.5,
+    "net_pnl_usdt": -11.22,
+    "return_pct": -0.56,
+    "profit_factor": 0.344,
+    "avg_win_usdt": 1.96,
+    "avg_loss_usdt": -3.42,
+    "fees_usdt": 4.04,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.19
+   },
+   "HBARUSDT": {
+    "trades": 3,
+    "wins": 1,
+    "losses": 2,
+    "win_rate": 33.33,
+    "net_pnl_usdt": -5.49,
+    "return_pct": -0.27,
+    "profit_factor": 0.31,
+    "avg_win_usdt": 2.47,
+    "avg_loss_usdt": -3.98,
+    "fees_usdt": 2.11,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.11
+   },
+   "ICPUSDT": {
+    "trades": 3,
+    "wins": 1,
+    "losses": 2,
+    "win_rate": 33.33,
+    "net_pnl_usdt": -4.41,
+    "return_pct": -0.22,
+    "profit_factor": 0.424,
+    "avg_win_usdt": 3.25,
+    "avg_loss_usdt": -3.83,
+    "fees_usdt": 1.48,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.23
+   },
+   "JTOUSDT": {
+    "trades": 3,
+    "wins": 1,
+    "losses": 2,
+    "win_rate": 33.33,
+    "net_pnl_usdt": 0.01,
+    "return_pct": 0.0,
+    "profit_factor": 1.004,
+    "avg_win_usdt": 3.55,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 0.81,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.21
+   },
+   "JUPUSDT": {
+    "trades": 3,
+    "wins": 0,
+    "losses": 3,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -5.07,
+    "return_pct": -0.25,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -1.69,
+    "fees_usdt": 2.07,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.14
+   },
+   "KAITOUSDT": {
+    "trades": 7,
+    "wins": 2,
+    "losses": 5,
+    "win_rate": 28.57,
+    "net_pnl_usdt": -6.17,
+    "return_pct": -0.31,
+    "profit_factor": 0.61,
+    "avg_win_usdt": 4.83,
+    "avg_loss_usdt": -3.16,
+    "fees_usdt": 4.41,
+    "funding_usdt": -0.14,
+    "avg_hold_hours": 0.17
+   },
+   "LDOUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 0.35,
+    "return_pct": 0.02,
+    "profit_factor": 1.06,
+    "avg_win_usdt": 6.25,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.8,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.17
+   },
+   "MOODENGUSDT": {
+    "trades": 12,
+    "wins": 5,
+    "losses": 7,
+    "win_rate": 41.67,
+    "net_pnl_usdt": -18.56,
+    "return_pct": -0.93,
+    "profit_factor": 0.251,
+    "avg_win_usdt": 1.24,
+    "avg_loss_usdt": -3.54,
+    "fees_usdt": 5.12,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.13
+   },
+   "NEIROUSDT": {
+    "trades": 5,
+    "wins": 2,
+    "losses": 3,
+    "win_rate": 40.0,
+    "net_pnl_usdt": -6.19,
+    "return_pct": -0.31,
+    "profit_factor": 0.335,
+    "avg_win_usdt": 1.56,
+    "avg_loss_usdt": -3.1,
+    "fees_usdt": 3.24,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.17
+   },
+   "ONDOUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 0.4,
+    "return_pct": 0.02,
+    "profit_factor": null,
+    "avg_win_usdt": 0.4,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.27,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.5
+   },
+   "OPUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": 4.16,
+    "return_pct": 0.21,
+    "profit_factor": 3.352,
+    "avg_win_usdt": 5.93,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 1.17,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.13
+   },
+   "ORDIUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 4.77,
+    "return_pct": 0.24,
+    "profit_factor": null,
+    "avg_win_usdt": 4.77,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.91,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.25
+   },
+   "PENGUUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 0.77,
+    "return_pct": 0.04,
+    "profit_factor": null,
+    "avg_win_usdt": 0.77,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.27,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.32
+   },
+   "POPCATUSDT": {
+    "trades": 3,
+    "wins": 2,
+    "losses": 1,
+    "win_rate": 66.67,
+    "net_pnl_usdt": 7.33,
+    "return_pct": 0.37,
+    "profit_factor": 2.244,
+    "avg_win_usdt": 6.61,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 2.08,
+    "funding_usdt": 0.01,
+    "avg_hold_hours": 0.58
+   },
+   "PYTHUSDT": {
+    "trades": 7,
+    "wins": 1,
+    "losses": 6,
+    "win_rate": 14.29,
+    "net_pnl_usdt": -11.29,
+    "return_pct": -0.56,
+    "profit_factor": 0.394,
+    "avg_win_usdt": 7.34,
+    "avg_loss_usdt": -3.1,
+    "fees_usdt": 4.4,
+    "funding_usdt": -0.12,
+    "avg_hold_hours": 0.07
+   },
+   "RENDERUSDT": {
+    "trades": 2,
+    "wins": 1,
+    "losses": 1,
+    "win_rate": 50.0,
+    "net_pnl_usdt": -1.73,
+    "return_pct": -0.09,
+    "profit_factor": 0.02,
+    "avg_win_usdt": 0.04,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 0.54,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.06
+   },
+   "SOLUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 6.2,
+    "return_pct": 0.31,
+    "profit_factor": null,
+    "avg_win_usdt": 6.2,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.28,
+    "funding_usdt": 0.01,
+    "avg_hold_hours": 0.87
+   },
+   "STRKUSDT": {
+    "trades": 3,
+    "wins": 2,
+    "losses": 1,
+    "win_rate": 66.67,
+    "net_pnl_usdt": 2.11,
+    "return_pct": 0.11,
+    "profit_factor": 1.358,
+    "avg_win_usdt": 4.0,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 1.44,
+    "funding_usdt": -0.0,
+    "avg_hold_hours": 0.44
+   },
+   "STXUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -5.9,
+    "return_pct": -0.29,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.02
+   },
+   "TIAUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -3.45,
+    "return_pct": -0.17,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -3.45,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.47
+   },
+   "TONUSDT": {
+    "trades": 3,
+    "wins": 2,
+    "losses": 1,
+    "win_rate": 66.67,
+    "net_pnl_usdt": 17.66,
+    "return_pct": 0.88,
+    "profit_factor": 10.986,
+    "avg_win_usdt": 9.71,
+    "avg_loss_usdt": -1.77,
+    "fees_usdt": 1.46,
+    "funding_usdt": -0.01,
+    "avg_hold_hours": 1.18
+   },
+   "TRUMPUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -1.65,
+    "return_pct": -0.08,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -1.65,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.07
+   },
+   "TURBOUSDT": {
+    "trades": 10,
+    "wins": 3,
+    "losses": 7,
+    "win_rate": 30.0,
+    "net_pnl_usdt": -26.08,
+    "return_pct": -1.3,
+    "profit_factor": 0.097,
+    "avg_win_usdt": 0.94,
+    "avg_loss_usdt": -4.13,
+    "fees_usdt": 5.83,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.12
+   },
+   "UNIUSDT": {
+    "trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -5.9,
+    "return_pct": -0.29,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -5.9,
+    "fees_usdt": 0.9,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.13
+   },
+   "VIRTUALUSDT": {
+    "trades": 4,
+    "wins": 1,
+    "losses": 3,
+    "win_rate": 25.0,
+    "net_pnl_usdt": -1.7,
+    "return_pct": -0.09,
+    "profit_factor": 0.552,
+    "avg_win_usdt": 2.09,
+    "avg_loss_usdt": -1.26,
+    "fees_usdt": 2.97,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.23
+   },
+   "WIFUSDT": {
+    "trades": 1,
+    "wins": 1,
+    "losses": 0,
+    "win_rate": 100.0,
+    "net_pnl_usdt": 7.87,
+    "return_pct": 0.39,
+    "profit_factor": null,
+    "avg_win_usdt": 7.87,
+    "avg_loss_usdt": 0.0,
+    "fees_usdt": 0.91,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.93
+   },
+   "ZROUSDT": {
+    "trades": 5,
+    "wins": 0,
+    "losses": 5,
+    "win_rate": 0.0,
+    "net_pnl_usdt": -20.99,
+    "return_pct": -1.05,
+    "profit_factor": 0.0,
+    "avg_win_usdt": 0.0,
+    "avg_loss_usdt": -4.2,
+    "fees_usdt": 4.49,
+    "funding_usdt": 0.0,
+    "avg_hold_hours": 0.08
+   }
+  },
+  "equity_curve": [
+   {
+    "date": "2024-12-01",
+    "equity": 1994.1
+   },
+   {
+    "date": "2024-12-02",
+    "equity": 1994.1
+   },
+   {
+    "date": "2024-12-03",
+    "equity": 1992.04
+   },
+   {
+    "date": "2024-12-04",
+    "equity": 1993.04
+   },
+   {
+    "date": "2024-12-05",
+    "equity": 1991.39
+   },
+   {
+    "date": "2024-12-06",
+    "equity": 1991.39
+   },
+   {
+    "date": "2024-12-07",
+    "equity": 1996.22
+   },
+   {
+    "date": "2024-12-08",
+    "equity": 1997.14
+   },
+   {
+    "date": "2024-12-09",
+    "equity": 1997.14
+   },
+   {
+    "date": "2024-12-10",
+    "equity": 1997.14
+   },
+   {
+    "date": "2024-12-11",
+    "equity": 1997.14
+   },
+   {
+    "date": "2024-12-12",
+    "equity": 1997.14
+   },
+   {
+    "date": "2024-12-13",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-14",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-15",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-16",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-17",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-18",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-19",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-20",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-21",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-22",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-23",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-24",
+    "equity": 1991.24
+   },
+   {
+    "date": "2024-12-25",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-26",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-27",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-28",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-29",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-30",
+    "equity": 1985.35
+   },
+   {
+    "date": "2024-12-31",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-01",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-02",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-03",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-04",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-05",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-06",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-07",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-08",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-09",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-10",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-11",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-12",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-13",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-14",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-15",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-16",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-17",
+    "equity": 1985.35
+   },
+   {
+    "date": "2025-01-18",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-19",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-20",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-21",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-22",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-23",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-24",
+    "equity": 1983.7
+   },
+   {
+    "date": "2025-01-25",
+    "equity": 1982.05
+   },
+   {
+    "date": "2025-01-26",
+    "equity": 1982.05
+   },
+   {
+    "date": "2025-01-27",
+    "equity": 1980.28
+   },
+   {
+    "date": "2025-01-28",
+    "equity": 1980.28
+   },
+   {
+    "date": "2025-01-29",
+    "equity": 1980.28
+   },
+   {
+    "date": "2025-01-30",
+    "equity": 1980.28
+   },
+   {
+    "date": "2025-01-31",
+    "equity": 1978.95
+   },
+   {
+    "date": "2025-02-01",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-02",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-03",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-04",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-05",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-06",
+    "equity": 1979.87
+   },
+   {
+    "date": "2025-02-07",
+    "equity": 1973.98
+   },
+   {
+    "date": "2025-02-08",
+    "equity": 1973.98
+   },
+   {
+    "date": "2025-02-09",
+    "equity": 1973.4
+   },
+   {
+    "date": "2025-02-10",
+    "equity": 1973.4
+   },
+   {
+    "date": "2025-02-11",
+    "equity": 1973.4
+   },
+   {
+    "date": "2025-02-12",
+    "equity": 1983.8
+   },
+   {
+    "date": "2025-02-13",
+    "equity": 1993.78
+   },
+   {
+    "date": "2025-02-14",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-15",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-16",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-17",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-18",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-19",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-20",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-21",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-22",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-23",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-24",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-25",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-26",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-27",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-02-28",
+    "equity": 1997.33
+   },
+   {
+    "date": "2025-03-01",
+    "equity": 2002.1
+   },
+   {
+    "date": "2025-03-02",
+    "equity": 2005.11
+   },
+   {
+    "date": "2025-03-03",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-04",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-05",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-06",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-07",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-08",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-09",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-10",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-11",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-12",
+    "equity": 2007.31
+   },
+   {
+    "date": "2025-03-13",
+    "equity": 2010.26
+   },
+   {
+    "date": "2025-03-14",
+    "equity": 2009.64
+   },
+   {
+    "date": "2025-03-15",
+    "equity": 2024.27
+   },
+   {
+    "date": "2025-03-16",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-17",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-18",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-19",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-20",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-21",
+    "equity": 2024.31
+   },
+   {
+    "date": "2025-03-22",
+    "equity": 2022.54
+   },
+   {
+    "date": "2025-03-23",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-24",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-25",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-26",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-27",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-28",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-29",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-30",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-03-31",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-04-01",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-04-02",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-04-03",
+    "equity": 2020.77
+   },
+   {
+    "date": "2025-04-04",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-05",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-06",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-07",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-08",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-09",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-10",
+    "equity": 2019.0
+   },
+   {
+    "date": "2025-04-11",
+    "equity": 2018.51
+   },
+   {
+    "date": "2025-04-12",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-13",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-14",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-15",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-16",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-17",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-18",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-19",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-20",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-21",
+    "equity": 2019.28
+   },
+   {
+    "date": "2025-04-22",
+    "equity": 2017.51
+   },
+   {
+    "date": "2025-04-23",
+    "equity": 2017.51
+   },
+   {
+    "date": "2025-04-24",
+    "equity": 2017.51
+   },
+   {
+    "date": "2025-04-25",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-04-26",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-04-27",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-04-28",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-04-29",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-04-30",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-01",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-02",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-03",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-04",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-05",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-06",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-07",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-08",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-09",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-10",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-11",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-12",
+    "equity": 2009.85
+   },
+   {
+    "date": "2025-05-13",
+    "equity": 2003.96
+   },
+   {
+    "date": "2025-05-14",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-15",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-16",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-17",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-18",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-19",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-20",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-21",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-22",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-23",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-24",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-25",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-26",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-27",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-28",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-29",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-30",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-05-31",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-01",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-02",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-03",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-04",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-05",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-06",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-07",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-08",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-09",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-10",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-11",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-12",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-13",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-14",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-15",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-16",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-17",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-18",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-19",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-20",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-21",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-22",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-23",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-24",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-25",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-26",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-27",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-28",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-29",
+    "equity": 2004.35
+   },
+   {
+    "date": "2025-06-30",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-01",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-02",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-03",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-04",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-05",
+    "equity": 2000.82
+   },
+   {
+    "date": "2025-07-06",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-07",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-08",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-09",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-10",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-11",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-12",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-13",
+    "equity": 1999.1
+   },
+   {
+    "date": "2025-07-14",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-15",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-16",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-17",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-18",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-19",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-20",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-21",
+    "equity": 1999.19
+   },
+   {
+    "date": "2025-07-22",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-23",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-24",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-25",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-26",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-27",
+    "equity": 1997.43
+   },
+   {
+    "date": "2025-07-28",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-07-29",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-07-30",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-07-31",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-01",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-02",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-03",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-04",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-05",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-06",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-07",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-08",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-09",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-10",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-11",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-12",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-13",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-14",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-15",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-16",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-17",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-18",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-19",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-20",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-21",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-22",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-23",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-24",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-25",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-26",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-27",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-28",
+    "equity": 1995.66
+   },
+   {
+    "date": "2025-08-29",
+    "equity": 1989.76
+   },
+   {
+    "date": "2025-08-30",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-08-31",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-01",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-02",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-03",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-04",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-05",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-06",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-07",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-08",
+    "equity": 2002.22
+   },
+   {
+    "date": "2025-09-09",
+    "equity": 2003.16
+   },
+   {
+    "date": "2025-09-10",
+    "equity": 2003.16
+   },
+   {
+    "date": "2025-09-11",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-12",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-13",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-14",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-15",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-16",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-17",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-18",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-19",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-20",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-21",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-22",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-23",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-24",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-25",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-26",
+    "equity": 2005.63
+   },
+   {
+    "date": "2025-09-27",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-09-28",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-09-29",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-09-30",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-01",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-02",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-03",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-04",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-05",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-06",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-07",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-08",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-09",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-10",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-11",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-12",
+    "equity": 2014.05
+   },
+   {
+    "date": "2025-10-13",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-14",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-15",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-16",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-17",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-18",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-19",
+    "equity": 2006.39
+   },
+   {
+    "date": "2025-10-20",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-21",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-22",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-23",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-24",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-25",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-26",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-27",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-28",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-29",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-30",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-10-31",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-01",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-02",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-03",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-04",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-05",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-06",
+    "equity": 2008.1
+   },
+   {
+    "date": "2025-11-07",
+    "equity": 2008.69
+   },
+   {
+    "date": "2025-11-08",
+    "equity": 2008.23
+   },
+   {
+    "date": "2025-11-09",
+    "equity": 2008.23
+   },
+   {
+    "date": "2025-11-10",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-11",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-12",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-13",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-14",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-15",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-16",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-17",
+    "equity": 2011.25
+   },
+   {
+    "date": "2025-11-18",
+    "equity": 1997.69
+   },
+   {
+    "date": "2025-11-19",
+    "equity": 1995.92
+   },
+   {
+    "date": "2025-11-20",
+    "equity": 1994.03
+   },
+   {
+    "date": "2025-11-21",
+    "equity": 1988.25
+   },
+   {
+    "date": "2025-11-22",
+    "equity": 1988.25
+   },
+   {
+    "date": "2025-11-23",
+    "equity": 1988.25
+   },
+   {
+    "date": "2025-11-24",
+    "equity": 1988.25
+   },
+   {
+    "date": "2025-11-25",
+    "equity": 1988.25
+   },
+   {
+    "date": "2025-11-26",
+    "equity": 1986.48
+   },
+   {
+    "date": "2025-11-27",
+    "equity": 1986.48
+   },
+   {
+    "date": "2025-11-28",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-11-29",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-11-30",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-01",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-02",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-03",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-04",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-05",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-06",
+    "equity": 1982.31
+   },
+   {
+    "date": "2025-12-07",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-08",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-09",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-10",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-11",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-12",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-13",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-14",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-15",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-16",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-17",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-18",
+    "equity": 1978.68
+   },
+   {
+    "date": "2025-12-19",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-20",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-21",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-22",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-23",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-24",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-25",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-26",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-27",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-28",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-29",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-30",
+    "equity": 1972.79
+   },
+   {
+    "date": "2025-12-31",
+    "equity": 1972.79
+   },
+   {
+    "date": "2026-01-01",
+    "equity": 1972.79
+   },
+   {
+    "date": "2026-01-02",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-03",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-04",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-05",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-06",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-07",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-08",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-09",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-10",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-11",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-12",
+    "equity": 1974.99
+   },
+   {
+    "date": "2026-01-13",
+    "equity": 1973.22
+   },
+   {
+    "date": "2026-01-14",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-15",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-16",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-17",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-18",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-19",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-20",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-21",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-22",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-23",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-24",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-25",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-26",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-27",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-28",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-29",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-30",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-01-31",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-01",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-02",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-03",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-04",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-05",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-06",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-07",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-08",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-09",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-10",
+    "equity": 1971.45
+   },
+   {
+    "date": "2026-02-11",
+    "equity": 1965.56
+   },
+   {
+    "date": "2026-02-12",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-13",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-14",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-15",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-16",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-17",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-18",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-19",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-20",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-21",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-22",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-23",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-24",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-25",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-26",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-27",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-02-28",
+    "equity": 1965.68
+   },
+   {
+    "date": "2026-03-01",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-02",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-03",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-04",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-05",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-06",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-07",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-08",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-09",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-10",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-11",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-12",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-13",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-14",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-15",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-16",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-17",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-18",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-19",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-20",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-21",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-22",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-23",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-24",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-25",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-26",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-27",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-28",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-29",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-30",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-03-31",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-01",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-02",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-03",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-04",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-05",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-06",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-07",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-08",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-09",
+    "equity": 1958.13
+   },
+   {
+    "date": "2026-04-10",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-11",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-12",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-13",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-14",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-15",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-16",
+    "equity": 1952.24
+   },
+   {
+    "date": "2026-04-17",
+    "equity": 1955.17
+   },
+   {
+    "date": "2026-04-18",
+    "equity": 1949.27
+   },
+   {
+    "date": "2026-04-19",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-20",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-21",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-22",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-23",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-24",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-25",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-26",
+    "equity": 1947.5
+   },
+   {
+    "date": "2026-04-27",
+    "equity": 1953.75
+   },
+   {
+    "date": "2026-04-28",
+    "equity": 1953.75
+   },
+   {
+    "date": "2026-04-29",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-04-30",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-05-01",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-05-02",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-05-03",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-05-04",
+    "equity": 1954.6
+   },
+   {
+    "date": "2026-05-05",
+    "equity": 1952.95
+   },
+   {
+    "date": "2026-05-06",
+    "equity": 1969.23
+   },
+   {
+    "date": "2026-05-07",
+    "equity": 1969.23
+   },
+   {
+    "date": "2026-05-08",
+    "equity": 1968.73
+   },
+   {
+    "date": "2026-05-09",
+    "equity": 1968.73
+   },
+   {
+    "date": "2026-05-10",
+    "equity": 1968.73
+   },
+   {
+    "date": "2026-05-11",
+    "equity": 1972.0
+   },
+   {
+    "date": "2026-05-12",
+    "equity": 1972.0
+   },
+   {
+    "date": "2026-05-13",
+    "equity": 1966.1
+   },
+   {
+    "date": "2026-05-14",
+    "equity": 1966.1
+   },
+   {
+    "date": "2026-05-15",
+    "equity": 1966.1
+   },
+   {
+    "date": "2026-05-16",
+    "equity": 1966.1
+   },
+   {
+    "date": "2026-05-17",
+    "equity": 1969.87
+   },
+   {
+    "date": "2026-05-18",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-19",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-20",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-21",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-22",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-23",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-24",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-25",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-26",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-27",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-28",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-29",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-30",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-05-31",
+    "equity": 1967.34
+   },
+   {
+    "date": "2026-06-01",
+    "equity": 1968.27
+   },
+   {
+    "date": "2026-06-02",
+    "equity": 1972.09
+   },
+   {
+    "date": "2026-06-03",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-04",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-05",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-06",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-07",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-08",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-09",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-10",
+    "equity": 1991.22
+   },
+   {
+    "date": "2026-06-11",
+    "equity": 1989.69
+   },
+   {
+    "date": "2026-06-12",
+    "equity": 1989.69
+   },
+   {
+    "date": "2026-06-13",
+    "equity": 1989.69
+   },
+   {
+    "date": "2026-06-14",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-15",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-16",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-17",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-18",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-19",
+    "equity": 1989.2
+   },
+   {
+    "date": "2026-06-20",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-21",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-22",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-23",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-24",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-25",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-26",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-27",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-28",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-29",
+    "equity": 1987.43
+   },
+   {
+    "date": "2026-06-30",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-01",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-02",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-03",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-04",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-05",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-06",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-07",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-08",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-09",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-10",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-11",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-12",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-13",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-14",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-15",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-16",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-17",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-18",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-19",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-20",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-21",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-22",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-23",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-24",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-25",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-26",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-27",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-28",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-29",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-30",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-07-31",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-01",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-02",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-03",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-04",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-05",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-06",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-07",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-08",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-09",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-10",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-11",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-12",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-13",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-14",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-15",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-16",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-17",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-18",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-19",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-20",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-21",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-22",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-23",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-24",
+    "equity": 1993.0
+   },
+   {
+    "date": "2026-08-25",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-26",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-27",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-28",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-29",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-30",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-08-31",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-01",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-02",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-03",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-04",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-05",
+    "equity": 1973.66
+   },
+   {
+    "date": "2026-09-06",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-07",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-08",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-09",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-10",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-11",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-12",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-13",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-14",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-15",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-16",
+    "equity": 1964.23
+   },
+   {
+    "date": "2026-09-17",
+    "equity": 1964.67
+   },
+   {
+    "date": "2026-09-18",
+    "equity": 1964.67
+   },
+   {
+    "date": "2026-09-19",
+    "equity": 1964.67
+   },
+   {
+    "date": "2026-09-20",
+    "equity": 1964.67
+   },
+   {
+    "date": "2026-09-21",
+    "equity": 1975.27
+   },
+   {
+    "date": "2026-09-22",
+    "equity": 1972.54
+   },
+   {
+    "date": "2026-09-23",
+    "equity": 1972.54
+   },
+   {
+    "date": "2026-09-24",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-25",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-26",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-27",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-28",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-29",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-09-30",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-10-01",
+    "equity": 1966.64
+   },
+   {
+    "date": "2026-10-02",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-03",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-04",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-05",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-06",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-07",
+    "equity": 1969.09
+   },
+   {
+    "date": "2026-10-08",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-09",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-10",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-11",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-12",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-13",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-14",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-15",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-16",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-17",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-18",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-19",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-20",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-21",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-22",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-23",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-24",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-25",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-26",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-27",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-28",
+    "equity": 1963.05
+   },
+   {
+    "date": "2026-10-29",
+    "equity": 1959.6
+   },
+   {
+    "date": "2026-10-30",
+    "equity": 1959.6
+   },
+   {
+    "date": "2026-10-31",
+    "equity": 1959.6
+   },
+   {
+    "date": "2026-11-01",
+    "equity": 1959.6
+   },
+   {
+    "date": "2026-11-02",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-03",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-04",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-05",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-06",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-07",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-08",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-09",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-10",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-11",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-12",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-13",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-14",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-15",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-16",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-17",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-18",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-19",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-20",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-21",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-22",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-23",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-24",
+    "equity": 1957.95
+   },
+   {
+    "date": "2026-11-25",
+    "equity": 1948.51
+   },
+   {
+    "date": "2026-11-26",
+    "equity": 1948.51
+   },
+   {
+    "date": "2026-11-27",
+    "equity": 1948.51
+   },
+   {
+    "date": "2026-11-28",
+    "equity": 1948.51
+   },
+   {
+    "date": "2026-11-29",
+    "equity": 1954.44
+   },
+   {
+    "date": "2026-11-30",
+    "equity": 1954.44
+   },
+   {
+    "date": "2026-12-01",
+    "equity": 1954.44
+   }
+  ],
+  "worst_trades": [
+   {
+    "symbol": "HBARUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2024-12-01T11:47:00+00:00",
+    "exit_time": "2024-12-01T11:50:00+00:00",
+    "entry_price": 0.20066,
+    "exit_price": 0.1986534,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.05
+   },
+   {
+    "symbol": "LDOUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2024-12-12T16:29:00+00:00",
+    "exit_time": "2024-12-12T16:36:00+00:00",
+    "entry_price": 2.2881,
+    "exit_price": 2.265219,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.12
+   },
+   {
+    "symbol": "TURBOUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2024-12-24T16:06:00+00:00",
+    "exit_time": "2024-12-24T16:25:00+00:00",
+    "entry_price": 0.0100551,
+    "exit_price": 0.00995455,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.32
+   },
+   {
+    "symbol": "POPCATUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-02-07T15:02:00+00:00",
+    "exit_time": "2025-02-07T15:04:00+00:00",
+    "entry_price": 0.253,
+    "exit_price": 0.25047,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.03
+   },
+   {
+    "symbol": "GOATUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-04-25T11:10:00+00:00",
+    "exit_time": "2025-04-25T11:17:00+00:00",
+    "entry_price": 0.08156,
+    "exit_price": 0.0807444,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.12
+   },
+   {
+    "symbol": "KAITOUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-05-13T07:05:00+00:00",
+    "exit_time": "2025-05-13T07:09:00+00:00",
+    "entry_price": 1.9633,
+    "exit_price": 1.943667,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.07
+   },
+   {
+    "symbol": "ZROUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-08-29T07:01:00+00:00",
+    "exit_time": "2025-08-29T07:03:00+00:00",
+    "entry_price": 2.1346,
+    "exit_price": 2.113254,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.03
+   },
+   {
+    "symbol": "PYTHUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-10-13T15:12:00+00:00",
+    "exit_time": "2025-10-13T15:17:00+00:00",
+    "entry_price": 0.13404,
+    "exit_price": 0.1326996,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.08
+   },
+   {
+    "symbol": "1000FLOKIUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-10-20T11:21:00+00:00",
+    "exit_time": "2025-10-20T11:22:00+00:00",
+    "entry_price": 0.0805,
+    "exit_price": 0.079695,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.02
+   },
+   {
+    "symbol": "ICPUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_STOP_LOSS",
+    "entry_time": "2025-11-17T19:51:00+00:00",
+    "exit_time": "2025-11-17T19:54:00+00:00",
+    "entry_price": 5.464,
+    "exit_price": 5.40936,
+    "net_pnl_usdt": -5.8955,
+    "roe_pct": -5.9,
+    "hold_hours": 0.05
+   }
+  ],
+  "best_trades": [
+   {
+    "symbol": "ENAUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_TRAILING_STOP",
+    "entry_time": "2026-06-02T17:46:00+00:00",
+    "exit_time": "2026-06-02T18:13:00+00:00",
+    "entry_price": 0.09262,
+    "exit_price": 0.09742,
+    "net_pnl_usdt": 19.6015,
+    "roe_pct": 19.6,
+    "hold_hours": 0.45
+   },
+   {
+    "symbol": "EIGENUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_TRAILING_STOP",
+    "entry_time": "2026-05-05T21:19:00+00:00",
+    "exit_time": "2026-05-05T21:29:00+00:00",
+    "entry_price": 0.197,
+    "exit_price": 0.2037,
+    "net_pnl_usdt": 18.0423,
+    "roe_pct": 18.04,
+    "hold_hours": 0.17
+   },
+   {
+    "symbol": "TONUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_CORE_TREND_EXIT",
+    "entry_time": "2025-03-15T15:05:00+00:00",
+    "exit_time": "2025-03-15T17:21:00+00:00",
+    "entry_price": 3.2371,
+    "exit_price": 3.396,
+    "net_pnl_usdt": 14.6728,
+    "roe_pct": 14.67,
+    "hold_hours": 2.27
+   },
+   {
+    "symbol": "1000BONKUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_TRAILING_STOP",
+    "entry_time": "2025-08-29T19:36:00+00:00",
+    "exit_time": "2025-08-29T20:07:00+00:00",
+    "entry_price": 0.021571,
+    "exit_price": 0.021889,
+    "net_pnl_usdt": 12.4621,
+    "roe_pct": 12.46,
+    "hold_hours": 0.52
+   },
+   {
+    "symbol": "POPCATUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_CORE_TREND_EXIT",
+    "entry_time": "2025-02-12T23:32:00+00:00",
+    "exit_time": "2025-02-13T00:12:00+00:00",
+    "entry_price": 0.2993,
+    "exit_price": 0.3075,
+    "net_pnl_usdt": 10.9001,
+    "roe_pct": 10.9,
+    "hold_hours": 0.67
+   },
+   {
+    "symbol": "DOTUSDT",
+    "side": "LONG",
+    "entry_type": "FUT_TECH_LONG",
+    "exit_type": "FUT_TRAILING_STOP",
+    "entry_time": "2025-02-12T15:17:00+00:00",
+    "exit_time": "2025-02-12T16:11:00+00:00",
+    "entry_price": 4.922,
+    "exit_price": 5.029,
+    "net_pnl_usdt": 9.4818,
+    "roe_pct": 9.48,
+    "hold_hours": 0.9
+   },
+   {
+    "symbol": "FETUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_CORE_TREND_EXIT",
+    "entry_time": "2025-10-19T16:31:00+00:00",
+    "exit_time": "2025-10-19T16:58:00+00:00",
+    "entry_price": 0.2852,
+    "exit_price": 0.292,
+    "net_pnl_usdt": 9.2592,
+    "roe_pct": 9.26,
+    "hold_hours": 0.45
+   },
+   {
+    "symbol": "KAITOUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_CORE_TREND_EXIT",
+    "entry_time": "2025-09-27T13:02:00+00:00",
+    "exit_time": "2025-09-27T13:43:00+00:00",
+    "entry_price": 1.146,
+    "exit_price": 1.176,
+    "net_pnl_usdt": 8.4252,
+    "roe_pct": 8.43,
+    "hold_hours": 0.68
+   },
+   {
+    "symbol": "WIFUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_CORE_TREND_EXIT",
+    "entry_time": "2026-09-21T15:25:00+00:00",
+    "exit_time": "2026-09-21T16:21:00+00:00",
+    "entry_price": 0.2394,
+    "exit_price": 0.2426,
+    "net_pnl_usdt": 7.8736,
+    "roe_pct": 7.87,
+    "hold_hours": 0.93
+   },
+   {
+    "symbol": "PYTHUSDT",
+    "side": "LONG",
+    "entry_type": "PUMP_USDT_M",
+    "exit_type": "FUT_BREAKEVEN_STOP",
+    "entry_time": "2026-06-30T14:01:00+00:00",
+    "exit_time": "2026-06-30T14:07:00+00:00",
+    "entry_price": 0.03986,
+    "exit_price": 0.03980021,
+    "net_pnl_usdt": 7.3409,
+    "roe_pct": 7.34,
+    "hold_hours": 0.1
+   }
+  ],
+  "trades_hash": "f846856b8efcbdf3"
+ },
+ "baseline": {
+  "id": "20261214-143431-change",
+  "title": "告警重建与入场收紧",
+  "metrics": {
+   "trades": 73,
+   "wins": 24,
+   "losses": 49,
+   "win_rate": 32.88,
+   "net_pnl_usdt": 72.29,
+   "return_pct": 3.61,
+   "profit_factor": 1.491,
+   "avg_win_usdt": 9.15,
+   "avg_loss_usdt": -3.01,
+   "fees_usdt": 41.37,
+   "funding_usdt": -0.46,
+   "avg_hold_hours": 0.27,
+   "max_drawdown_pct": 2.25,
+   "final_equity_usdt": 2072.29
+  },
+  "trades_hash": "a0fb065aed3ab5a0"
+ },
+ "verdict": {
+  "status": "improved",
+  "reasons": [
+   "样本内净盈利 -34.61 → -17.69 U，提升",
+   "样本内胜率 28.21% → 36.76%，未下降"
+  ],
+  "delta": {
+   "trades": 29.0,
+   "win_rate": 8.55,
+   "net_pnl_usdt": 16.92,
+   "max_drawdown_pct": 1.79,
+   "profit_factor": 0.28
+  }
+ }
+}

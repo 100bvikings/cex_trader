@@ -45,9 +45,12 @@ class ScanService:
         if not sym.endswith("USDT"):
             return
         price = float(ticker.get("c", 0) or 0)
-        # 衰竭开空：即使未达泵阈值，也跟踪已记录的泵币价格
-        if market == "usdt_m" and sym in self._h.state.futures_pump_store and price > 0:
-            await self._h.open_flow.maybe_open_short_exhaustion(sym, price)
+        # 衰竭开空 / 告警回撤开多：即使未达泵阈值，也跟踪已记录标的价格
+        if market == "usdt_m" and price > 0:
+            if sym in self._h.state.futures_pump_store:
+                await self._h.open_flow.maybe_open_short_exhaustion(sym, price)
+            if sym in self._h.state.futures_long_pullback_store:
+                await self._h.open_flow.maybe_open_long_pullback(sym, price)
 
         w = self._h.windows.update_from_ticker(ticker)
         mkt = Market.SPOT if market == "spot" else Market.USDT_M

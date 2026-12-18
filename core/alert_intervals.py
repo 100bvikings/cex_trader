@@ -8,7 +8,13 @@ from core.pump_detector import interval_to_minutes
 
 
 def buy_alert_kline_interval(config: dict[str, Any]) -> str:
-    return config.get("runtime", {}).get("buy_alert_kline_interval", "4h")
+    """买入告警发现周期；默认 15m，便于更早捕捉泵启动。"""
+    return config.get("runtime", {}).get("buy_alert_kline_interval", "15m")
+
+
+def buy_alert_confirm_interval(config: dict[str, Any]) -> str:
+    """买入告警质量确认周期（HTF）；默认 4h。"""
+    return config.get("runtime", {}).get("buy_alert_confirm_interval", "4h")
 
 
 def sell_alert_kline_interval(config: dict[str, Any]) -> str:
