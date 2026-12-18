@@ -51,6 +51,7 @@ jobs:
           python scripts/test_strategy_analysis.py
           python scripts/test_alert_entry_context.py
           python scripts/compare_mtf_entry_gates.py
+          python scripts/test_ma99_triple_cross.py
 
       - name: Backtest gate
         env:

@@ -58,7 +58,12 @@ def test_philosophy() -> None:
 def test_mid_trend_rejects_extension() -> None:
     cfg = {
         "trading": {
-            "mtf": {"enabled": True, "trend_ma_period": 5, "trend_ma_kind": "sma"},
+            "mtf": {
+                "enabled": True,
+                "htf_trend_mode": "slope",
+                "trend_ma_period": 5,
+                "trend_ma_kind": "sma",
+            },
             "profit_management": {
                 "mid_trend": {
                     "enabled": True,

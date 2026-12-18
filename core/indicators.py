@@ -468,6 +468,122 @@ def detect_ma_breakdown(
     }
 
 
+def detect_triple_ma_cross_down(
+    candles: list[Candle],
+    *,
+    periods: list[int] | tuple[int, ...] = (7, 25, 99),
+    kind: str = "sma",
+    min_break_pct: float = 0.15,
+    max_stack_pct: float = 2.5,
+) -> dict[str, Any] | None:
+    """1h 做空点：K 线向下穿过 MA7/25/99。
+
+    前收站在三线最高点之上，今收跌破三线最低点之下；
+    三线间距不过宽（否则单根「穿三线」过滥），破幅达最小阈值。
+    """
+    pers = [int(p) for p in periods[:3]]
+    if len(pers) < 3:
+        return None
+    need = max(pers) + 2
+    if len(candles) < need:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    lines = [ma_line(closes, p, kind=kind) for p in pers]
+    if any(np.isnan(line[-1]) or np.isnan(line[-2]) for line in lines):
+        return None
+    mas_now = [float(line[-1]) for line in lines]
+    mas_prev = [float(line[-2]) for line in lines]
+    if any(m <= 0 for m in mas_now + mas_prev):
+        return None
+    prev_c = float(closes[-2])
+    cur_c = float(closes[-1])
+    max_now = max(mas_now)
+    min_now = min(mas_now)
+    max_prev = max(mas_prev)
+    mid_stack = (max_now + min_now) / 2.0
+    if mid_stack <= 0:
+        return None
+    stack_pct = (max_now - min_now) / mid_stack * 100.0
+    if stack_pct > float(max_stack_pct):
+        return None
+    # 今收必须压在三线之下
+    if not all(cur_c < m for m in mas_now):
+        return None
+    # 严格从上方穿过：前收在最高线之上
+    if prev_c < max_prev:
+        return None
+    break_pct = (min_now - cur_c) / min_now * 100.0
+    if break_pct < float(min_break_pct):
+        return None
+    return {
+        "periods": pers,
+        "mas": {str(p): mas_now[i] for i, p in enumerate(pers)},
+        "max_ma": max_now,
+        "min_ma": min_now,
+        "stack_pct": stack_pct,
+        "break_pct": break_pct,
+        "kind": kind,
+        "direction": "down",
+    }
+
+
+def detect_triple_ma_cross_up(
+    candles: list[Candle],
+    *,
+    periods: list[int] | tuple[int, ...] = (7, 25, 99),
+    kind: str = "sma",
+    min_break_pct: float = 0.15,
+    max_stack_pct: float = 2.5,
+) -> dict[str, Any] | None:
+    """1h 做多点：K 线向上穿过 MA7/25/99。
+
+    前收压在三线最低点之下，今收站上三线最高点之上；
+    三线间距不过宽，突破幅度达最小阈值。
+    """
+    pers = [int(p) for p in periods[:3]]
+    if len(pers) < 3:
+        return None
+    need = max(pers) + 2
+    if len(candles) < need:
+        return None
+    closes = np.array([c.close for c in candles], dtype=float)
+    lines = [ma_line(closes, p, kind=kind) for p in pers]
+    if any(np.isnan(line[-1]) or np.isnan(line[-2]) for line in lines):
+        return None
+    mas_now = [float(line[-1]) for line in lines]
+    mas_prev = [float(line[-2]) for line in lines]
+    if any(m <= 0 for m in mas_now + mas_prev):
+        return None
+    prev_c = float(closes[-2])
+    cur_c = float(closes[-1])
+    max_now = max(mas_now)
+    min_now = min(mas_now)
+    min_prev = min(mas_prev)
+    mid_stack = (max_now + min_now) / 2.0
+    if mid_stack <= 0:
+        return None
+    stack_pct = (max_now - min_now) / mid_stack * 100.0
+    if stack_pct > float(max_stack_pct):
+        return None
+    if not all(cur_c > m for m in mas_now):
+        return None
+    if prev_c > min_prev:
+        return None
+    break_pct = (cur_c - max_now) / max_now * 100.0
+    if break_pct < float(min_break_pct):
+        return None
+    return {
+        "periods": pers,
+        "mas": {str(p): mas_now[i] for i, p in enumerate(pers)},
+        "max_ma": max_now,
+        "min_ma": min_now,
+        "stack_pct": stack_pct,
+        "break_pct": break_pct,
+        "kind": kind,
+        "direction": "up",
+    }
+
+
 def detect_ma_angles_expanding(
     closes: np.ndarray,
     *,
