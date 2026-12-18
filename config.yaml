@@ -521,9 +521,11 @@ trading:
         max_minutes: 28
         min_peak_pnl_pct: 0.5
         close_pct: 100
-      # 泵跟多追高过滤：更早视为「结尾」
+      # 泵跟多追高过滤：RSI/涨幅必须来自真实短周期（见 open_triggers.long.entry）
       chase_entry:
         enabled: true
+        rsi_interval: 15m
+        change_interval: 1h
         rsi_reduce: 68
         size_mult_hot: 0.3
         rsi_skip: 72
@@ -580,6 +582,17 @@ trading:
         - S
         # 告警跟多：抬分减少追高假突破
         min_score: 88
+        # 15m 发现高分后：用真实 15m RSI / 1h 涨幅追高过滤；过热则等回撤再开
+        entry:
+          chase_rsi_interval: 15m
+          chase_change_interval: 1h
+          htf_confirm_interval: 4h
+          htf_block_downtrend: true
+          pullback:
+            enabled: true
+            min_pullback_pct: 3.0
+            max_wait_minutes: 90
+            cool_rsi_below: 68
       short:
         enabled: true
         # v4 告警重建：PUMP 跟多为正；SHORT_SCORE_FOLLOW 182 笔胜率~25% 净亏~-310U
@@ -720,7 +733,9 @@ runtime:
   log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  buy_alert_kline_interval: 4h
+  # 15m 发现泵启动；4h 仅作开仓质量确认，避免伪 1h 指标滞后
+  buy_alert_kline_interval: 15m
+  buy_alert_confirm_interval: 4h
   sell_alert_kline_interval: 1h
   position_patrol_kline_interval: 1h
   market_quotes_refresh_seconds: 15

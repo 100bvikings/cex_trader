@@ -13,6 +13,12 @@ from core.indicators import (
 from core.models import Candle, Market, PumpMetrics
 
 
+def bars_for_minutes(target_minutes: int, interval_minutes: int) -> int:
+    """把命名时间窗换算成当前 K 线根数；周期粗于目标时至少取 1 根。"""
+    iv = max(1, int(interval_minutes or 1))
+    return max(1, int(round(float(target_minutes) / iv)))
+
+
 def compute_pump_metrics(
     candles: list[Candle],
     market: Market,
@@ -22,27 +28,36 @@ def compute_pump_metrics(
     if not candles:
         return PumpMetrics()
 
-    last = candles[-1]
-    change_1m = pct_change(last.open, last.close)  # 5m K 线内近似 1 根
-    change_5m = window_change(candles, 1)
-    change_15m = window_change(candles, 3)
-    change_1h = window_change(candles, 12)
-    change_4h = window_change(candles, 48) if len(candles) >= 49 else 0.0
-    change_24h, quote_vol, high, low = rolling_24h_stats(candles, interval_minutes)
+    iv = max(1, int(interval_minutes or 5))
+    b5 = bars_for_minutes(5, iv)
+    b15 = bars_for_minutes(15, iv)
+    b1h = bars_for_minutes(60, iv)
+    b4h = bars_for_minutes(240, iv)
 
-    vr5 = volume_ratio(candles, 1)
-    vr15 = volume_ratio(candles, 3)
+    last = candles[-1]
+    # 单根 K 线内涨跌：用于近似「当前周期内」动量，不再假设一定是 5m
+    change_1m = pct_change(last.open, last.close)
+    change_5m = window_change(candles, b5)
+    change_15m = window_change(candles, b15)
+    change_1h = window_change(candles, b1h)
+    change_4h = window_change(candles, b4h) if len(candles) >= b4h else 0.0
+    change_24h, quote_vol, high, low = rolling_24h_stats(candles, iv)
+
+    vr5 = volume_ratio(candles, b5)
+    vr15 = volume_ratio(candles, b15)
+    vr1h = volume_ratio(candles, b1h)
+    vr4h = volume_ratio(candles, b4h)
 
     triggered: list[str] = []
     market_key = market.value
     thresholds = pump_cfg.get(market_key, pump_cfg.get("spot", {}))
 
     checks = [
-        ("rolling_1m", change_1m, vr5, 1),
-        ("rolling_5m", change_5m, vr5, 1),
-        ("kline_15m", change_15m, vr15, 3),
-        ("kline_1h", change_1h, volume_ratio(candles, 12), 12),
-        ("kline_4h", change_4h, volume_ratio(candles, 48), 48),
+        ("rolling_1m", change_1m, vr5, b5),
+        ("rolling_5m", change_5m, vr5, b5),
+        ("kline_15m", change_15m, vr15, b15),
+        ("kline_1h", change_1h, vr1h, b1h),
+        ("kline_4h", change_4h, vr4h, b4h),
     ]
     for name, chg, vr, _ in checks:
         cfg = thresholds.get(name, {})

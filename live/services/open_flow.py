@@ -4,6 +4,15 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
+from core.alert_entry_context import (
+    alert_follow_entry_cfg,
+    chase_metric_intervals,
+    check_long_pullback,
+    note_long_pullback,
+    short_tf_chase_metrics,
+    update_long_pullback_peak,
+)
+from core.alert_intervals import buy_alert_confirm_interval, interval_minutes_for
 from core.circuit_breaker import breaker_cfg, evaluate_breaker
 from core.futures_signals import (
     check_short_exhaustion,
@@ -21,6 +30,7 @@ from core.tradfi_stocks import (
     is_stock_perp,
     stock_open_gate,
 )
+from core.trend_context import allow_long, classify_htf_trend
 from exchanges.venue_exec import (
     extract_venue_buy_fill,
     place_venue_futures_market_open,
@@ -193,18 +203,7 @@ class OpenFlowService:
             alert_level=level.value,
             score=score.total,
         ):
-            rsi_raw = score.details.get("rsi") if isinstance(score.details, dict) else None
-            try:
-                rsi_v = float(rsi_raw) if rsi_raw is not None else None
-            except (TypeError, ValueError):
-                rsi_v = None
-            chg_raw = (
-                score.details.get("change_1h_pct") if isinstance(score.details, dict) else None
-            )
-            try:
-                chg_v = float(chg_raw) if chg_raw is not None else None
-            except (TypeError, ValueError):
-                chg_v = None
+            rsi_v, chg_v, chase_meta = self._short_tf_chase_values(symbol, score)
             size_mult, chase_note = chase_entry_adjustment(
                 side="LONG",
                 rsi=rsi_v,
@@ -217,6 +216,19 @@ class OpenFlowService:
                     symbol,
                     score.total,
                     chase_note or "chase_entry",
+                )
+                note_long_pullback(
+                    self._h.state.futures_long_pullback_store,
+                    symbol=symbol,
+                    price=price,
+                    score=float(score.total),
+                    signal_time=signal_time,
+                    alert_type=alert_type,
+                    alert_level=level.value,
+                    reason=chase_note or "chase_entry",
+                    config=self._h.config,
+                    rsi=rsi_v,
+                    change_1h_pct=chg_v,
                 )
                 log_strategy_event(
                     self._h.db,
@@ -233,6 +245,8 @@ class OpenFlowService:
                         "size_mult": size_mult,
                         "alert_level": level.value,
                         "alert_id": alert_id,
+                        "pullback_queued": True,
+                        "chase_meta": chase_meta,
                         "score_details": {
                             k: score.details.get(k)
                             for k in ("rsi", "change_1h_pct", "pump_score", "entry_quality_delta")
@@ -243,9 +257,54 @@ class OpenFlowService:
                     exchange=exchange,
                 )
                 return
+            htf_ok, htf_why = self._alert_follow_htf_ok(symbol)
+            if not htf_ok:
+                logger.info(
+                    "Skip HTF LONG %s score=%.1f (%s)",
+                    symbol,
+                    score.total,
+                    htf_why,
+                )
+                note_long_pullback(
+                    self._h.state.futures_long_pullback_store,
+                    symbol=symbol,
+                    price=price,
+                    score=float(score.total),
+                    signal_time=signal_time,
+                    alert_type=alert_type,
+                    alert_level=level.value,
+                    reason=htf_why,
+                    config=self._h.config,
+                    rsi=rsi_v,
+                    change_1h_pct=chg_v,
+                )
+                log_strategy_event(
+                    self._h.db,
+                    event_type="open_skip",
+                    symbol=symbol,
+                    side="LONG",
+                    alert_type=alert_type,
+                    score=float(score.total),
+                    price=float(price),
+                    reason=htf_why,
+                    details={
+                        "rsi": rsi_v,
+                        "change_1h_pct": chg_v,
+                        "alert_level": level.value,
+                        "alert_id": alert_id,
+                        "pullback_queued": True,
+                        "chase_meta": chase_meta,
+                    },
+                    event_time=signal_time,
+                    exchange=exchange,
+                )
+                return
             reason = f"告警跟多 {alert_type}/{level.value} score={score.total:.1f}"
             if chase_note:
                 reason = f"{reason} | {chase_note}"
+            if htf_why:
+                reason = f"{reason} | htf={htf_why}"
+            self._h.state.futures_long_pullback_store.pop(symbol, None)
             await self.open_futures_intent(
                 symbol=symbol,
                 side="LONG",
@@ -263,9 +322,157 @@ class OpenFlowService:
                     "change_1h_pct": chg_v,
                     "size_mult": float(size_mult),
                     "chase_note": chase_note,
+                    "htf": htf_why,
                     "alert_id": alert_id,
+                    "chase_meta": chase_meta,
                 },
             )
+
+    def _fetch_klines(self, symbol: str, interval: str, *, limit: int = 80) -> list[Candle]:
+        try:
+            raw = self._h.rest.get_klines(symbol, interval, market="usdt_m", limit=limit)
+            return [Candle.from_kline(k) for k in raw]
+        except Exception as exc:
+            logger.debug("alert entry klines %s %s failed: %s", symbol, interval, exc)
+            return []
+
+    def _short_tf_chase_values(
+        self, symbol: str, score: ScoreBreakdown | None = None
+    ) -> tuple[float | None, float | None, dict[str, Any]]:
+        """优先用真实 15m RSI / 1h 涨幅做追高过滤；失败时回退到打分明细。"""
+        rsi_iv, chg_iv = chase_metric_intervals(self._h.config)
+        candles_rsi = self._fetch_klines(symbol, rsi_iv, limit=80)
+        candles_chg = (
+            candles_rsi if chg_iv == rsi_iv else self._fetch_klines(symbol, chg_iv, limit=80)
+        )
+        meta = short_tf_chase_metrics(
+            candles_rsi=candles_rsi,
+            candles_change=candles_chg,
+            rsi_interval_minutes=interval_minutes_for(rsi_iv),
+            change_interval_minutes=interval_minutes_for(chg_iv),
+        )
+        rsi_v = meta.get("rsi")
+        chg_v = meta.get("change_1h_pct")
+        if (rsi_v is None or chg_v is None) and score is not None and isinstance(score.details, dict):
+            if rsi_v is None:
+                raw = score.details.get("rsi")
+                try:
+                    rsi_v = float(raw) if raw is not None else None
+                except (TypeError, ValueError):
+                    rsi_v = None
+            if chg_v is None:
+                raw = score.details.get("change_1h_pct")
+                try:
+                    chg_v = float(raw) if raw is not None else None
+                except (TypeError, ValueError):
+                    chg_v = None
+            meta["fallback_score_details"] = True
+        meta["rsi_interval"] = rsi_iv
+        meta["change_interval"] = chg_iv
+        return rsi_v, chg_v, meta
+
+    def _alert_follow_htf_ok(self, symbol: str) -> tuple[bool, str]:
+        """告警跟多质量门：默认仅禁止 4h 明确下跌，不强制中段结构（泵单另走回撤）。"""
+        entry = alert_follow_entry_cfg(self._h.config)
+        if not entry.get("htf_block_downtrend", True):
+            return True, ""
+        htf_iv = str(entry.get("htf_confirm_interval") or buy_alert_confirm_interval(self._h.config))
+        candles = self._fetch_klines(symbol, htf_iv, limit=80)
+        if len(candles) < 30:
+            return True, "htf_insufficient"
+        trend = classify_htf_trend(candles)
+        if trend == "DOWN":
+            return False, f"{htf_iv}下跌禁告警跟多({trend})"
+        # 可选：更严的中段确认（默认关，避免泵启动永远开不了）
+        if entry.get("require_mid_trend", False):
+            entry_iv = str(entry.get("chase_rsi_interval") or "15m")
+            entry_bars = self._fetch_klines(symbol, entry_iv, limit=80)
+            ok, why = allow_long(
+                entry_candles=entry_bars or candles,
+                trend_candles=candles,
+                config=self._h.config,
+                style="structure",
+            )
+            return ok, why
+        return True, trend
+
+    async def maybe_open_long_pullback(
+        self, symbol: str, price: float, *, signal_time: datetime | None = None
+    ) -> None:
+        """高分追高跳过后：短周期回撤 + RSI 降温再开多。"""
+        if not self._h.futures_paper.enabled or price <= 0:
+            return
+        store = self._h.state.futures_long_pullback_store
+        if symbol not in store:
+            return
+        now = signal_time or datetime.now(timezone.utc)
+        update_long_pullback_peak(store, symbol, price)
+        # 接近回撤阈值时再拉短周期指标，避免每个 ticker 打 API
+        prev = store.get(symbol) or {}
+        peak = float(prev.get("peak_price") or 0)
+        entry = alert_follow_entry_cfg(self._h.config)
+        need = float((entry.get("pullback") or {}).get("min_pullback_pct", 3.0))
+        rsi_v: float | None = None
+        chg_v: float | None = None
+        chase_meta: dict[str, Any] = {}
+        if peak > 0 and price > 0:
+            pb = (peak - price) / peak * 100.0
+            if pb >= need * 0.85:
+                rsi_v, chg_v, chase_meta = self._short_tf_chase_values(symbol)
+        intent = check_long_pullback(
+            store,
+            symbol=symbol,
+            price=price,
+            now=now,
+            config=self._h.config,
+            rsi=rsi_v,
+            change_1h_pct=chg_v,
+        )
+        if not intent:
+            return
+        htf_ok, htf_why = self._alert_follow_htf_ok(symbol)
+        if not htf_ok:
+            # 回撤到位但 HTF 仍空，继续挂着等或放弃由 max_wait 清理
+            note_long_pullback(
+                store,
+                symbol=symbol,
+                price=float(intent["peak_price"]),
+                score=float(intent["score"]),
+                signal_time=intent["signal_time"],
+                alert_type=str(intent["alert_type"]),
+                alert_level=str(intent["alert_level"]),
+                reason=htf_why,
+                config=self._h.config,
+                rsi=rsi_v,
+                change_1h_pct=chg_v,
+            )
+            logger.info("Skip pullback LONG %s: %s", symbol, htf_why)
+            return
+        reason = str(intent["reason"])
+        if intent.get("chase_note"):
+            reason = f"{reason} | {intent['chase_note']}"
+        if htf_why:
+            reason = f"{reason} | htf={htf_why}"
+        await self.open_futures_intent(
+            symbol=symbol,
+            side="LONG",
+            price=float(intent["price"]),
+            alert_type=str(intent["alert_type"]),
+            reason=reason,
+            signal_time=now,
+            alert_level=str(intent["alert_level"]),
+            score=float(intent["score"]),
+            size_mult=float(intent["size_mult"]),
+            entry_details={
+                "rsi": intent.get("rsi"),
+                "change_1h_pct": intent.get("change_1h_pct"),
+                "pullback_pct": intent.get("pullback_pct"),
+                "peak_price": intent.get("peak_price"),
+                "chase_meta": chase_meta,
+                "htf": htf_why,
+                "entry_mode": "alert_pullback",
+            },
+        )
 
     def _circuit_breaker_blocks(
         self,

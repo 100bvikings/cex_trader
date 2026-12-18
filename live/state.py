@@ -32,6 +32,8 @@ class MonitorState:
     gainer_scan_ts: dict[str, datetime] = field(default_factory=dict)
     symbol_pump_alerts: dict[str, dict] = field(default_factory=dict)
     futures_pump_store: dict[str, dict] = field(default_factory=dict)
+    # 高分泵告警因追高跳过 → 等短周期回撤后再开多
+    futures_long_pullback_store: dict[str, dict] = field(default_factory=dict)
     futures_tech_last: dict[str, datetime] = field(default_factory=dict)
     sector_heat: dict[str, float] = field(default_factory=dict)
     hot_symbols: set[str] = field(default_factory=set)

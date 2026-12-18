@@ -49,6 +49,8 @@ jobs:
           python scripts/test_circuit_breaker.py
           python scripts/test_config_lock.py
           python scripts/test_strategy_analysis.py
+          python scripts/test_alert_entry_context.py
+          python scripts/compare_mtf_entry_gates.py
 
       - name: Backtest gate
         env:

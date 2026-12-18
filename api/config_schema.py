@@ -82,6 +82,36 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 hint="告警跟多时分数门槛，建议≥85",
             ),
             _f(
+                "runtime.buy_alert_kline_interval",
+                "买入告警发现周期",
+                hint="建议 15m；用于更早发现泵启动",
+            ),
+            _f(
+                "runtime.buy_alert_confirm_interval",
+                "买入告警确认周期",
+                hint="建议 4h；开仓时禁止该周期明确下跌",
+            ),
+            _f(
+                "trading.futures_paper.open_triggers.long.entry.pullback.enabled",
+                "高分追高后回撤开多",
+                type="boolean",
+                hint="分数够但 RSI/1h 过热时，等短周期回撤再开",
+            ),
+            _f(
+                "trading.futures_paper.open_triggers.long.entry.pullback.min_pullback_pct",
+                "回撤开多 · 最小回撤 %",
+                step=0.5,
+                min=1,
+                max=20,
+            ),
+            _f(
+                "trading.futures_paper.open_triggers.long.entry.pullback.cool_rsi_below",
+                "回撤开多 · RSI 降温线",
+                step=1,
+                min=40,
+                max=85,
+            ),
+            _f(
                 "trading.futures_paper.open_triggers.short.min_score",
                 "空头 · 最低开仓分",
                 step=1,
@@ -438,7 +468,17 @@ STRATEGY_CONFIG_GROUPS: list[dict[str, Any]] = [
                 "trading.profit_management.futures.chase_entry.enabled",
                 "追高过滤",
                 type="boolean",
-                hint="泵跟多 RSI/1h 过热时降仓或跳过",
+                hint="泵跟多用真实 15m RSI / 1h 涨幅，过热时降仓或跳过",
+            ),
+            _f(
+                "trading.profit_management.futures.chase_entry.rsi_interval",
+                "追高 RSI 周期",
+                hint="建议 15m，勿用 4h",
+            ),
+            _f(
+                "trading.profit_management.futures.chase_entry.change_interval",
+                "追高涨幅周期",
+                hint="建议 1h；计算真实 1 小时涨幅",
             ),
             _f(
                 "trading.profit_management.futures.chase_entry.rsi_reduce",
