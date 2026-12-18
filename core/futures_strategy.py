@@ -18,6 +18,8 @@ from core.indicators import (
     detect_ma_breakdown,
     detect_ma_pullback_hold,
     detect_shrink_decline,
+    detect_triple_ma_cross_down,
+    detect_triple_ma_cross_up,
     is_downtrend_by_ma,
     is_uptrend_by_ma,
     ma_invalidated,
@@ -111,9 +113,10 @@ def evaluate_futures_technical(
 ) -> TechnicalEvaluation:
     """对一组合约 K 线做多空评估。
 
-    核心规则：
-    - 做多：上升趋势中回撤 MA25 未跌破，或 MA25 回踩 MA99 未有效跌破 + 看涨 K 线
-    - 做空：下跌趋势中跌破 MA25+开口扩大，或 MA25 上抽接近 MA99 未有效突破 + 看跌 K 线
+    核心规则（币安 7/25/99）：
+    - 大趋势在 4h：收盘相对 MA99 站位（由 allow_long/short 过滤）
+    - 点位在 1h：K 线向上/向下穿过 MA7/25/99 三线
+    - 精准确认：必须同时有同向 K 线形态
     """
     out = TechnicalEvaluation()
     tech = _tech_cfg(config)
@@ -190,6 +193,49 @@ def evaluate_futures_technical(
             align_periods=triple,
         )
 
+        # 主结构：1h K 线穿过 MA7/25/99（大趋势由 4h MA99 在 intents 里过滤）
+        min_brk = float(ma_cfg.get("triple_cross_min_break_pct", 0.15))
+        max_stack = float(ma_cfg.get("triple_cross_max_stack_pct", 2.5))
+        if ma_cfg.get("triple_cross_long", True):
+            cross_up = detect_triple_ma_cross_up(
+                candles,
+                periods=triple,
+                kind=kind,
+                min_break_pct=min_brk,
+                max_stack_pct=max_stack,
+            )
+            if cross_up:
+                out.long_hits.append(
+                    ConfluenceHit(
+                        "ma",
+                        (
+                            f"穿三均线向上{cross_up['periods']}"
+                            f"(破幅{cross_up['break_pct']:+.2f}%)"
+                        ),
+                        weight=2.8,
+                    )
+                )
+        if ma_cfg.get("triple_cross_short", True):
+            cross_dn = detect_triple_ma_cross_down(
+                candles,
+                periods=triple,
+                kind=kind,
+                min_break_pct=min_brk,
+                max_stack_pct=max_stack,
+            )
+            if cross_dn:
+                out.short_hits.append(
+                    ConfluenceHit(
+                        "ma",
+                        (
+                            f"穿三均线向下{cross_dn['periods']}"
+                            f"(破幅{cross_dn['break_pct']:+.2f}%)"
+                        ),
+                        weight=2.8,
+                    )
+                )
+
+        # 辅结构：回撤 MA25 / 跌破开口（与穿三均线并存，_side_ready 任一即可）
         # 做多：上升趋势 + 回撤 MA25 未跌破
         if ma_cfg.get("pullback_long", True) and uptrend:
             pb = detect_ma_pullback_hold(
@@ -417,19 +463,23 @@ def _side_ready(ev: TechnicalEvaluation, side: Side, tech: dict[str, Any]) -> bo
     if require_both:
         if not ev.has_kind(side, "ma") or not ev.has_kind(side, "pattern"):
             return False
-        # 做多：只认回撤 MA25 / MA25回踩MA99（金叉仅加分，不能单独开仓）
+        # 做多：主认穿三均线向上；兼容旧回撤/回踩
         if side == "LONG":
             ma_ok = any(
-                ("回撤MA" in h.detail) or ("回踩MA" in h.detail)
+                ("穿三均线向上" in h.detail)
+                or ("回撤MA" in h.detail)
+                or ("回踩MA" in h.detail)
                 for h in hits
                 if h.kind == "ma"
             )
             if not ma_ok:
                 return False
-        # 做空：只认跌破+开口 / MA25上抽MA99未突破（死叉不加作硬门槛）
+        # 做空：主认穿三均线向下；兼容旧跌破/上抽
         if side == "SHORT":
             ma_ok = any(
-                ("跌破MA" in h.detail) or ("上抽MA" in h.detail)
+                ("穿三均线向下" in h.detail)
+                or ("跌破MA" in h.detail)
+                or ("上抽MA" in h.detail)
                 for h in hits
                 if h.kind == "ma"
             )
@@ -446,9 +496,9 @@ def intents_from_technical(
     price: float | None = None,
     trend_candles: list[Candle] | None = None,
 ) -> list[FuturesOpenIntent]:
-    """1h 结构入场 + 4h 趋势过滤；另可附带急跌/急拉快进快出 scalp。
+    """1h 穿三均线入场 + 4h MA99 趋势过滤；另可附带急跌/急拉快进快出 scalp。
 
-    结构单：均线 + K 线必须同时满足，且不得逆 4h 大趋势、禁止顶部做多/底部开空。
+    结构单：穿三均线 + K 线形态必须同时满足；4h 收盘须在 MA99 正确一侧。
     """
     tech = _tech_cfg(config)
     if not tech.get("enabled", True):

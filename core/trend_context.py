@@ -21,34 +21,97 @@ def _mtf_cfg(config: dict[str, Any]) -> dict[str, Any]:
     return (config.get("trading") or {}).get("mtf") or {}
 
 
+def _htf_classify_kwargs(
+    config: dict[str, Any], *, side: Literal["LONG", "SHORT"] | None = None
+) -> dict[str, Any]:
+    mtf = _mtf_cfg(config)
+    mode = str(mtf.get("htf_trend_mode", "ma99_side"))
+    # 做多可单独用旧斜率模式（样本外更稳）；做空默认 MA99 站位
+    if side == "LONG":
+        mode = str(mtf.get("htf_long_mode") or mode)
+    elif side == "SHORT":
+        mode = str(mtf.get("htf_short_mode") or mode)
+    return {
+        "period": int(mtf.get("trend_ma_period", 99)),
+        "kind": str(mtf.get("trend_ma_kind", "sma")),
+        "mode": mode,
+        "side_tol_pct": float(mtf.get("ma99_side_tol_pct", 0.15)),
+    }
+
+
 def classify_htf_trend(
     candles: list[Candle],
     *,
     period: int = 25,
     kind: str = "sma",
     slope_lookback: int = 5,
+    mode: str | None = None,
+    side_tol_pct: float = 0.15,
 ) -> Trend:
-    """用更高周期均线判定大趋势。"""
-    if len(candles) < period + slope_lookback + 2:
-        return "RANGE"
+    """用更高周期均线判定大趋势。
+
+    mode=ma99_side（默认推荐）：4h 相对 MA99 站位定趋势——
+    收盘压在 MA99 下（无法突破）→ DOWN；站在 MA99 上 → UP。
+    其它 mode 仍用 MA 斜率/排列（兼容旧逻辑）。
+    """
+    requested = (mode if mode is not None else "ma99_side").strip().lower()
+    use_ma99 = requested in {"ma99", "ma99_side", "side", "binance_ma99"}
+    # 显式旧模式：斜率/排列
+    if requested in {"slope", "legacy", "ma25"}:
+        use_ma99 = False
     closes = np.array([c.close for c in candles], dtype=float)
+    # K 线不足算 MA99 时回退旧 MA25 斜率逻辑（period 也改回 25）
+    slope_period = 25
+    if use_ma99 and len(candles) < 99 + 2:
+        use_ma99 = False
+        slope_period = 25 if period >= 99 else max(7, int(period))
+    elif not use_ma99:
+        slope_period = max(7, int(period))
+    if not use_ma99 and len(candles) < slope_period + slope_lookback + 2:
+        return "RANGE"
+    if use_ma99:
+        mid = ma_line(closes, 99, kind=kind)
+        if np.isnan(mid[-1]):
+            return "RANGE"
+        price = float(closes[-1])
+        m = float(mid[-1])
+        if m <= 0 or price <= 0:
+            return "RANGE"
+        tol = max(0.0, float(side_tol_pct)) / 100.0
+        slope = ma_slope_pct(mid, slope_lookback)
+        # 压在 MA99 下 = 空；站上 MA99 且 99 向上 = 多（避免仅站上就滥开）
+        if price < m * (1.0 - tol) and (slope is None or slope <= 0.0):
+            return "DOWN"
+        if price > m * (1.0 + tol) and (slope is not None and slope >= 0.0):
+            return "UP"
+        if price < m * (1.0 - tol):
+            return "DOWN"
+        if price > m * (1.0 + tol):
+            # 站上但 99 走平/向下：震荡，不开结构单
+            return "RANGE"
+        return "RANGE"
+
     up = is_uptrend_by_ma(
-        closes, period=period, kind=kind, slope_lookback=slope_lookback, min_slope_pct=0.0
+        closes,
+        period=slope_period,
+        kind=kind,
+        slope_lookback=slope_lookback,
+        min_slope_pct=0.0,
     )
     dn = is_downtrend_by_ma(
         closes,
-        period=period,
+        period=slope_period,
         kind=kind,
         slope_lookback=slope_lookback,
         max_slope_pct=0.0,
-        align_periods=[7, period, 99] if len(closes) >= 110 else None,
+        align_periods=[7, slope_period, 99] if len(closes) >= 110 else None,
     )
     if up and not dn:
         return "UP"
     if dn and not up:
         return "DOWN"
     # 缓判：价相对 MA + 斜率
-    mid = ma_line(closes, period, kind=kind)
+    mid = ma_line(closes, slope_period, kind=kind)
     if np.isnan(mid[-1]):
         return "RANGE"
     slope = ma_slope_pct(mid, slope_lookback) or 0.0
@@ -115,8 +178,16 @@ def mid_trend_entry_ok(
     if not cfg.get("enabled", True):
         return True, ""
     htf_bars = trend_candles or entry_candles
-    period = int(_mtf_cfg(config).get("trend_ma_period", 25))
-    kind = str(_mtf_cfg(config).get("trend_ma_kind", "sma"))
+    mtf = _mtf_cfg(config)
+    # 与 allow_long/short 同一套分边 mode，避免做多误走 MA99 中段口径
+    mode = str(_htf_classify_kwargs(config, side=side)["mode"]).strip().lower()
+    want_ma99 = mode in {"ma99", "ma99_side", "side", "binance_ma99"}
+    period = 99 if want_ma99 else int(mtf.get("trend_ma_period", 25))
+    if want_ma99 and len(htf_bars) < 99 + 5:
+        # 样本不足时退回 MA25 中段度量，避免整段禁开
+        period = 25
+        mode = "slope"
+    kind = str(mtf.get("trend_ma_kind", "sma"))
     if len(htf_bars) < period + 5 or len(entry_candles) < 20:
         return False, "中段过滤K线不足"
 
@@ -146,8 +217,13 @@ def mid_trend_entry_ok(
         return False, f"趋势过早(连续{streak}<{min_bars}根)不吃开头"
 
     # 末端：相对 HTF MA 延伸过大
-    ext_pct = (price / ma - 1.0) * 100.0 if side_u == "LONG" else (ma / price - 1.0) * 100.0
+    ext_pct = (
+        (price / ma - 1.0) * 100.0 if side_u == "LONG" else (ma / price - 1.0) * 100.0
+    )
     max_ext = float(cfg.get("max_extension_from_ma_pct", 4.0))
+    # MA99 模式下允许稍大的离线距离（99 本身更慢）
+    if mode in {"ma99", "ma99_side", "side", "binance_ma99"}:
+        max_ext = float(cfg.get("ma99_max_extension_from_ma_pct", max(max_ext, 6.0)))
     if ext_pct > max_ext:
         return False, f"趋势末端延伸{ext_pct:.1f}%>{max_ext:g}%不吃结尾"
 
@@ -190,9 +266,7 @@ def allow_long(
         if rej:
             return False, f"顶部拒收禁多({rej})"
     htf = classify_htf_trend(
-        trend_candles or entry_candles,
-        period=int(mtf.get("trend_ma_period", 25)),
-        kind=str(mtf.get("trend_ma_kind", "sma")),
+        trend_candles or entry_candles, **_htf_classify_kwargs(config, side="LONG")
     )
     if style == "scalp":
         # 快反弹默认也不得逆 4h 大趋势（今日 SCALP_REBOUND 全亏）
@@ -232,9 +306,7 @@ def allow_short(
         if support:
             return False, f"底部承接禁空({support})"
     htf = classify_htf_trend(
-        trend_candles or entry_candles,
-        period=int(mtf.get("trend_ma_period", 25)),
-        kind=str(mtf.get("trend_ma_kind", "sma")),
+        trend_candles or entry_candles, **_htf_classify_kwargs(config, side="SHORT")
     )
     if style == "scalp":
         if htf == "UP" and not mtf.get("scalp_allow_against_htf", False):

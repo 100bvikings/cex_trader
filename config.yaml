@@ -432,6 +432,11 @@ trading:
     # scalp 也不得逆 4h 大趋势
     scalp_allow_against_htf: false
     allow_htf_alone_entry: false
+    # 默认：4h MA25 斜率；可切 htf_short_mode=ma99_side / 穿三均线（见 technical.ma）
+    htf_trend_mode: slope
+    htf_short_mode: ma99_side
+    htf_long_mode: slope
+    ma99_side_tol_pct: 0.15
     trend_ma_period: 25
     trend_ma_kind: sma
   scalp_reversal:
@@ -462,8 +467,8 @@ trading:
   profit_management:
     # 总纲：只吃趋势中间段；复盘与开仓必须遵循
     philosophy: >
-      只吃趋势中间那一段利润：不吃开头、不吃结尾。
-      开仓等 4h 趋势确认后的回撤中段；过热/末端延伸跳过；
+      做空：4h 压在 MA99 下定趋势，1h 严格穿 MA7/25/99 向下，K 线形态确认。
+      做多：4h MA25 斜率上行，1h 回撤/回踩为主，穿三均线向上作补充。
       盈利分批锁定中段；硬止损按 ROE 早砍，禁止深亏拖延。
     mid_trend:
       enabled: true
@@ -622,7 +627,7 @@ trading:
       cooldown_minutes: 90
       require_ma_and_pattern: true
       min_confluence: 4.0
-      # 技术共振空样本内更差，单独抬高门槛
+      # 技术共振空单独抬高
       min_confluence_short: 5.0
       min_signal_count: 3
       min_signal_count_short: 4
@@ -639,15 +644,21 @@ trading:
         - 7
         - 25
         - 99
+        # 1h：多=回撤/回踩为主，穿三均线向上作补充；空=严格穿三均线向下
+        triple_cross_long: true
+        triple_cross_short: true
+        # 严格穿线：门禁样本上过松会净亏；仅高质量触发
+        triple_cross_min_break_pct: 0.6
+        triple_cross_max_stack_pct: 0.8
         pullback_long: true
         pullback_touch_tol_pct: 1.2
         pullback_break_tol_pct: 0.15
         ma25_hold_ma99_long: true
-        ma25_reject_ma99_short: true
+        ma25_reject_ma99_short: false
         ma25_ma99_approach_tol_pct: 1.5
         ma25_ma99_break_tol_pct: 0.25
         ma25_ma99_approach_lookback: 8
-        breakdown_short: true
+        breakdown_short: false
         require_downtrend_for_short: true
         expand_lookback: 3
         min_expand_pct: 0.05

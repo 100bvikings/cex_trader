@@ -50,12 +50,15 @@ def _base_config(**extra) -> dict:
         "trading": {
             "mtf": {
                 "enabled": True,
+                "htf_trend_mode": "slope",
+                "trend_ma_period": 25,
                 "structure_require_htf_trend": True,
                 "require_htf_align": True,
                 "scalp_allow_against_htf": False,
                 "block_top_long": False,
                 "block_bottom_short": False,
             },
+            "profit_management": {"mid_trend": {"enabled": False}},
             "scalp_reversal": {"enabled": False},
             "futures_paper": {
                 "risk": {
