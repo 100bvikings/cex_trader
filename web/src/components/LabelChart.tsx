@@ -89,6 +89,8 @@ export default function LabelChart({
   klinesRef.current = klines;
   onClickRef.current = onBarClick;
 
+  // Always keep the chart host mounted so init runs once; swapping the empty-state
+  // div for the chart div used to skip re-init when klines first arrived.
   useEffect(() => {
     if (!ref.current) return;
     const chart = createChart(ref.current, {
@@ -100,7 +102,7 @@ export default function LabelChart({
         vertLines: { color: "#2b3139" },
         horzLines: { color: "#2b3139" },
       },
-      width: ref.current.clientWidth,
+      width: ref.current.clientWidth || 600,
       height,
       localization: chartLocalization(),
       timeScale: { timeVisible: true, borderColor: "#2b3139" },
@@ -182,7 +184,9 @@ export default function LabelChart({
           }) as CandlestickData
       )
     );
+    const times = new Set(klines.map((k) => k.time));
     const markers = [...labels]
+      .filter((lab) => times.has(lab.bar_time))
       .sort((a, b) => a.bar_time - b.bar_time)
       .map((lab) => {
         const style = markerStyle(lab.side, lab.quality);
@@ -198,13 +202,17 @@ export default function LabelChart({
     chart.timeScale().fitContent();
   }, [klines, labels]);
 
-  if (!klines.length) {
-    return (
-      <div className="card flex items-center justify-center text-bn-muted" style={{ height }}>
-        暂无 K 线，请先加载交易对
-      </div>
-    );
-  }
-
-  return <div className="card overflow-hidden p-2" ref={ref} style={{ minHeight: height }} />;
+  return (
+    <div className="relative">
+      <div className="card overflow-hidden p-2" ref={ref} style={{ minHeight: height }} />
+      {!klines.length && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center text-bn-muted"
+          style={{ minHeight: height }}
+        >
+          暂无 K 线，请先加载交易对
+        </div>
+      )}
+    </div>
+  );
 }

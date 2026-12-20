@@ -1315,25 +1315,37 @@ def create_app(
         offset: int = Query(0, ge=0),
     ):
         assert _db
-        with _db._connect() as conn:
-            rows = _db.list_chart_labels(
-                conn,
-                symbol=symbol,
-                exchange=exchange,
-                side=side,
-                quality=quality,
-                interval=interval,
-                limit=limit,
-                offset=offset,
-            )
-            total = _db.count_chart_labels(
-                conn,
-                symbol=symbol,
-                exchange=exchange,
-                side=side,
-                quality=quality,
-                interval=interval,
-            )
+        try:
+            with _db._connect() as conn:
+                rows = _db.list_chart_labels(
+                    conn,
+                    symbol=symbol,
+                    exchange=exchange,
+                    side=side,
+                    quality=quality,
+                    interval=interval,
+                    limit=limit,
+                    offset=offset,
+                )
+                total = _db.count_chart_labels(
+                    conn,
+                    symbol=symbol,
+                    exchange=exchange,
+                    side=side,
+                    quality=quality,
+                    interval=interval,
+                )
+        except Exception as exc:
+            # query_only api never migrates; empty until monitor creates the table
+            if "chart_labels" in str(exc).lower() or "no such table" in str(exc).lower():
+                return {
+                    "items": [],
+                    "total": 0,
+                    "limit": limit,
+                    "offset": offset,
+                    "warning": "chart_labels table not ready",
+                }
+            raise
         return {
             "items": [_chart_label_row(r) for r in rows],
             "total": total,
