@@ -41,17 +41,34 @@ jobs:
              echo '=== git HEAD ==='
              git rev-parse --short HEAD
              git log -1 --oneline
+             echo '=== docker ps ==='
+             docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
              echo '=== config.yaml max_open ==='
              grep -nE 'max_open_positions|target_max_open|replace_when_full|min_new_score|daily_loss' config.yaml | head -40
              echo '=== overrides ==='
              if [ -f data/config_overrides.yaml ]; then cat data/config_overrides.yaml; else echo '(none)'; fi
-             CTR=''
-             for c in binance-pump-monitor binance-pump-api; do
-               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             echo '=== monitor logs tail ==='
+             docker logs binance-pump-monitor --tail 40 2>&1 || true
+             RAN=0
+             for c in binance-pump-api binance-pump-monitor; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then
+                 echo \"=== try exec \$c ===\"
+                 if docker cp /tmp/diag_maxpos_recent_loss.py \"\$c\":/tmp/diag_maxpos_recent_loss.py \
+                    && docker exec \"\$c\" python /tmp/diag_maxpos_recent_loss.py; then
+                   RAN=1
+                   break
+                 else
+                   echo \"exec failed on \$c\"
+                 fi
+               fi
              done
-             echo \"=== container \$CTR ===\"
-             docker cp /tmp/diag_maxpos_recent_loss.py \"\$CTR\":/tmp/diag_maxpos_recent_loss.py
-             docker exec \"\$CTR\" python /tmp/diag_maxpos_recent_loss.py
+             if [ \"\$RAN\" != 1 ]; then
+               echo '=== host fallback python3 ==='
+               set -a
+               [ -f .env ] && . ./.env
+               set +a
+               PYTHONPATH="$PWD" python3 /tmp/diag_maxpos_recent_loss.py
+             fi
              echo
              echo '=== monitor max-open / skip / replace logs 72h ==='
              docker logs binance-pump-monitor --since 72h 2>&1 \

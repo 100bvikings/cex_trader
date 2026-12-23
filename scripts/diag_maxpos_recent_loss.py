@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import yaml
+try:
+    import yaml
+except ImportError:  # host fallback without container deps
+    yaml = None  # type: ignore
+
+ROOT = Path(__file__).resolve().parent
+for candidate in (Path("/app"), Path.cwd(), ROOT.parent):
+    if (candidate / "trading").is_dir() and str(candidate) not in __import__("sys").path:
+        __import__("sys").path.insert(0, str(candidate))
 
 SH = ZoneInfo("Asia/Shanghai")
 UTC = timezone.utc
@@ -55,7 +63,18 @@ def _parse_ts(v: Any) -> datetime | None:
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    text = path.read_text(encoding="utf-8")
+    if yaml is None:
+        # Minimal fallback: only the keys this diagnose needs
+        out: dict[str, Any] = {"trading": {"futures_paper": {}, "circuit_breaker": {}, "replace_when_full": {}}}
+        for line in text.splitlines():
+            s = line.strip()
+            if s.startswith("max_open_positions:"):
+                out["trading"]["futures_paper"]["max_open_positions"] = int(s.split(":", 1)[1].strip())
+            if s.startswith("daily_loss_limit_usdt:"):
+                out["trading"]["circuit_breaker"]["daily_loss_limit_usdt"] = float(s.split(":", 1)[1].strip())
+        return out
+    data = yaml.safe_load(text) or {}
     return data if isinstance(data, dict) else {}
 
 
