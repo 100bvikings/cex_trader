@@ -25,9 +25,19 @@ def main() -> None:
         rows = conn.execute(
             """SELECT id, symbol, alert_type, alert_level, signal_time, message, signal_source, trade_order_no
                FROM alert_log
-               WHERE alert_type='UPBIT_LISTING' OR symbol LIKE 'DIA%' OR symbol LIKE 'GEN%' OR symbol LIKE 'DNA%'
+               WHERE alert_type='UPBIT_LISTING'
+                  OR (signal_time >= '2026-12-23' AND (symbol LIKE 'DIA%' OR symbol LIKE 'GEN%' OR symbol LIKE 'DNA%'))
                ORDER BY id DESC LIMIT 40"""
         ).fetchall()
+        recent_upbit = conn.execute(
+            """SELECT id, symbol, alert_type, signal_time, message
+               FROM alert_log
+               WHERE alert_type='UPBIT_LISTING'
+               ORDER BY id DESC LIMIT 8"""
+        ).fetchall()
+        print("=== recent UPBIT_LISTING", len(recent_upbit))
+        for r in recent_upbit:
+            print(f"  #{r['id']} {r['signal_time']} {r['symbol']} {(r['message'] or '')[:100]}")
         print("=== alerts", len(rows))
         for r in rows:
             print(
@@ -78,6 +88,9 @@ def main() -> None:
             print("  read failed", exc)
             continue
         if isinstance(data, list):
+            ids = [str(x) for x in data]
+            for key in ("tg:2378", "tg:2379", "tg:2380", "tg:2381", "tg:2382"):
+                print(f"  has {key}: {key in ids}")
             print("  count", len(data), "tail", data[-8:])
         else:
             print("  ", str(data)[:400])

@@ -45,10 +45,15 @@ jobs:
              docker ps --format 'table {{.Names}}\t{{.Status}}'
              echo '=== container started ==='
              docker inspect -f '{{.Name}} {{.State.StartedAt}}' binance-pump-monitor
-             echo '=== DIA/GEN/DNA/Upbit/cfg logs 8h ==='
-             docker logs binance-pump-monitor --since 8h 2>&1 \
-               | grep -Ein 'DIA|GENUSDT|DNAUSDT|Upbit|UPBIT|cfg is not defined|listing poll error|social' \
-               | tail -n 120 || true
+             echo '=== upbit detection logs 10h ==='
+             docker logs binance-pump-monitor --since 10h 2>&1 \
+               | grep -E 'Upbit X listing poll error|cfg is not defined|social detector|matched but no ticker|listing but no KRW|UPBIT_LISTING|Upbit social|Upbit announcement|Upbit listing poll error|Upbit Telegram|Upbit social fetch' \
+               | tail -n 80 || true
+             echo '=== telegram fetches around listing ==='
+             docker logs binance-pump-monitor --since 10h 2>&1 \
+               | grep -E '2026-12-23 06:4[89]|2026-12-23 06:5[0-2]' \
+               | grep -E 't.me/s/upbit_news|Upbit X listing|cfg is not defined|UPBIT' \
+               | tail -n 40 || true
              echo '=== db via api ==='
              docker cp /tmp/diag_upbit_dia.py binance-pump-api:/tmp/diag_upbit_dia.py
              docker exec binance-pump-api python /tmp/diag_upbit_dia.py
