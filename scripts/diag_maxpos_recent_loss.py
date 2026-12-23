@@ -342,7 +342,7 @@ def main() -> None:
             """SELECT reason, COUNT(*) AS n FROM strategy_events
                WHERE event_type='open_skip' AND event_time >= ?
                GROUP BY reason ORDER BY n DESC LIMIT 20""",
-            ((lookback.isoformat(),),),
+            (lookback.isoformat(),),
         )
         print("\n=== open_skip reasons last 10d")
         for r in skips:
@@ -353,10 +353,11 @@ def main() -> None:
     # runtime breaker
     try:
         rt = rows("SELECT key, value_json, updated_at FROM runtime_state")
-        print("\n=== runtime_state keys", [r["key"] for r in rt])
+        print("\n=== runtime_state keys", [r["key"] for r in rt if not str(r["key"]).startswith(("partial_tp:", "patrol_hold_log:", "pos_meta:"))])
         for r in rt:
-            if "circuit" in str(r["key"]) or "pause" in str(r["key"]) or "breaker" in str(r["key"]):
-                print(" ", r["key"], r["value_json"][:300], r["updated_at"])
+            key = str(r["key"])
+            if key in ("monitor_stats", "circuit_breaker:notified") or "pause" in key or "breaker" in key:
+                print(" ", key, str(r["value_json"])[:800], r["updated_at"])
     except Exception as exc:
         print("runtime_state failed", exc)
 
