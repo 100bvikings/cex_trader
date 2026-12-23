@@ -1,0 +1,61 @@
+# 诊断：最大持仓是否突破 + 近几日合约盈亏
+name: Diagnose maxpos and recent loss
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-maxpos-recent-loss-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect VPS positions, config, and recent PnL
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_maxpos_recent_loss.py \
+            "$SSH_USER@$HOST:/tmp/diag_maxpos_recent_loss.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo '=== config.yaml max_open ==='
+             grep -nE 'max_open_positions|target_max_open|replace_when_full|min_new_score|daily_loss' config.yaml | head -40
+             echo '=== overrides ==='
+             if [ -f data/config_overrides.yaml ]; then cat data/config_overrides.yaml; else echo '(none)'; fi
+             CTR=''
+             for c in binance-pump-monitor binance-pump-api; do
+               if docker ps --format '{{.Names}}' | grep -qx \"\$c\"; then CTR=\$c; break; fi
+             done
+             echo \"=== container \$CTR ===\"
+             docker cp /tmp/diag_maxpos_recent_loss.py \"\$CTR\":/tmp/diag_maxpos_recent_loss.py
+             docker exec \"\$CTR\" python /tmp/diag_maxpos_recent_loss.py
+             echo
+             echo '=== monitor max-open / skip / replace logs 72h ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 \
+               | grep -Ein 'max open|Skip futures open|replace closed|FUT_REPLACE|max_open|circuit|暂停|熔断' \
+               | tail -n 80 || true
+             echo '=== done ==='
+            "
