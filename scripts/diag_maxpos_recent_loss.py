@@ -386,6 +386,76 @@ def main() -> None:
     for h in sorted(hour_c):
         print(f"  {h}  +{hour_c[h]}")
 
+    # Who recorded the currently open book: bot trades vs reconcile-only mirror
+    print("\n=== open position provenance")
+    open_ids = [int(p["id"]) for p in local_open if str(p.get("market") or "") == "usdt_m"]
+    for p in local_open:
+        if str(p.get("market") or "") != "usdt_m":
+            continue
+        pid = int(p["id"])
+        trades = rows(
+            """SELECT id, side, alert_type, order_no, price, quantity, signal_time, exchange_order_id
+               FROM trade_records WHERE position_id=? ORDER BY id""",
+            (pid,),
+        )
+        ev = rows(
+            """SELECT event_type, alert_type, reason, event_time
+               FROM strategy_events
+               WHERE position_id=? OR (symbol=? AND event_time>=?)
+               ORDER BY id DESC LIMIT 6""",
+            (pid, p["symbol"], str(p.get("entry_time") or "")),
+        )
+        trade_s = (
+            "; ".join(
+                f"{t.get('side')}/{t.get('alert_type')}/{t.get('order_no')}"
+                for t in trades
+            )
+            or "NO_TRADE"
+        )
+        ev_s = (
+            "; ".join(
+                f"{e.get('event_type')}:{e.get('alert_type') or ''}:{str(e.get('reason') or '')[:40]}"
+                for e in ev
+            )
+            or "NO_EVENT"
+        )
+        print(f"  #{pid} {p['symbol']} entry={p.get('entry_time')} trades=[{trade_s}] events=[{ev_s}]")
+
+    try:
+        fails = rows(
+            """SELECT event_type, COUNT(*) AS n FROM strategy_events
+               WHERE event_time >= ? AND event_type IN ('open','open_fail','open_skip')
+               GROUP BY event_type""",
+            ((now - timedelta(days=3)).isoformat(),),
+        )
+        print("\n=== strategy open events last 3d", {r["event_type"]: r["n"] for r in fails})
+        recent_fail = rows(
+            """SELECT event_time, symbol, side, alert_type, reason
+               FROM strategy_events
+               WHERE event_type='open_fail' AND event_time >= ?
+               ORDER BY id DESC LIMIT 25""",
+            ((now - timedelta(days=3)).isoformat(),),
+        )
+        print("=== recent open_fail")
+        for r in recent_fail:
+            print(
+                f"  {r['event_time']} {r['symbol']} {r['side']} {r['alert_type']} {r['reason']}"
+            )
+        recent_open = rows(
+            """SELECT event_time, symbol, side, alert_type, reason
+               FROM strategy_events
+               WHERE event_type='open' AND event_time >= ?
+               ORDER BY id DESC LIMIT 15""",
+            ((now - timedelta(days=3)).isoformat(),),
+        )
+        print("=== recent open events")
+        for r in recent_open:
+            print(
+                f"  {r['event_time']} {r['symbol']} {r['side']} {r['alert_type']} {str(r['reason'] or '')[:80]}"
+            )
+    except Exception as exc:
+        print("strategy open event query failed", exc)
+
     print("\n=== done")
 
 

@@ -33,7 +33,8 @@ jobs:
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
           scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_maxpos_recent_loss.py \
-            "$SSH_USER@$HOST:/tmp/diag_maxpos_recent_loss.py"
+            scripts/diag_monitor_health.py \
+            "$SSH_USER@$HOST:/tmp/"
 
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
             "set -euo pipefail
@@ -72,13 +73,23 @@ jobs:
              echo
              echo '=== FUT OPEN last 72h ==='
              docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'FUT OPEN' | tail -n 40 || true
+             echo '=== open failures last 72h ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 \
+               | grep -Ein 'Live futures OPEN|OPEN empty fill|OPEN failed|open_position returned empty|Skip futures open' \
+               | tail -n 50 || true
+             echo '=== reconcile created last 72h ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'Exchange reconcile' | tail -n 30 || true
              echo '=== patrol/close/errors last 72h ==='
              docker logs binance-pump-monitor --since 72h 2>&1 \
                | grep -Ein 'Paper FUT CLOSE|Live futures CLOSE failed|Position patrol loop error|max open|Futures replace' \
                | tail -n 40 || true
              echo '=== last 15 monitor log lines ==='
              docker logs binance-pump-monitor --tail 15 2>&1 || true
+             echo '=== container started ==='
+             docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.Image}}' binance-pump-monitor binance-pump-api || true
              echo '=== monitor health 8080 ==='
-             docker exec binance-pump-api python -c 'import urllib.request; print(urllib.request.urlopen("http://monitor:8080/health", timeout=25).read()[:1500].decode())' || echo monitor_health_failed
+             docker cp /tmp/diag_monitor_health.py binance-pump-api:/tmp/diag_monitor_health.py \
+               && docker exec binance-pump-api python /tmp/diag_monitor_health.py \
+               || echo monitor_health_failed
              echo '=== done ==='
             "
