@@ -61,6 +61,7 @@ class UpbitListingEvent:
     url: str
     detected_at: datetime
     raw: dict[str, Any] | None = None
+    published_at: datetime | None = None
 
 
 def format_upbit_telegram(
@@ -90,6 +91,24 @@ def format_upbit_telegram(
     if url:
         lines.append(url)
     return "\n".join(lines)
+
+
+def _notice_published_at(notice: dict[str, Any]) -> datetime | None:
+    for key in ("listed_at", "created_at", "updated_at", "published_at"):
+        raw = notice.get(key)
+        if not raw:
+            continue
+        text = str(raw).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    return None
 
 
 def _parse_notices_payload(payload: Any) -> list[dict[str, Any]]:
@@ -132,6 +151,8 @@ class UpbitListingDetector:
         self.seen_path.parent.mkdir(parents=True, exist_ok=True)
         self._seen: set[str] = self._load_seen()
         self._bootstrapped = bool(self._seen)
+        if not hasattr(self, "_pending"):
+            self._pending: set[str] = set()
 
     def _load_seen(self) -> set[str]:
         if self.seen_path.exists():
@@ -336,18 +357,23 @@ class UpbitListingDetector:
         dirty = False
         for n in notices:
             nid = str(n.get("id") or n.get("uuid") or "")
-            if not nid or nid in self._seen:
+            if not nid or nid in self._seen or nid in self._pending:
                 continue
-            self._seen.add(nid)
-            dirty = True
             title = str(n.get("title") or "")
             if not self._is_listing_title(title):
+                self._seen.add(nid)
+                dirty = True
                 continue
             bases = self.extract_bases(title)
             if not bases:
                 logger.info("Upbit listing notice %s matched but no ticker: %s", nid, title)
+                self._seen.add(nid)
+                dirty = True
                 continue
+            # 上币事件先挂起，等告警/开仓成功后再写入 seen，避免 emit 失败后永远不重试。
+            self._pending.add(nid)
             url = self._notice_url(n)
+            published = _notice_published_at(n)
             for base in bases:
                 events.append(
                     UpbitListingEvent(
@@ -357,11 +383,25 @@ class UpbitListingDetector:
                         url=url,
                         detected_at=now,
                         raw=n,
+                        published_at=published,
                     )
                 )
         if dirty:
             self._save_seen()
         return events
+
+    def mark_emitted(self, notice_ids: list[str]) -> None:
+        for nid in notice_ids:
+            key = str(nid or "")
+            if not key:
+                continue
+            self._pending.discard(key)
+            self._seen.add(key)
+        self._save_seen()
+
+    def release_pending(self, notice_ids: list[str]) -> None:
+        for nid in notice_ids:
+            self._pending.discard(str(nid or ""))
 
     def poll(self, *, client: httpx.Client | None = None) -> list[UpbitListingEvent]:
         if not self.enabled:
