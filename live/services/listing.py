@@ -7,11 +7,15 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from api.serializers import alert_signal_to_dict
 from core.models import AlertLevel, AlertSignal, Market, ScoreBreakdown
+from core.pump_detector import compute_pump_metrics
+from core.symbol_registry import SymbolRegistry
 from core.upbit_listing import UpbitListingEvent, format_upbit_telegram
 from exchanges import ExchangeId, MarketKind as XMarketKind
 from exchanges.alert_route import attach_venue_to_signal
 from notifier.telegram import notify_signal, send_telegram
+from trading.models import TradeSignal
 
 if TYPE_CHECKING:
     from live.ports import MonitorHost
@@ -74,13 +78,18 @@ class ListingService:
             try:
                 events = self._h.upbit.poll()
                 fail_streak = 0
-                self._h.upbit_listing_source.note_cms_ok()
                 if events:
                     by_notice: dict[str, list[UpbitListingEvent]] = {}
                     for ev in events:
                         by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_events in by_notice.values():
-                        await self.emit_upbit_notice(notice_events)
+                    for notice_id, notice_events in by_notice.items():
+                        try:
+                            await self.emit_upbit_notice(notice_events)
+                        except Exception:
+                            self._h.upbit.release_pending([notice_id])
+                            raise
+                        self._h.upbit.mark_emitted([notice_id])
+                self._h.upbit_listing_source.note_cms_ok()
             except Exception as exc:
                 fail_streak += 1
                 self._h.upbit_listing_source.note_cms_error(str(exc))
@@ -116,13 +125,18 @@ class ListingService:
                 continue
             try:
                 events = self._h.upbit_x.poll()
-                self._h.upbit_listing_source.note_social_ok()
                 if events:
                     by_notice: dict[str, list[UpbitListingEvent]] = {}
                     for ev in events:
                         by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_events in by_notice.values():
-                        await self.emit_upbit_notice(notice_events)
+                    for notice_id, notice_events in by_notice.items():
+                        try:
+                            await self.emit_upbit_notice(notice_events)
+                        except Exception:
+                            self._h.upbit_x.release_pending([notice_id])
+                            raise
+                        self._h.upbit_x.mark_emitted([notice_id])
+                self._h.upbit_listing_source.note_social_ok()
             except Exception as exc:
                 self._h.upbit_listing_source.note_social_error(str(exc))
                 logger.warning("Upbit X listing poll error: %s", exc)
@@ -133,10 +147,27 @@ class ListingService:
         if not events:
             return
         self._h._sync_upbit_source_flags()
+        cfg = self._h.config.get("upbit") or {}
         # 现货已全局关闭；是否强制开合约以信号源 force_open 为准（同步 upbit.open_futures）
         open_spot = False
         open_fut = bool(self._h.signal_sources.wants_force_open("upbit_listing"))
         head = events[0]
+        max_age = float(cfg.get("max_force_open_age_seconds", 7200))
+        published = head.published_at
+        if open_fut and published is not None and max_age > 0:
+            age = (datetime.now(timezone.utc) - published).total_seconds()
+            if age > max_age:
+                logger.warning(
+                    "Upbit listing %s is %.0fs old, alert only, skip force open",
+                    head.notice_id,
+                    age,
+                )
+                open_fut = False
+        logger.info(
+            "Upbit listing emit %s bases=%s",
+            head.notice_id,
+            ",".join(ev.base for ev in events),
+        )
 
         venue_lines: list[str] = []
         rows: list[tuple[str, bool, bool]] = []

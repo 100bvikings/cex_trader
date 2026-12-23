@@ -72,6 +72,8 @@ upbit:
   require_krw_market: false
   open_futures: true
   telegram_alert: true
+  # 公告超过这个时间只告警，不再强制开仓，避免补发旧上币。
+  max_force_open_age_seconds: 7200
   fetch_retries: 2
   impersonate: chrome120
   proxy: ''
