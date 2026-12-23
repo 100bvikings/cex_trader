@@ -174,6 +174,10 @@ class PatrolService:
             **(self._h.config.get("trading", {}).get("futures_paper", {}).get("risk") or {}),
         }
         with self._h.db.session() as conn:
+            # 对账可能只写了 DB；巡检前把内存仓同步回来，否则止损/最长持仓不会触发
+            restore = getattr(self._h.futures_paper, "restore_from_db", None)
+            if callable(restore):
+                restore(conn)
             # 先清交易所尘仓（名义 < MIN_NOTIONAL），避免占槽且平仓 qty=0 刷屏
             sweeper = getattr(self._h.futures_paper, "sweep_dust_positions", None)
             if callable(sweeper):
@@ -552,7 +556,7 @@ class PatrolService:
                         self._h.db,
                         self._h.config,
                         rest=self._h.rest,
-                        monitor_ref=self,
+                        monitor_ref=self._h,
                     )
                 await self.run_position_patrol()
             except Exception as exc:

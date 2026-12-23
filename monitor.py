@@ -303,17 +303,40 @@ class LiveMonitor:
             force_open_side="LONG",
         )
 
+    def _refresh_health_wallets(self) -> None:
+        """后台刷新余额缓存。/health 不能在事件循环里同步打交易所。"""
+        try:
+            balance = float(self.paper.get_balance())
+            wallets = self.exchange_wallets()
+        except Exception as exc:
+            logger.debug("health wallet refresh failed: %s", exc)
+            return
+        self.state.health_balance = balance
+        self.state.health_wallets = {
+            "spot": float(wallets.get("spot") or 0),
+            "usdt_m": float(wallets.get("usdt_m") or 0),
+        }
+
     def health(self) -> dict:
         self._sync_upbit_source_flags()
+        futures_open = 0
+        try:
+            with self.db.session() as conn:
+                restore = getattr(self.futures_paper, "restore_from_db", None)
+                if callable(restore):
+                    restore(conn)
+            futures_open = len(self.futures_paper.get_open_positions())
+        except Exception:
+            futures_open = len(self.futures_paper.get_open_positions())
         return {
             "status": "ok",
             "tickers_processed": self.state.stats["tickers"],
             "alerts": self.state.stats["alerts"],
             "started": self.state.stats["started"],
-            "balance": self.paper.get_balance(),
-            "wallets": self.exchange_wallets(),
+            "balance": float(self.state.health_balance or 0),
+            "wallets": dict(self.state.health_wallets or {}),
             "trading_mode": trading_mode(self.config),
-            "futures_open": len(self.futures_paper.get_open_positions()),
+            "futures_open": futures_open,
             "live_futures_enabled": self.live_futures.enabled,
             "config_last_reload": self.config_manager.last_reload_at,
             "aggressive_mode": self.aggressive,
@@ -808,6 +831,14 @@ class LiveMonitor:
                 await asyncio.sleep(60)
                 self._persist_runtime_state()
 
+        async def health_wallet_loop() -> None:
+            while not stop.is_set():
+                await asyncio.to_thread(self._refresh_health_wallets)
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=20)
+                except asyncio.TimeoutError:
+                    pass
+
         tasks = [
             ws.run(),
             self.listings.poll_listings(),
@@ -815,6 +846,7 @@ class LiveMonitor:
             self.listings.poll_upbit_x_listings(),
             run_health_server(health_port, self.health, stop_event=stop),
             persist_loop(),
+            health_wallet_loop(),
             self.patrol.position_patrol_loop(stop),
             self.patrol.funding_settle_loop(stop),
             self.scan.config_watch_loop(stop),
