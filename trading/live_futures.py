@@ -553,6 +553,73 @@ class LiveFuturesExecutor:
         )
         return parsed.avg_price, parsed.qty, parsed.fee_usdt
 
+    def _query_order(self, symbol: str, order_id: Any) -> dict[str, Any] | None:
+        try:
+            data = self.client.request(
+                "GET",
+                "/fapi/v1/order",
+                {"symbol": str(symbol).upper(), "orderId": int(order_id)},
+                signed=True,
+            )
+        except Exception as exc:
+            logger.info("Query futures order %s #%s failed: %s", symbol, order_id, exc)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _resolve_open_fill(
+        self,
+        order: dict[str, Any],
+        *,
+        symbol: str,
+        fallback_price: float,
+    ) -> tuple[float, float, float]:
+        """Demo 市价单常 FILLED 但 avgPrice 为空；补查订单/成交，再用信号价兜底。
+
+        若把已成交单当成空成交直接返回，交易所仓会留下，本地却不记账，
+        随后对账写入镜像仓，但内存仓位数仍为 0，最大持仓和巡检都会失效。
+        """
+        avg, filled, fee = self._parse_order(order)
+        status = str(order.get("status") or "").upper()
+        order_id = order.get("orderId")
+        if (filled <= 0 or avg <= 0) and order_id is not None:
+            queried = self._query_order(symbol, order_id)
+            if queried:
+                q_avg, q_filled, q_fee = self._parse_order(queried)
+                if q_filled > filled:
+                    filled = q_filled
+                if q_avg > 0:
+                    avg = q_avg
+                if q_fee > 0:
+                    fee = q_fee
+                status = str(queried.get("status") or status).upper()
+        if filled <= 0 and status == "FILLED":
+            try:
+                filled = float(order.get("executedQty") or 0)
+            except (TypeError, ValueError):
+                filled = 0.0
+        if filled > 0 and avg <= 0:
+            mark = float(fallback_price or 0)
+            if mark <= 0:
+                try:
+                    data = self.client.request(
+                        "GET",
+                        "/fapi/v1/ticker/price",
+                        {"symbol": str(symbol).upper()},
+                        signed=False,
+                    )
+                    mark = float((data or {}).get("price") or 0)
+                except Exception:
+                    mark = 0.0
+            if mark > 0:
+                logger.warning(
+                    "Live futures OPEN avgPrice missing %s; fallback price=%.8f qty=%s",
+                    symbol,
+                    mark,
+                    filled,
+                )
+                avg = mark
+        return avg, filled, fee
+
     def _resolve_close_avg(
         self,
         order: dict[str, Any],
@@ -603,6 +670,8 @@ class LiveFuturesExecutor:
             raise RuntimeError("LiveFuturesExecutor requires db for position mirror")
         if price <= 0:
             return None
+        # 内存仓可能落后于对账写入的本地镜像；开仓前以 DB 为准，避免超上限/重复加仓
+        self.restore_from_db(conn)
         if self._find_open(symbol, side):
             logger.info("Skip futures open %s %s: already open", symbol, side)
             return None
@@ -675,7 +744,9 @@ class LiveFuturesExecutor:
             logger.warning("Live futures OPEN failed %s %s: %s", symbol, side, exc)
             return None
 
-        avg, filled, fee = self._parse_order(order)
+        avg, filled, fee = self._resolve_open_fill(
+            order, symbol=symbol, fallback_price=float(price)
+        )
         if filled <= 0 or avg <= 0:
             logger.warning(
                 "Live futures OPEN empty fill %s %s order=%s",

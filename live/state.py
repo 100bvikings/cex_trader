@@ -28,6 +28,10 @@ class MonitorState:
 
     config: dict[str, Any]
     stats: dict[str, Any] = field(default_factory=_default_stats)
+    health_balance: float = 0.0
+    health_wallets: dict[str, float] = field(
+        default_factory=lambda: {"spot": 0.0, "usdt_m": 0.0}
+    )
     volume_cache: dict[str, float] = field(default_factory=dict)
     gainer_scan_ts: dict[str, datetime] = field(default_factory=dict)
     symbol_pump_alerts: dict[str, dict] = field(default_factory=dict)

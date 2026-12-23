@@ -263,9 +263,13 @@ def reconcile_local_positions_from_exchange(
     # 刷新 monitor 内存仓
     if monitor_ref is not None:
         try:
+            # PatrolService 把自身传进来时没有 paper/futures_paper，改用宿主
+            host = monitor_ref
+            if getattr(host, "futures_paper", None) is None and getattr(host, "paper", None) is None:
+                host = getattr(monitor_ref, "_h", monitor_ref)
             with db.session() as conn:
-                paper = getattr(monitor_ref, "paper", None)
-                fut = getattr(monitor_ref, "futures_paper", None)
+                paper = getattr(host, "paper", None)
+                fut = getattr(host, "futures_paper", None)
                 if paper is not None and hasattr(paper, "restore_from_db"):
                     paper.restore_from_db(conn)
                 if fut is not None and hasattr(fut, "restore_from_db"):

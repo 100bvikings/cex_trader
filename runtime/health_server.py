@@ -20,7 +20,10 @@ async def run_health_server(
         try:
             line = await reader.readline()
             if b"/health" in line or b"GET" in line:
-                body = json.dumps(status_provider()).encode()
+                payload = status_provider()
+                if asyncio.iscoroutine(payload):
+                    payload = await payload
+                body = json.dumps(payload).encode()
                 resp = (
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                     b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
