@@ -1,0 +1,56 @@
+# 诊断：Upbit 今日 DIA/GEN/DNA 上币是否被监控到
+name: Diagnose Upbit DIA listing
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [cursor/diagnose-upbit-dia-6735]
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect VPS Upbit DIA detection
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          : "${HOST:?缺少 secret VPS_HOST}"
+          : "${SSH_USER:?缺少 secret VPS_USER}"
+          : "${SSH_KEY:?缺少 secret VPS_SSH_KEY}"
+          PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-$HOME/money}"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          scp -i ~/.ssh/deploy_key -P "$PORT" scripts/diag_upbit_dia.py \
+            "$SSH_USER@$HOST:/tmp/diag_upbit_dia.py"
+
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "set -euo pipefail
+             cd $DEPLOY_DIR
+             echo '=== git HEAD ==='
+             git rev-parse --short HEAD
+             git log -1 --oneline
+             echo '=== docker ps ==='
+             docker ps --format 'table {{.Names}}\t{{.Status}}'
+             echo '=== container started ==='
+             docker inspect -f '{{.Name}} {{.State.StartedAt}}' binance-pump-monitor
+             echo '=== DIA/GEN/DNA/Upbit/cfg logs 8h ==='
+             docker logs binance-pump-monitor --since 8h 2>&1 \
+               | grep -Ein 'DIA|GENUSDT|DNAUSDT|Upbit|UPBIT|cfg is not defined|listing poll error|social' \
+               | tail -n 120 || true
+             echo '=== db via api ==='
+             docker cp /tmp/diag_upbit_dia.py binance-pump-api:/tmp/diag_upbit_dia.py
+             docker exec binance-pump-api python /tmp/diag_upbit_dia.py
+             echo '=== done ==='
+            "
