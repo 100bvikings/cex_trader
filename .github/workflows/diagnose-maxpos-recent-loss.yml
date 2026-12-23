@@ -70,11 +70,15 @@ jobs:
                PYTHONPATH="$PWD" python3 /tmp/diag_maxpos_recent_loss.py
              fi
              echo
-             echo '=== monitor max-open / skip / replace / patrol / close logs 72h ==='
+             echo '=== FUT OPEN last 72h ==='
+             docker logs binance-pump-monitor --since 72h 2>&1 | grep -E 'FUT OPEN' | tail -n 40 || true
+             echo '=== patrol/close/errors last 72h ==='
              docker logs binance-pump-monitor --since 72h 2>&1 \
-               | grep -Ein 'max open|Skip futures open|replace closed|FUT_REPLACE|max_open|circuit|暂停|熔断|Position patrol|FUT CLOSE|CLOSE failed|Paper FUT|patrol loop|Reconcile|restore' \
-               | tail -n 120 || true
+               | grep -Ein 'Paper FUT CLOSE|Live futures CLOSE failed|Position patrol loop error|max open|Futures replace' \
+               | tail -n 40 || true
+             echo '=== last 15 monitor log lines ==='
+             docker logs binance-pump-monitor --tail 15 2>&1 || true
              echo '=== monitor health 8080 ==='
-             docker exec binance-pump-api python -c 'import urllib.request; print(urllib.request.urlopen(\"http://monitor:8080/health\", timeout=8).read()[:1200])' || echo monitor_health_failed
+             docker exec binance-pump-api python -c 'import urllib.request; print(urllib.request.urlopen("http://monitor:8080/health", timeout=25).read()[:1500].decode())' || echo monitor_health_failed
              echo '=== done ==='
             "
