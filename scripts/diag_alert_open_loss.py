@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, "/app")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 DBS = [Path("/app/data/trades.db"), Path("data/trades.db")]
 LOOKBACK_DAYS = 14
@@ -177,14 +181,34 @@ def main() -> None:
             print(f"  {et} {sym} {side} {pnl:.2f} open={ot} close={ct}")
 
     print("=== live long trigger config")
-    for cfg_path in (Path("/app/config.yaml"), Path("config.yaml"), Path("/app/data/config_overrides.yaml"), Path("data/config_overrides.yaml")):
+    try:
+        from core.config_manager import ConfigManager
+
+        cfg_path = Path("/app/config.yaml") if Path("/app/config.yaml").exists() else Path("config.yaml")
+        cfg = ConfigManager(cfg_path).load()
+        long_trig = (
+            ((cfg.get("trading") or {}).get("futures_paper") or {})
+            .get("open_triggers", {})
+            .get("long", {})
+        )
+        short_trig = (
+            ((cfg.get("trading") or {}).get("futures_paper") or {})
+            .get("open_triggers", {})
+            .get("short", {})
+        )
+        print("  aggressive", (cfg.get("aggressive_mode") or {}).get("enabled"))
+        print("  long", long_trig.get("modes"), "min_score", long_trig.get("min_score"), "levels", long_trig.get("alert_levels"))
+        print("  short", short_trig.get("modes"), "min_score", short_trig.get("min_score"))
+        print("  mtf", (cfg.get("trading") or {}).get("mtf"))
+    except Exception as exc:
+        print("  config load failed", exc)
+    for cfg_path in (
+        Path("/app/data/config_overrides.yaml"),
+        Path("data/config_overrides.yaml"),
+    ):
+        print("  overrides", cfg_path, cfg_path.exists())
         if cfg_path.exists():
-            print("---", cfg_path)
-            text = cfg_path.read_text(errors="replace")
-            for i, line in enumerate(text.splitlines(), 1):
-                if any(k in line for k in ("min_score", "alert_follow", "modes:", "min_pullback", "htf_block", "max_open_positions", "daily_loss")):
-                    if 560 <= i <= 630 or "override" in str(cfg_path) or cfg_path.name == "config_overrides.yaml":
-                        print(f"  {i}:{line}")
+            print(cfg_path.read_text(errors="replace")[:1500])
 
     print("=== recent A/S pump alerts")
     for r in conn.execute(
