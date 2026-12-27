@@ -185,7 +185,7 @@ def main() -> None:
         from core.config_manager import ConfigManager
 
         cfg_path = Path("/app/config.yaml") if Path("/app/config.yaml").exists() else Path("config.yaml")
-        cfg = ConfigManager(cfg_path).load()
+        cfg = ConfigManager(cfg_path).get_effective()
         long_trig = (
             ((cfg.get("trading") or {}).get("futures_paper") or {})
             .get("open_triggers", {})
