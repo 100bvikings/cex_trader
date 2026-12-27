@@ -171,6 +171,21 @@ def main() -> None:
     except Exception as exc:
         print("  strategy_events failed", exc)
 
+    print("=== closes since 2026-12-24")
+    for pnl, et, sym, side, ot, ct in sorted(trips, key=lambda x: str(x[1])):
+        if str(et) >= "2026-12-24":
+            print(f"  {et} {sym} {side} {pnl:.2f} open={ot} close={ct}")
+
+    print("=== live long trigger config")
+    for cfg_path in (Path("/app/config.yaml"), Path("config.yaml"), Path("/app/data/config_overrides.yaml"), Path("data/config_overrides.yaml")):
+        if cfg_path.exists():
+            print("---", cfg_path)
+            text = cfg_path.read_text(errors="replace")
+            for i, line in enumerate(text.splitlines(), 1):
+                if any(k in line for k in ("min_score", "alert_follow", "modes:", "min_pullback", "htf_block", "max_open_positions", "daily_loss")):
+                    if 560 <= i <= 630 or "override" in str(cfg_path) or cfg_path.name == "config_overrides.yaml":
+                        print(f"  {i}:{line}")
+
     print("=== recent A/S pump alerts")
     for r in conn.execute(
         """
