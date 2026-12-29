@@ -44,13 +44,7 @@ jobs:
              docker ps --format 'table {{.Names}}\t{{.Status}}'
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
-             echo '=== monitor process args ==='
-             docker inspect -f '{{.Path}} {{.Args}}' binance-pump-monitor
-             grep -E '^MONITOR_ARGS=' .env || true
-             curl -sS http://127.0.0.1:8080/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k:d.get(k) for k in ("aggressive_mode","status","futures_open","mode") if k in d or True}); print("keys", sorted(d)[:30])' || true
-             echo '=== monitor skip/open 48h ==='
-             docker logs binance-pump-monitor --since 48h 2>&1 \
-               | grep -E 'Skip |FUT OPEN|Paper FUT|open_long|open_short|FUT_TECH|告警跟多|禁结构|禁空|禁多|short' \
-               | tail -n 80 || true
+             echo '=== monitor logs ==='
+             docker logs binance-pump-monitor --since 3h 2>&1 | grep -E 'ICNT|MAGMA|FRAX|Upbit listing|Upbit route|Upbit X listing poll error|FUT OPEN|FUT CLOSE|\[ERROR\]|Traceback' | grep -v 't.me/s/upbit_news' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 200 || true
              echo '=== done ==='
             "
