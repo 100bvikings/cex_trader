@@ -1193,6 +1193,11 @@ class Database:
         row = cur.fetchone()
         return float(row["balance_usdt"]) if row else None
 
+    def lock_for_write(self, conn: sqlite3.Connection) -> None:
+        """提前取得写锁，让随后的「读后写」在同一事务内保持原子。"""
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+
     def get_runtime_state(self, conn: sqlite3.Connection, key: str) -> Any | None:
         cur = conn.execute("SELECT value_json FROM runtime_state WHERE key=?", (key,))
         row = cur.fetchone()

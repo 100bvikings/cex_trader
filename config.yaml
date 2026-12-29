@@ -74,6 +74,8 @@ upbit:
   telegram_alert: true
   # 公告超过这个时间只告警，不再强制开仓，避免补发旧上币。
   max_force_open_age_seconds: 7200
+  # 同一币种在这个时间内只因 Upbit 公告下单一次（CMS、X、Telegram 会重复发布同一条上币）。
+  same_base_dedupe_seconds: 86400
   fetch_retries: 2
   impersonate: chrome120
   proxy: ''
