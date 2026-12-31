@@ -45,7 +45,7 @@ jobs:
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
              echo '=== monitor logs ==='
-             docker logs binance-pump-monitor --since 12h 2>&1 | grep -E 'TOWNS|close_all|CLOSE_ALL|CLOSE failed|close failed|close-all|patrol|巡检|止损|STOP|reconcile|Exchange reconcile|position_patrol|Error|ERROR|Traceback|database is locked|unhealthy' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 150 || true
+             docker logs binance-pump-monitor --since 20m 2>&1 | grep -E 'TOWNS|close_all|CLOSE_ALL|CLOSE failed|close failed|close-all|patrol|巡检|止损|STOP|reconcile|Exchange reconcile|position_patrol|Error|ERROR|Traceback|database is locked|unhealthy' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 80 || true
              echo '=== done ==='
             "
       - name: API and dashboard logs
