@@ -310,6 +310,15 @@ class ListingService:
                 continue
 
             # 下单只尝试一次：异常时交易所可能已经成交，重试会叠仓。
+            symbol = f"{ev.base.upper()}USDT"
+            holds = getattr(self._h.futures_paper, "exchange_holds", None)
+            if callable(holds) and holds(symbol, "LONG"):
+                logger.warning(
+                    "Upbit listing %s %s: exchange already holds or position unknown, skip open",
+                    notice_id,
+                    symbol,
+                )
+                continue
             try:
                 opened = await self.upbit_open_routed(
                     None,
@@ -400,6 +409,9 @@ class ListingService:
         )
 
         if market == XMarketKind.SPOT:
+            if not getattr(self._h.paper, "enabled", False) and ex == ExchangeId.BINANCE:
+                logger.info("Skip Binance spot open %s: spot trading disabled", symbol)
+                return False
             # 非币安：只所内实下，禁止本地开仓
             if ex != ExchangeId.BINANCE:
                 if ex not in self._h.exchange_traders:
@@ -522,6 +534,10 @@ class ListingService:
                         )
                         if not ok:
                             logger.info("Futures LISTING_LIVE open skipped/failed %s", ev.symbol)
+                    return
+                # 现货开仓已关闭：新上线只保留告警，不再买现货。
+                if not getattr(self._h.paper, "enabled", False):
+                    logger.info("Spot LISTING_LIVE ignored %s: spot trading disabled", ev.symbol)
                     return
                 # 现货新上线：现货价 + 现货 K 线
                 price = self.resolve_binance_price(ev.symbol, market="spot")
