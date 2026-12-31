@@ -147,6 +147,16 @@ export function fmtPct(n: number) {
   return `${sign}${n.toFixed(2)}%`;
 }
 
+/** 带正负号的盈亏金额，固定两位小数 */
+export function fmtSignedUsd(n: number) {
+  const sign = n >= 0 ? "+" : "-";
+  const abs = Math.abs(n).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${sign}${abs}`;
+}
+
 export function fmtPrice(price: number) {
   if (price >= 1000) return price.toLocaleString(undefined, { maximumFractionDigits: 2 });
   if (price >= 1) return price.toFixed(4);

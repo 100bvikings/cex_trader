@@ -4,8 +4,9 @@ import Link from "next/link";
 import { ReactNode } from "react";
 import { AlertItem } from "@/components/AlertCard";
 import SignalSourceBadge from "@/components/SignalSourceBadge";
+import TradePnl from "@/components/TradePnl";
 import { alertDirectionOf, directionClass } from "@/lib/alertDirection";
-import { displaySymbol, fmtPct, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
+import { displaySymbol, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
 
 const VISIBLE_ROWS = 10;
 /** 单行 2.25rem + gap 0.375rem，严格只露出 10 行 */
@@ -14,7 +15,7 @@ const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_R
 const alertRowGrid =
   "grid h-9 shrink-0 grid-cols-[2rem_1.75rem_minmax(0,1fr)_3.25rem_2.25rem_3.25rem] items-center gap-1 px-1.5 sm:grid-cols-[2.5rem_2rem_minmax(0,1fr)_4rem_2.5rem_4.5rem] sm:gap-2 sm:px-2";
 const tradeRowGrid =
-  "grid h-9 shrink-0 grid-cols-[1.75rem_1.75rem_minmax(0,1fr)_3rem_3rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] sm:gap-2 sm:px-2";
+  "grid h-9 shrink-0 grid-cols-[2.25rem_1.5rem_minmax(0,1fr)_3rem_4.75rem] items-center gap-1 px-1.5 sm:grid-cols-[2.5rem_1.5rem_minmax(0,1fr)_3.25rem_5rem] sm:gap-1.5 sm:px-2";
 
 function PreviewHeader({ columns, className }: { columns: string[]; className: string }) {
   return (
@@ -134,6 +135,7 @@ export type TradePreview = {
   symbol: string;
   side: string;
   cost_usdt: number;
+  pnl_usdt?: number | null;
   pnl_pct?: number | null;
   signal_time: string;
 };
@@ -178,12 +180,8 @@ export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
             </span>
             <span className="truncate font-mono font-medium">{displaySymbol(t.symbol)}</span>
             <span className="font-mono text-xs">{fmtUsd(t.cost_usdt)}</span>
-            {t.pnl_pct != null ? (
-              <span
-                className={`text-right font-mono text-xs ${t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}
-              >
-                {fmtPct(t.pnl_pct)}
-              </span>
+            {t.pnl_usdt != null || t.pnl_pct != null ? (
+              <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} variant="compact" />
             ) : (
               <span className="text-right font-mono text-xs text-bn-muted">
                 {fmtShortTime(t.signal_time)}

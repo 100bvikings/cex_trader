@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import ListPagination, { Paginated, PageSize } from "@/components/ListPagination";
+import TradePnl from "@/components/TradePnl";
 import { useVenue, useVenueTitle } from "@/context/VenueContext";
 import { apiFetch } from "@/lib/api";
 import {
   alertAnchor,
-  fmtPct,
   fmtUsd,
   fmtTime,
   levelClass,
@@ -28,6 +28,7 @@ type Trade = {
   cost_usdt: number;
   fee_usdt?: number;
   alert_level: string;
+  pnl_usdt?: number | null;
   pnl_pct: number | null;
   signal_time: string;
 };
@@ -75,10 +76,8 @@ function TradeMobileCard({ t }: { t: Trade }) {
         </div>
         <div className="shrink-0 text-right">
           <div className="font-mono text-sm">{fmtUsd(t.cost_usdt)}</div>
-          {t.pnl_pct != null ? (
-            <div className={`font-mono text-xs ${t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}>
-              {fmtPct(t.pnl_pct)}
-            </div>
+          {t.pnl_usdt != null || t.pnl_pct != null ? (
+            <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} variant="mobile" />
           ) : (
             <div className="font-mono text-xs text-bn-muted">—</div>
           )}
@@ -318,10 +317,8 @@ export default function TradesPage() {
                     {t.fee_usdt != null && t.fee_usdt > 0 ? fmtUsd(t.fee_usdt) : "—"}
                   </td>
                   <td className="px-4 py-3 font-mono">
-                    {t.pnl_pct != null ? (
-                      <span className={t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}>
-                        {fmtPct(t.pnl_pct)}
-                      </span>
+                    {t.pnl_usdt != null || t.pnl_pct != null ? (
+                      <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} />
                     ) : (
                       "—"
                     )}
