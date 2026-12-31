@@ -173,6 +173,18 @@ def test_binance_listing_open_is_recorded() -> None:
         assert _rows(host, "alert_log")[0]["trade_order_no"]
 
 
+def test_exchange_hold_skips_listing_open() -> None:
+    with _env() as host:
+        calls = _count_opens(host)
+        host.futures_paper.exchange_holds = lambda symbol, side="LONG": True
+        _emit(host, _event())
+        _emit(host, _event())
+        assert calls == []
+        with host.db.session() as conn:
+            state = host.db.get_runtime_state(conn, "upbit_emit:tg:2381:DIA")
+        assert state and state.get("open") == "claimed"
+
+
 def test_open_error_is_never_retried() -> None:
     with _env() as host:
         calls = _count_opens(host, error=sqlite3.OperationalError("database is locked"))

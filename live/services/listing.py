@@ -310,6 +310,15 @@ class ListingService:
                 continue
 
             # 下单只尝试一次：异常时交易所可能已经成交，重试会叠仓。
+            symbol = f"{ev.base.upper()}USDT"
+            holds = getattr(self._h.futures_paper, "exchange_holds", None)
+            if callable(holds) and holds(symbol, "LONG"):
+                logger.warning(
+                    "Upbit listing %s %s: exchange already holds or position unknown, skip open",
+                    notice_id,
+                    symbol,
+                )
+                continue
             try:
                 opened = await self.upbit_open_routed(
                     None,
