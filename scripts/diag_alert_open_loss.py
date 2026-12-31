@@ -39,6 +39,46 @@ def dump(title, sql, args=()):
 
 
 dump(
+    "futures close pnl by day",
+    """SELECT substr(signal_time,1,10) day,
+              COUNT(*) n,
+              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+              ROUND(SUM(pnl_usdt),2) pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
+       GROUP BY 1 ORDER BY 1""",
+)
+dump(
+    "futures close pnl by alert 14d",
+    """SELECT COALESCE(alert_type,'') alert_type,
+              COUNT(*) n,
+              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+              ROUND(SUM(pnl_usdt),2) pnl,
+              ROUND(AVG(pnl_usdt),2) avg_pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
+       GROUP BY 1 ORDER BY pnl""",
+)
+dump(
+    "futures close pnl by symbol 14d",
+    """SELECT symbol, COUNT(*) n, ROUND(SUM(pnl_usdt),2) pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
+       GROUP BY 1 ORDER BY pnl LIMIT 15""",
+)
+dump(
+    "futures closes 14d totals",
+    """SELECT COUNT(*) n,
+              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+              ROUND(SUM(pnl_usdt),2) pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'""",
+)
+dump(
     "POPCAT positions",
     "SELECT id,status,quantity,entry_price,entry_cost_usdt,margin_usdt,leverage,entry_time,exit_time,peak_price,trough_price,exchange_order_id FROM positions WHERE symbol='POPCATUSDT' ORDER BY id",
 )
