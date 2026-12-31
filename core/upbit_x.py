@@ -68,6 +68,17 @@ def _parse_telegram_time(raw: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _x_snowflake_time(notice_id: str) -> datetime | None:
+    """从 X 帖子 id（snowflake）还原发布时间，jina 回退源没有时间字段。"""
+    if not notice_id.startswith("x:"):
+        return None
+    tid = notice_id[2:]
+    if not tid.isdigit() or len(tid) < 18:
+        return None
+    ms = (int(tid) >> 22) + 1288834974657
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+
+
 def parse_telegram_html(page: str, channel: str) -> list[dict[str, str]]:
     """从 t.me/s 页面解析消息，新→旧。id 与正文必须来自同一条 data-post。"""
     out: list[dict[str, str]] = []
@@ -264,6 +275,7 @@ class UpbitXListingDetector:
                     "text": text,
                     "url": self._post_url(tid),
                     "source": "x",
+                    "published_at": str(row.get("created_at") or ""),
                 }
             )
         return out
@@ -355,7 +367,9 @@ class UpbitXListingDetector:
             url = str(p.get("url") or "")
             src = str(p.get("source") or "x").upper()
             title = text.split("\n")[0].strip() or text[:120]
-            published = _parse_telegram_time(str(p.get("published_at") or ""))
+            published = _parse_telegram_time(
+                str(p.get("published_at") or "")
+            ) or _x_snowflake_time(pid)
             logger.info("Upbit social listing %s bases=%s: %s", pid, ",".join(bases), title[:80])
             for base in bases:
                 events.append(

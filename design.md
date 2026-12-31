@@ -404,6 +404,8 @@ exchangeInfo diff  → symbol 首次 TRADING  → LISTING_LIVE（S 级，可买�
 - **官方社媒**（默认启用，绕过 CMS）：X `@Official_Upbit`（Bearer/jina）+ Telegram `@upbit_news` 公开页
 - 匹配「Market Support / 거래지원 안내」且含 KRW；排除延期/变更/预警
 - 括号提取 ticker → 币安现货/合约独立判断；`🇰🇷 [UPBIT]` 告警 + 强制开仓
+- 下单前先提交告警，并在 `runtime_state` 记下该公告该币已下单；同一公告同一币最多尝试下单一次，失败重试不会重复下单。同一币种在 `upbit.same_base_dedupe_seconds`（默认 24h）内跨来源也只下单一次
+- 同批公告逐条处理，某条出错只重试这一条
 - 平仓仍走现有 position patrol / sell_risk
 
 ### 6.4 Telegram 推送
