@@ -1316,17 +1316,26 @@ class LiveFuturesExecutor:
         for pos in list(self.get_open_positions()):
             sym = pos["symbol"]
             px = prices.get(sym) or float(pos["entry_price"])
-            rec = self.close_position(
-                conn,
-                int(pos["id"]),
-                price=float(px),
-                pct=100.0,
-                signal_time=now,
-                alert_type="CLOSE_ALL",
-            )
-            if rec:
+            pid = int(pos["id"])
+            side = str(pos.get("position_side") or "LONG").upper()
+            # 拆单中途失败时仓位仍开着，立刻再平剩余数量
+            for _attempt in range(4):
+                current = self._positions.get(pid)
+                if current is None or current.get("status") != "open":
+                    break
+                rec = self.close_position(
+                    conn,
+                    pid,
+                    price=float(px),
+                    pct=100.0,
+                    signal_time=now,
+                    alert_type="CLOSE_ALL",
+                )
+                if not rec:
+                    break
                 records.append(rec)
-                side = str(pos.get("position_side") or "LONG").upper()
+            current = self._positions.get(pid)
+            if current is None or current.get("status") != "open":
                 closed_keys.add(f"{sym}:{side}")
 
         # 补平交易所仍有、本地已无镜像的合约仓

@@ -143,6 +143,21 @@ def test_partial_split_fill_keeps_remainder_open() -> None:
         assert float(row["quantity"]) == 1_328_489.0
 
 
+def test_close_all_splits_and_reports_only_flat_positions() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Database(Path(tmp) / "t.db")
+        pid = _open(db, 2_328_489)
+        client = _Client()
+        fut = _executor(db, client)
+        with db.session() as conn:
+            fut.restore_from_db(conn)
+            recs = fut.close_all(conn, {"TOWNSUSDT": 0.00059})
+            row = db.get_position_by_id(conn, pid)
+        assert len(recs) == 1
+        assert client.orders == [1_000_000.0, 1_000_000.0, 328_489.0], client.orders
+        assert row["status"] == "closed"
+
+
 def test_close_within_limit_is_single_order() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         db = Database(Path(tmp) / "t.db")
@@ -158,5 +173,6 @@ def test_close_within_limit_is_single_order() -> None:
 if __name__ == "__main__":
     test_close_above_market_max_qty_is_split()
     test_partial_split_fill_keeps_remainder_open()
+    test_close_all_splits_and_reports_only_flat_positions()
     test_close_within_limit_is_single_order()
     print("ok")

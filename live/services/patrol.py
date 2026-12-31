@@ -263,6 +263,14 @@ class PatrolService:
                     pct=close_pct,
                     alert_type=hit.sell.alert_type,
                 )
+                if not rec:
+                    logger.warning(
+                        "Futures patrol close failed %s %s qty=%s [%s]",
+                        pos.get("position_side"),
+                        pos.get("symbol"),
+                        pos.get("quantity"),
+                        hit.sell.alert_type,
+                    )
                 if rec:
                     key = getattr(hit.sell, "level_key", None)
                     if key and close_pct < 99.9:
