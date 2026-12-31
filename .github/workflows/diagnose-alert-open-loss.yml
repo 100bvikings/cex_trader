@@ -45,6 +45,6 @@ jobs:
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
              echo '=== monitor logs ==='
-             docker logs binance-pump-monitor --since 3h 2>&1 | grep -E 'ICNT|MAGMA|FRAX|Upbit listing|Upbit route|Upbit X listing poll error|FUT OPEN|FUT CLOSE|\[ERROR\]|Traceback' | grep -v 't.me/s/upbit_news' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 200 || true
+             docker logs binance-pump-monitor --since 48h 2>&1 | grep -E 'FUT OPEN|undersize|set_leverage|低于硬性下限' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 60 || true
              echo '=== done ==='
             "
