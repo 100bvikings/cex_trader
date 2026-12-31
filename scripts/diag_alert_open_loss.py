@@ -107,6 +107,31 @@ dump(
        ORDER BY signal_time""",
 )
 dump(
+    "low score pump opens vs alert_log",
+    """SELECT t.symbol, ROUND(t.score,1) trade_score, t.signal_time trade_time,
+              ROUND(a.score,1) alert_score, a.alert_type, a.alert_level, a.signal_time alert_time
+       FROM trade_records t
+       LEFT JOIN alert_log a
+         ON a.symbol=t.symbol
+        AND a.signal_time<=t.signal_time
+        AND a.signal_time>=datetime(t.signal_time, '-3 hours')
+       WHERE t.market='usdt_m' AND t.side LIKE 'open_%' AND t.signal_time>='2026-12-29'
+         AND t.alert_type='PUMP_USDT_M' AND COALESCE(t.score,0)<88
+       ORDER BY t.signal_time, a.signal_time""",
+)
+dump(
+    "low score pump open events",
+    """SELECT symbol, ROUND(score,1) score, event_type, event_time, substr(reason,1,180) reason
+       FROM strategy_events
+       WHERE event_time>='2026-12-29' AND symbol IN (
+              SELECT symbol FROM trade_records
+              WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-29'
+                AND alert_type='PUMP_USDT_M' AND COALESCE(score,0)<88
+            )
+         AND event_type IN ('open','open_skip','patrol_exit')
+       ORDER BY event_time LIMIT 40""",
+)
+dump(
     "pump entry score vs close pnl 14d",
     """SELECT CASE
                 WHEN o.score>=94 THEN '94+'
