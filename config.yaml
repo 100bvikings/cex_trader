@@ -74,6 +74,8 @@ upbit:
   telegram_alert: true
   # 公告超过这个时间只告警，不再强制开仓，避免补发旧上币。
   max_force_open_age_seconds: 7200
+  # 同一币种在这个时间内只因 Upbit 公告下单一次（CMS、X、Telegram 会重复发布同一条上币）。
+  same_base_dedupe_seconds: 86400
   fetch_retries: 2
   impersonate: chrome120
   proxy: ''
@@ -587,15 +589,21 @@ trading:
         alert_levels:
         - A
         - S
-        # 告警跟多：抬分减少追高假突破
+        # 告警跟多：抬分减少追高假突破。实盘 --aggressive 不得再降到 80
         min_score: 88
         # 发现仍用 4h（15m 发现样本外不过门禁）；追高 RSI/1h 涨幅必须来自真实短周期
         # 过热则等回撤再开（回撤阈值按样本外放宽）
+        # 跟多只做已走出来的慢涨：4h 明确上行，且收盘连续站上均线
         entry:
           chase_rsi_interval: 15m
           chase_change_interval: 1h
+          structure_interval: 1h
           htf_confirm_interval: 4h
+          htf_kline_limit: 140
           htf_block_downtrend: true
+          require_htf_up: true
+          require_mid_trend: false
+          min_htf_bars_in_trend: 4
           pullback:
             enabled: true
             min_pullback_pct: 2.0
@@ -817,7 +825,8 @@ aggressive_mode:
     futures_paper:
       open_triggers:
         long:
-          min_score: 80
+          # 与基线一致：激进模式只放宽告警，不再降低合约开仓分
+          min_score: 88
     stop_buy_after_loss:
       enabled: true
       cooldown_hours: 24

@@ -21,7 +21,7 @@ def _mtf_cfg(config: dict[str, Any]) -> dict[str, Any]:
     return (config.get("trading") or {}).get("mtf") or {}
 
 
-def _htf_classify_kwargs(
+def htf_classify_kwargs(
     config: dict[str, Any], *, side: Literal["LONG", "SHORT"] | None = None
 ) -> dict[str, Any]:
     mtf = _mtf_cfg(config)
@@ -37,6 +37,10 @@ def _htf_classify_kwargs(
         "mode": mode,
         "side_tol_pct": float(mtf.get("ma99_side_tol_pct", 0.15)),
     }
+
+
+# 旧调用点仍走分边口径
+_htf_classify_kwargs = htf_classify_kwargs
 
 
 def classify_htf_trend(
@@ -326,3 +330,82 @@ def allow_short(
     if not mid_ok:
         return False, mid_why
     return True, htf
+
+
+def alert_follow_long_ok(
+    *,
+    trend_candles: list[Candle],
+    entry_candles: list[Candle] | None,
+    config: dict[str, Any],
+) -> tuple[bool, str]:
+    """告警跟多：按做多 4h 口径确认，慢涨才开；缺 K 线时不跟泵。"""
+    from core.alert_entry_context import alert_follow_entry_cfg
+
+    entry = alert_follow_entry_cfg(config)
+    require_up = bool(entry.get("require_htf_up", False))
+    require_mid = bool(entry.get("require_mid_trend", False))
+    block_down = bool(entry.get("htf_block_downtrend", True))
+    if not (require_up or require_mid or block_down):
+        return True, ""
+    if len(trend_candles) < 30:
+        if require_up or require_mid:
+            return False, "htf_insufficient"
+        return True, "htf_insufficient"
+    trend = classify_htf_trend(
+        trend_candles, **htf_classify_kwargs(config, side="LONG")
+    )
+    if require_up and trend != "UP":
+        return False, f"4h非上行禁告警跟多({trend})"
+    if block_down and trend == "DOWN":
+        return False, f"4h下跌禁告警跟多({trend})"
+    if require_mid:
+        return allow_long(
+            entry_candles=entry_candles or trend_candles,
+            trend_candles=trend_candles,
+            config=config,
+            style="structure",
+        )
+    min_bars = int(entry.get("min_htf_bars_in_trend") or 0)
+    max_ext = entry.get("max_extension_from_ma_pct")
+    if min_bars > 0 or max_ext is not None:
+        ok, why = _alert_follow_slow_rise(
+            trend_candles,
+            config,
+            min_bars=min_bars,
+            max_extension_pct=None if max_ext is None else float(max_ext),
+        )
+        if not ok:
+            return False, why
+    return True, trend
+
+
+def _alert_follow_slow_rise(
+    trend_candles: list[Candle],
+    config: dict[str, Any],
+    *,
+    min_bars: int,
+    max_extension_pct: float | None,
+) -> tuple[bool, str]:
+    """慢涨：4h 收盘连续站上做多均线，且未离均线过远。"""
+    kw = htf_classify_kwargs(config, side="LONG")
+    period = int(kw["period"])
+    kind = str(kw["kind"])
+    if len(trend_candles) < period + 5:
+        return False, "慢涨确认K线不足"
+    closes = np.array([c.close for c in trend_candles], dtype=float)
+    mid = ma_line(closes, period, kind=kind)
+    if np.isnan(mid[-1]) or float(mid[-1]) <= 0:
+        return False, "慢涨均线无效"
+    streak = 0
+    for i in range(1, len(mid) + 1):
+        m = mid[-i]
+        if np.isnan(m) or closes[-i] < m:
+            break
+        streak += 1
+    if min_bars > 0 and streak < min_bars:
+        return False, f"慢涨未确认(连续{streak}<{min_bars}根)"
+    if max_extension_pct is not None:
+        ext = (float(closes[-1]) / float(mid[-1]) - 1.0) * 100.0
+        if ext > float(max_extension_pct):
+            return False, f"慢涨末端延伸{ext:.1f}%>{max_extension_pct:g}%"
+    return True, "slow_rise"

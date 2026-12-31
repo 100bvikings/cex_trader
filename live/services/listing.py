@@ -28,6 +28,7 @@ class ListingService:
 
     def __init__(self, host: "MonitorHost") -> None:
         self._h = host
+        self._upbit_notified: set[str] = set()
 
     async def poll_listings(self) -> None:
         while True:
@@ -78,17 +79,7 @@ class ListingService:
             try:
                 events = self._h.upbit.poll()
                 fail_streak = 0
-                if events:
-                    by_notice: dict[str, list[UpbitListingEvent]] = {}
-                    for ev in events:
-                        by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_id, notice_events in by_notice.items():
-                        try:
-                            await self.emit_upbit_notice(notice_events)
-                        except Exception:
-                            self._h.upbit.release_pending([notice_id])
-                            raise
-                        self._h.upbit.mark_emitted([notice_id])
+                await self.process_upbit_batch(self._h.upbit, events)
                 self._h.upbit_listing_source.note_cms_ok()
             except Exception as exc:
                 fail_streak += 1
@@ -125,22 +116,39 @@ class ListingService:
                 continue
             try:
                 events = self._h.upbit_x.poll()
-                if events:
-                    by_notice: dict[str, list[UpbitListingEvent]] = {}
-                    for ev in events:
-                        by_notice.setdefault(ev.notice_id, []).append(ev)
-                    for notice_id, notice_events in by_notice.items():
-                        try:
-                            await self.emit_upbit_notice(notice_events)
-                        except Exception:
-                            self._h.upbit_x.release_pending([notice_id])
-                            raise
-                        self._h.upbit_x.mark_emitted([notice_id])
+                await self.process_upbit_batch(self._h.upbit_x, events)
                 self._h.upbit_listing_source.note_social_ok()
             except Exception as exc:
                 self._h.upbit_listing_source.note_social_error(str(exc))
                 logger.warning("Upbit X listing poll error: %s", exc)
             await asyncio.sleep(max(interval, 5.0))
+
+    async def process_upbit_batch(self, detector, events: list[UpbitListingEvent]) -> None:
+        """逐条处理同一批公告；某条失败只把它留给下轮重试，其余照常处理。"""
+        by_notice: dict[str, list[UpbitListingEvent]] = {}
+        for ev in events or []:
+            by_notice.setdefault(ev.notice_id, []).append(ev)
+        remaining = set(by_notice)
+        errors: list[str] = []
+        try:
+            for notice_id, notice_events in by_notice.items():
+                try:
+                    await self.emit_upbit_notice(notice_events)
+                    detector.mark_emitted([notice_id])
+                    self._upbit_notified.discard(notice_id)
+                except Exception as exc:
+                    logger.warning(
+                        "Upbit notice %s failed, will retry: %s", notice_id, exc
+                    )
+                    errors.append(f"{notice_id}: {exc}")
+                    continue
+                remaining.discard(notice_id)
+        finally:
+            # 取消或异常时也要释放，否则后续公告会一直卡在 pending。
+            if remaining:
+                detector.release_pending(sorted(remaining))
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     async def emit_upbit_notice(self, events: list[UpbitListingEvent]) -> None:
         """同一 notice：TG 推一次；多所择优/回退开仓（币安没有则 OKX/Bitget）。"""
@@ -149,7 +157,6 @@ class ListingService:
         self._h._sync_upbit_source_flags()
         cfg = self._h.config.get("upbit") or {}
         # 现货已全局关闭；是否强制开合约以信号源 force_open 为准（同步 upbit.open_futures）
-        open_spot = False
         open_fut = bool(self._h.signal_sources.wants_force_open("upbit_listing"))
         head = events[0]
         max_age = float(cfg.get("max_force_open_age_seconds", 7200))
@@ -189,7 +196,10 @@ class ListingService:
                 )
             venue_lines.append(f"• {ev.base}: " + " ".join(parts))
 
-        if bool(cfg.get("telegram_alert", True)):
+        notice_id = str(head.notice_id)
+        if bool(cfg.get("telegram_alert", True)) and not self._upbit_notice_started(
+            notice_id, events
+        ):
             send_telegram(
                 format_upbit_telegram(
                     title=head.title,
@@ -199,70 +209,166 @@ class ListingService:
                 ),
                 self._h.config,
             )
+            self._upbit_notified.add(notice_id)
 
         score = ScoreBreakdown(total=100, catalyst=100)
-        with self._h.db.session() as conn:
-            for ev, (symbol, on_spot, on_fut) in zip(events, rows):
-                signal = AlertSignal(
-                    symbol=symbol,
-                    market=Market.SPOT if on_spot else Market.USDT_M,
-                    alert_type="UPBIT_LISTING",
-                    level=AlertLevel.S,
-                    score=score,
-                    price=0.0,
-                    metrics=compute_pump_metrics(
-                        [], Market.SPOT, self._h.config.get("pump", {})
-                    ),
-                    signal_time=ev.detected_at,
-                    message=(
-                        f"🇰🇷[UPBIT] {ev.title}\n"
-                        + "\n".join(venue_lines)
-                        + f"\n{ev.url}"
-                    ),
-                    signal_source="upbit_listing",
-                )
-                self._h.state.stats["alerts"] += 1
-                self._h.alert_manager.should_emit(signal)
-                attach_venue_to_signal(signal, self._h.exchange_router)
-                bal = self._h.paper.get_balance()
-                self._h.notify.push_dashboard_event(
-                    {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
-                )
-                alert_id = self._h.alert_manager.log_alert(conn, signal, run_id="live")
+        dedupe_window = float(cfg.get("same_base_dedupe_seconds", 86400))
+        errors: list[str] = []
+        for ev, (symbol, on_spot, _on_fut) in zip(events, rows):
+            base = ev.base.upper()
+            key = self._upbit_state_key(notice_id, base)
+            try:
+                state = self._read_upbit_state(key)
+                signal = None
+                bal = 0.0
+                if state is None:
+                    signal = AlertSignal(
+                        symbol=symbol,
+                        market=Market.SPOT if on_spot else Market.USDT_M,
+                        alert_type="UPBIT_LISTING",
+                        level=AlertLevel.S,
+                        score=score,
+                        price=0.0,
+                        metrics=compute_pump_metrics(
+                            [], Market.SPOT, self._h.config.get("pump", {})
+                        ),
+                        signal_time=ev.detected_at,
+                        message=(
+                            f"🇰🇷[UPBIT] {ev.title}\n"
+                            + "\n".join(venue_lines)
+                            + f"\n{ev.url}"
+                        ),
+                        signal_source="upbit_listing",
+                    )
+                    self._h.alert_manager.should_emit(signal)
+                    attach_venue_to_signal(signal, self._h.exchange_router)
+                    bal = self._h.paper.get_balance()
 
-                opened_any = False
-                if open_spot:
-                    opened_any = (
-                        await self.upbit_open_routed(
-                            conn,
-                            base=ev.base,
-                            market=XMarketKind.SPOT,
-                            score=score,
-                            signal_time=ev.detected_at,
-                            alert_id=alert_id,
-                            title=ev.title,
-                        )
-                        or opened_any
+                # 告警和「已下单」标记在下单前提交：
+                # open_futures_intent 用自己的连接记账，外层持有写锁会让成交后的记账失败。
+                claimed = False
+                db = self._h.db
+                with db.session() as conn:
+                    db.lock_for_write(conn)
+                    state = db.get_runtime_state(conn, key)
+                    if state is None and signal is not None:
+                        alert_id = self._h.alert_manager.log_alert(conn, signal, run_id="live")
+                        state = {"alert_id": alert_id, "open": ""}
+                    else:
+                        signal = None
+                    alert_id = state.get("alert_id")
+                    if open_fut and not state.get("open"):
+                        last_key = f"upbit_open_last:{base}"
+                        last = db.get_runtime_state(conn, last_key)
+                        now_ts = datetime.now(timezone.utc).timestamp()
+                        if (
+                            last
+                            and dedupe_window > 0
+                            and last.get("notice_id") != notice_id
+                            and now_ts - float(last.get("at") or 0) < dedupe_window
+                        ):
+                            state["open"] = "duplicate"
+                            logger.warning(
+                                "Upbit listing %s %s: already handled by notice %s, skip open",
+                                notice_id,
+                                symbol,
+                                last.get("notice_id"),
+                            )
+                        else:
+                            state["open"] = "claimed"
+                            db.set_runtime_state(
+                                conn, last_key, {"notice_id": notice_id, "at": now_ts}
+                            )
+                            claimed = True
+                    db.set_runtime_state(conn, key, state)
+            except Exception as exc:
+                # 尚未下单，交给下一轮重试。
+                logger.warning("Upbit listing %s %s prepare failed: %s", notice_id, symbol, exc)
+                errors.append(f"{symbol}: {exc}")
+                continue
+
+            if signal is not None:
+                self._h.state.stats["alerts"] += 1
+                try:
+                    self._h.notify.push_dashboard_event(
+                        {"type": "alert", "data": alert_signal_to_dict(signal), "balance": bal}
                     )
-                if open_fut:
-                    opened_any = (
-                        await self.upbit_open_routed(
-                            conn,
-                            base=ev.base,
-                            market=XMarketKind.USDT_M,
-                            score=score,
-                            signal_time=ev.detected_at,
-                            alert_id=alert_id,
-                            title=ev.title,
-                        )
-                        or opened_any
+                except Exception as exc:
+                    logger.warning("Upbit dashboard push failed %s: %s", symbol, exc)
+
+            if not claimed:
+                if state.get("open") == "claimed":
+                    logger.info(
+                        "Upbit listing %s %s: open already attempted, skip", notice_id, symbol
                     )
-                if not opened_any:
+                elif not state.get("open"):
                     logger.info(
                         "Upbit listing %s: no venue available/open failed (%s)",
                         symbol,
                         ev.title[:80],
                     )
+                continue
+
+            # 下单只尝试一次：异常时交易所可能已经成交，重试会叠仓。
+            try:
+                opened = await self.upbit_open_routed(
+                    None,
+                    base=ev.base,
+                    market=XMarketKind.USDT_M,
+                    score=score,
+                    signal_time=ev.detected_at,
+                    alert_id=alert_id,
+                    title=ev.title,
+                )
+            except Exception as exc:
+                logger.error(
+                    "Upbit listing %s %s open errored, not retrying: %s",
+                    notice_id,
+                    symbol,
+                    exc,
+                    exc_info=True,
+                )
+                try:
+                    self._h.notify.notify_risk(
+                        f"【Upbit 开仓异常】{symbol}\n{exc}\n"
+                        "不会自动重试，请检查交易所持仓。"
+                    )
+                except Exception:
+                    logger.warning("Upbit risk notify failed %s", symbol)
+                continue
+            if not opened:
+                logger.info(
+                    "Upbit listing %s: no venue available/open failed (%s)",
+                    symbol,
+                    ev.title[:80],
+                )
+        if errors:
+            raise RuntimeError("; ".join(errors))
+
+    @staticmethod
+    def _upbit_state_key(notice_id: str, base: str) -> str:
+        return f"upbit_emit:{notice_id}:{base.upper()}"
+
+    def _read_upbit_state(self, key: str) -> dict | None:
+        with self._h.db.session() as conn:
+            return self._h.db.get_runtime_state(conn, key)
+
+    def _upbit_notice_started(self, notice_id: str, events: list[UpbitListingEvent]) -> bool:
+        if notice_id in self._upbit_notified:
+            return True
+        try:
+            with self._h.db.session() as conn:
+                return any(
+                    self._h.db.get_runtime_state(
+                        conn, self._upbit_state_key(notice_id, ev.base)
+                    )
+                    is not None
+                    for ev in events
+                )
+        except Exception as exc:
+            # 读库失败也先把 TG 告警发出去。
+            logger.warning("Upbit notice state read failed %s: %s", notice_id, exc)
+            return False
 
     async def upbit_open_routed(
         self,
@@ -398,6 +504,8 @@ class ListingService:
                 if ev.event_type != "LISTING_LIVE":
                     return
                 if is_fut:
+                    # 先提交告警、释放写锁，open_futures_intent 会用另一个连接记账。
+                    conn.commit()
                     # 合约新上线：用合约价开多
                     fprice = self.resolve_binance_price(ev.symbol, market="usdt_m")
                     if fprice > 0:

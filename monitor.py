@@ -219,6 +219,27 @@ class LiveMonitor:
             "Trading executors: exchange-only mode=%s (spot+futures via Binance API)",
             mode,
         )
+        long_trig = (
+            (config.get("trading") or {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("long", {})
+            or {}
+        )
+        short_trig = (
+            (config.get("trading") or {})
+            .get("futures_paper", {})
+            .get("open_triggers", {})
+            .get("short", {})
+            or {}
+        )
+        logger.info(
+            "Futures open gates: aggressive=%s long_min=%.0f long_modes=%s short_modes=%s",
+            self.aggressive,
+            float(long_trig.get("min_score", 0) or 0),
+            long_trig.get("modes"),
+            short_trig.get("modes"),
+        )
 
     def apply_config(self, config: dict) -> None:
         """热加载：更新内存中的策略配置，不中断 WebSocket。"""
