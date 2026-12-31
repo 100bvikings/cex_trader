@@ -44,25 +44,13 @@ jobs:
              docker ps --format 'table {{.Names}}\t{{.Status}}'
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
-             echo '=== persisted POPCAT timeline ==='
+             echo '=== first POPCAT Upbit lines ==='
              LOG=$DEPLOY_DIR/logs/monitor.log
              if [ -f \$LOG ]; then
-               echo '--- booking errors 04:28-04:46 ---'
-               grep -nE '2026-12-31 04:(2[8-9]|3[0-9]|4[0-6])' \$LOG | grep -E 'locked|Traceback|OperationalError|ERROR|Exception|OPEN empty|database' | sed -E 's/2/2#/g' | cut -c1-320 || true
-               echo '--- locked count ---'
-               grep -c 'database is locked' \$LOG || true
-               echo '--- traceback count today ---'
-               grep -c 'Traceback' \$LOG || true
-               echo '--- container claim code ---'
-               docker exec binance-pump-monitor grep -n 'open already attempted' /app/live/services/listing.py | sed -E 's/2/2#/g' || true
-               echo '--- upbit popcat markers ---'
-               grep -c 'POPCATUSDT open errored' \$LOG || true
-               grep -c 'POPCAT prepare failed' \$LOG || true
-               grep -c 'already handled by notice' \$LOG || true
-               grep -c 'open already attempted, skip' \$LOG || true
-               grep -n 'POPCATUSDT open errored' \$LOG | sed -E 's/2/2#/g' | cut -c1-240 || true
-               grep -n 'POPCAT prepare failed' \$LOG | sed -E 's/2/2#/g' | cut -c1-240 || true
-               docker ps --format '{{.Names}}'
+               echo '--- first Upbit lines mentioning POPCAT ---'
+               grep -n 'POPCAT' \$LOG | grep -E 'Upbit|UPBIT|listing' | sed -E 's/2/2#/g' | cut -c1-280 | head -n 8 || true
+               echo '--- first social listing with POPCAT ---'
+               grep -n 'bases=.*POPCAT' \$LOG | sed -E 's/2/2#/g' | cut -c1-280 | head -n 5 || true
              else
                echo missing \$LOG
              fi

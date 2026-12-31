@@ -66,6 +66,14 @@ dump(
     "today realized",
     "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
 )
+dump(
+    "POPCAT alerts today",
+    "SELECT id,alert_type,alert_level,signal_time,price,substr(message,1,180) message,signal_source FROM alert_log WHERE symbol LIKE 'POPCAT%' AND signal_time>='2026-12-31' ORDER BY id",
+)
+dump(
+    "POPCAT upbit alerts today",
+    "SELECT id,alert_type,signal_time,price,substr(message,1,180) message FROM alert_log WHERE symbol LIKE 'POPCAT%' AND signal_time>='2026-12-31' AND (alert_type LIKE '%UPBIT%' OR IFNULL(signal_source,'') LIKE '%upbit%') ORDER BY id",
+)
 dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
 dump(
     "upbit runtime",
@@ -119,3 +127,24 @@ try:
     print("=== exchange POPCAT flat" if not any(float(r.get("positionAmt") or 0) for r in rows) else "")
 except Exception as exc:
     print("exchange failed", str(exc)[:400])
+
+print("=== POPCAT 1m candles 11:50-12:40 Beijing")
+try:
+    import urllib.request
+    from datetime import timedelta
+
+    start = int(datetime(2026, 12, 31, 3, 50, tzinfo=timezone.utc).timestamp() * 1000)
+    url = (
+        "https://fapi.binance.com/fapi/v1/klines"
+        f"?symbol=POPCATUSDT&interval=1m&startTime={start}&limit=55"
+    )
+    with urllib.request.urlopen(url, timeout=20) as resp:
+        rows = json.loads(resp.read().decode())
+    bj = timezone(timedelta(hours=8))
+    print("  rows", len(rows))
+    for row in rows:
+        t = datetime.fromtimestamp(row[0] / 1000, bj)
+        o, h, l, c = (float(row[1]), float(row[2]), float(row[3]), float(row[4]))
+        print(f"  {t.strftime('%H:%M')} o={o:.5f} h={h:.5f} l={l:.5f} c={c:.5f}")
+except Exception as exc:
+    print("  candles failed", str(exc)[:240])
