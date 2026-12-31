@@ -53,10 +53,12 @@ jobs:
                grep -c 'database is locked' \$LOG || true
                echo '--- traceback count today ---'
                grep -c 'Traceback' \$LOG || true
-               echo '--- analyze failed popcat ---'
-               grep -n 'Analyze POPCATUSDT failed' \$LOG | sed -E 's/2/2#/g' | cut -c1-240 || true
-               echo '--- analyze failed count ---'
-               grep -c 'Analyze POPCATUSDT failed' \$LOG || true
+               echo '--- fut open popcat ---'
+               grep -c 'FUT OPEN LONG POPCATUSDT' \$LOG || true
+               echo '--- non-upbit locked ---'
+               grep 'database is locked' \$LOG | grep -v 'Upbit X listing poll' | sed -E 's/2/2#/g' | cut -c1-240 || true
+               echo '--- popcat errors 04:28-04:46 ---'
+               grep -nE '2026-12-31 04:(2[8-9]|3[0-9]|4[0-6])' \$LOG | grep POPCAT | grep -E 'failed|error|locked|Skip|OPEN' | sed -E 's/2/2#/g' | cut -c1-240 || true
                docker ps --format '{{.Names}}'
              else
                echo missing \$LOG
