@@ -51,6 +51,11 @@ jobs:
                grep -n 'POPCAT' \$LOG | grep -E 'Upbit|UPBIT|listing' | sed -E 's/2/2#/g' | cut -c1-280 | head -n 8 || true
                echo '--- first social listing with POPCAT ---'
                grep -n 'bases=.*POPCAT' \$LOG | sed -E 's/2/2#/g' | cut -c1-280 | head -n 5 || true
+               echo '--- 04:46 POPCAT upbit lines ---'
+               grep -n '2026-12-31 04:46' \$LOG | grep -E 'Upbit|POPCAT|UPBIT|locked' | sed -E 's/2/2#/g' | cut -c1-260 | head -n 20 || true
+               echo '--- first notice detect any source ---'
+               grep -n 'Upbit listing' \$LOG | grep 'POPCAT' | sed -E 's/2/2#/g' | cut -c1-240 | head -n 6 || true
+               grep -n 'Upbit' \$LOG | grep 'POPCAT' | sed -E 's/2/2#/g' | cut -c1-200 | head -n 3 || true
              else
                echo missing \$LOG
              fi

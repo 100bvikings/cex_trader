@@ -74,6 +74,14 @@ dump(
     "POPCAT upbit alerts today",
     "SELECT id,alert_type,signal_time,price,substr(message,1,180) message FROM alert_log WHERE symbol LIKE 'POPCAT%' AND signal_time>='2026-12-31' AND (alert_type LIKE '%UPBIT%' OR IFNULL(signal_source,'') LIKE '%upbit%') ORDER BY id",
 )
+dump(
+    "all upbit listing alerts today",
+    "SELECT id,symbol,alert_type,signal_time,price,signal_source FROM alert_log WHERE signal_time>='2026-12-31' AND (alert_type LIKE '%UPBIT%' OR IFNULL(signal_source,'') LIKE '%upbit%' OR message LIKE '%UPBIT%') ORDER BY id",
+)
+dump(
+    "alerts 29340-29350",
+    "SELECT id,symbol,alert_type,signal_time,signal_source FROM alert_log WHERE id BETWEEN 29340 AND 29350 ORDER BY id",
+)
 dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
 dump(
     "upbit runtime",
