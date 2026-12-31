@@ -357,6 +357,7 @@ class LiveFuturesExecutor:
         step = Decimal("0.001")
         market_step: Decimal | None = None
         min_qty = Decimal("0")
+        max_qty = Decimal("0")
         min_notional = Decimal("5")
         for f in info.get("filters") or []:
             ftype = str(f.get("filterType") or "")
@@ -370,6 +371,9 @@ class LiveFuturesExecutor:
                 mq = f.get("minQty")
                 if mq not in (None, ""):
                     min_qty = max(min_qty, Decimal(str(mq)))
+                xq = f.get("maxQty")
+                if xq not in (None, ""):
+                    max_qty = Decimal(str(xq))
             elif ftype in ("MIN_NOTIONAL", "NOTIONAL"):
                 min_notional = Decimal(
                     str(f.get("notional") or f.get("minNotional") or min_notional)
@@ -392,6 +396,7 @@ class LiveFuturesExecutor:
             "lot_step": step,
             "market_step": market_step,
             "min_qty": min_qty,
+            "max_qty": max_qty,
             "min_notional": min_notional,
             "quantity_precision": qty_precision,
             "status": str(info.get("status") or info.get("contractStatus") or "").upper()
@@ -490,6 +495,35 @@ class LiveFuturesExecutor:
             f"{symbol} order qty formats to 0 (raw={qty}, step={step}, qp={qp})"
         )
 
+    def _market_max_qty(self, symbol: str) -> float:
+        try:
+            return float(self._futures_lot_filters(symbol).get("max_qty") or 0)
+        except Exception:
+            return 0.0
+
+    def _close_chunks(self, symbol: str, quantity: float) -> list[float]:
+        """市价单单笔不能超过 MARKET_LOT_SIZE.maxQty，超出部分拆成多笔。"""
+        qty = float(quantity)
+        step = 0.0
+        try:
+            step = float(self._futures_lot_filters(symbol).get("step") or 0)
+        except Exception:
+            step = 0.0
+        max_qty = self._market_max_qty(symbol)
+        if max_qty <= 0 or qty <= max_qty:
+            return [qty]
+        cap = self._floor_to_step(max_qty, step) if step > 0 else max_qty
+        if cap <= 0:
+            return [qty]
+        chunks: list[float] = []
+        left = qty
+        while left > cap + 1e-12:
+            chunks.append(cap)
+            left -= cap
+        if left > 1e-12:
+            chunks.append(self._floor_to_step(left, step) if step > 0 else left)
+        return [c for c in chunks if c > 0]
+
     def place_market_order(
         self,
         *,
@@ -524,6 +558,60 @@ class LiveFuturesExecutor:
             qp,
         )
         return self.client.request("POST", "/fapi/v1/order", params, signed=True)
+
+    def place_market_close(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        position_side: str,
+        quantity: float,
+        fallback_price: float,
+    ) -> tuple[float, float, float, dict[str, Any]] | None:
+        """市价平仓；超过单笔上限时拆单。返回 (均价, 成交量, 手续费, 最后一笔订单)。
+
+        前面的拆单已成交、后面失败时，返回已成交部分，调用方按部分平仓记账。
+        """
+        chunks = self._close_chunks(symbol, quantity)
+        if len(chunks) > 1:
+            logger.info(
+                "Close %s qty=%s exceeds market maxQty=%s; split into %s orders",
+                symbol,
+                quantity,
+                self._market_max_qty(symbol),
+                len(chunks),
+            )
+        filled_total = 0.0
+        quote_total = 0.0
+        fee_total = 0.0
+        last: dict[str, Any] | None = None
+        for chunk in chunks:
+            try:
+                order = self.place_market_order(
+                    symbol=symbol,
+                    side=side,
+                    position_side=position_side,
+                    quantity=chunk,
+                    for_close=True,
+                )
+            except Exception as exc:
+                logger.warning("Live futures CLOSE failed %s: %s", symbol, exc)
+                break
+            resolved = self._resolve_close_avg(
+                order, fallback_price=float(fallback_price or 0), symbol=symbol
+            )
+            if resolved is None:
+                break
+            avg, filled, fee = resolved
+            filled_total += filled
+            quote_total += avg * filled
+            fee_total += fee
+            last = order
+            if filled + 1e-9 < chunk:
+                break
+        if last is None or filled_total <= 0:
+            return None
+        return quote_total / filled_total, filled_total, fee_total, last
 
     def _bnb_usdt(self) -> float | None:
         try:
@@ -939,33 +1027,16 @@ class LiveFuturesExecutor:
             sell_qty = total_qty
             pct_clamped = 100.0
 
-        try:
-            if side == "LONG":
-                order = self.place_market_order(
-                    symbol=pos["symbol"],
-                    side="SELL",
-                    position_side="LONG",
-                    quantity=sell_qty,
-                    for_close=True,
-                )
-            else:
-                order = self.place_market_order(
-                    symbol=pos["symbol"],
-                    side="BUY",
-                    position_side="SHORT",
-                    quantity=sell_qty,
-                    for_close=True,
-                )
-        except Exception as exc:
-            logger.warning("Live futures CLOSE failed %s: %s", pos["symbol"], exc)
-            return None
-
-        resolved = self._resolve_close_avg(
-            order, fallback_price=float(price or 0), symbol=str(pos["symbol"])
+        closed = self.place_market_close(
+            symbol=str(pos["symbol"]),
+            side="SELL" if side == "LONG" else "BUY",
+            position_side=side,
+            quantity=sell_qty,
+            fallback_price=float(price or 0),
         )
-        if resolved is None:
+        if closed is None:
             return None
-        avg, filled, fee = resolved
+        avg, filled, fee, order = closed
         exch_oid = order.get("orderId")
         client_oid = order.get("clientOrderId")
         # 用成交价算实现盈亏（交易所已扣费；fee 能拿到则并入）
@@ -980,13 +1051,14 @@ class LiveFuturesExecutor:
         pnl_pct = (pnl_usdt / sell_margin * 100) if sell_margin else 0.0
         now = signal_time or datetime.now(timezone.utc)
 
-        full_close = pct_clamped >= 99.99
+        # 拆单只成交一部分时按实际成交量记账，剩余仓位继续巡检
+        full_close = pct_clamped >= 99.99 and filled + 1e-9 >= sell_qty
         if full_close:
             pos["status"] = "closed"
             self.db.close_position(conn, position_id, now)
         else:
-            remain_qty = total_qty - filled
-            remain_margin = total_margin - sell_margin
+            remain_qty = max(0.0, total_qty - filled)
+            remain_margin = max(0.0, total_margin - sell_margin)
             pos["quantity"] = remain_qty
             pos["margin_usdt"] = remain_margin
             pos["entry_cost_usdt"] = remain_margin
@@ -1106,32 +1178,16 @@ class LiveFuturesExecutor:
         if (floored <= 0 and qty > 0) or (notional > 0 and notional < min_n):
             sell_qty = qty
             pct_clamped = 100.0
-        try:
-            if side_u == "LONG":
-                order = self.place_market_order(
-                    symbol=symbol,
-                    side="SELL",
-                    position_side="LONG",
-                    quantity=sell_qty,
-                    for_close=True,
-                )
-            else:
-                order = self.place_market_order(
-                    symbol=symbol,
-                    side="BUY",
-                    position_side="SHORT",
-                    quantity=sell_qty,
-                    for_close=True,
-                )
-        except Exception as exc:
-            logger.warning("Live futures exchange CLOSE failed %s: %s", symbol, exc)
-            return None
-        resolved = self._resolve_close_avg(
-            order, fallback_price=float(price or entry or 0), symbol=symbol
+        closed = self.place_market_close(
+            symbol=symbol,
+            side="SELL" if side_u == "LONG" else "BUY",
+            position_side=side_u,
+            quantity=sell_qty,
+            fallback_price=float(price or entry or 0),
         )
-        if resolved is None:
+        if closed is None:
             return None
-        avg, filled, fee = resolved
+        avg, filled, fee, order = closed
         if side_u == "LONG":
             gross = (avg - entry) * filled
         else:
@@ -1260,17 +1316,26 @@ class LiveFuturesExecutor:
         for pos in list(self.get_open_positions()):
             sym = pos["symbol"]
             px = prices.get(sym) or float(pos["entry_price"])
-            rec = self.close_position(
-                conn,
-                int(pos["id"]),
-                price=float(px),
-                pct=100.0,
-                signal_time=now,
-                alert_type="CLOSE_ALL",
-            )
-            if rec:
+            pid = int(pos["id"])
+            side = str(pos.get("position_side") or "LONG").upper()
+            # 拆单中途失败时仓位仍开着，立刻再平剩余数量
+            for _attempt in range(4):
+                current = self._positions.get(pid)
+                if current is None or current.get("status") != "open":
+                    break
+                rec = self.close_position(
+                    conn,
+                    pid,
+                    price=float(px),
+                    pct=100.0,
+                    signal_time=now,
+                    alert_type="CLOSE_ALL",
+                )
+                if not rec:
+                    break
                 records.append(rec)
-                side = str(pos.get("position_side") or "LONG").upper()
+            current = self._positions.get(pid)
+            if current is None or current.get("status") != "open":
                 closed_keys.add(f"{sym}:{side}")
 
         # 补平交易所仍有、本地已无镜像的合约仓

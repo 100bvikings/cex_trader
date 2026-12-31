@@ -328,15 +328,37 @@ def close_all_positions_manual(
                     rec=rec,
                     alert_type="CLOSE_ALL",
                 )
-            closed_ids = {r.position_id for r in records if r.position_id is not None}
+            still_open = {
+                int(r["id"])
+                for r in db.get_open_positions(conn, run_id="live", market="usdt_m")
+            }
+            closed_ids = {
+                int(r.position_id)
+                for r in records
+                if r.position_id is not None and int(r.position_id) not in still_open
+            }
+            closed = [
+                _trade_payload(rec)
+                for rec in records
+                if rec.position_id is None or int(rec.position_id) in closed_ids
+            ]
             for pos in positions:
-                if int(pos["id"]) in closed_ids:
+                pid = int(pos["id"])
+                if pid not in still_open:
                     continue
                 failed.append(
                     {
-                        "position_id": int(pos["id"]),
+                        "position_id": pid,
                         "symbol": pos["symbol"],
-                        "error": "no price" if pos["symbol"] not in prices else "close failed",
+                        "error": (
+                            "no price"
+                            if pos["symbol"] not in prices
+                            else (
+                                "close incomplete"
+                                if any(r.position_id == pid for r in records)
+                                else "close failed"
+                            )
+                        ),
                     }
                 )
         else:
