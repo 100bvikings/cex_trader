@@ -45,7 +45,26 @@ jobs:
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
              echo '=== monitor logs ==='
-             docker logs binance-pump-monitor --since 20m 2>&1 | grep -E 'TOWNS|close_all|CLOSE_ALL|CLOSE failed|close failed|close-all|patrol|巡检|止损|STOP|reconcile|Exchange reconcile|position_patrol|Error|ERROR|Traceback|database is locked|unhealthy' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 80 || true
+             docker logs binance-pump-monitor --since 30m 2>&1 | grep -E 'TOWNS|POPCAT|CLOSE failed|close failed|CLOSE_ALL|close-all|patrol close failed|-4005' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 40 || true
+             echo '=== persisted close failures ==='
+             LOG="$DEPLOY_DIR/logs/monitor.log"
+             ls -la "$DEPLOY_DIR/logs" | sed -E 's/2/2#/g' | tail -n 12 || true
+             if [ -f "\$LOG" ]; then
+               echo "log_lines \$(wc -l < "\$LOG")"
+               echo '--- first TOWNS close fail ---'
+               grep -nE 'TOWNSUSDT|CLOSE failed TOWNS' "\$LOG" | grep -E 'CLOSE failed|qty=|-4005|MARKET TOWNS' | head -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               echo '--- last TOWNS close fail ---'
+               grep -nE 'CLOSE failed TOWNS|MARKET TOWNSUSDT|patrol close failed' "\$LOG" | tail -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               echo '--- close fail counts ---'
+               echo "towns_close_failed \$(grep -c 'CLOSE failed TOWNS' "\$LOG" || true)"
+               echo "popcat_close_failed \$(grep -c 'CLOSE failed POPCAT' "\$LOG" || true)"
+               echo "code_4005 \$(grep -c -- '-4005' "\$LOG" || true)"
+               echo '--- first and last 4005 ---'
+               grep -n -- '-4005' "\$LOG" | head -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               grep -n -- '-4005' "\$LOG" | tail -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
+             else
+               echo "missing \$LOG"
+             fi
              echo '=== done ==='
             "
       - name: API and dashboard logs
@@ -55,17 +74,17 @@ jobs:
           HOST: ${{ secrets.VPS_HOST }}
           SSH_USER: ${{ secrets.VPS_USER }}
           PORT: ${{ secrets.VPS_PORT }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
         run: |
           set -euo pipefail
           PORT="${PORT:-22}"
+          DEPLOY_DIR="${DEPLOY_DIR:-$HOME/money}"
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
-            "docker logs binance-pump-api --since 2h 2>&1 | grep -E 'close|CLOSE|502|503|504|Error|Traceback|proxy' | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 60 || true
-             docker inspect binance-pump-monitor --format '{{.State.Health.Status}} {{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' | sed -E 's/2/2#/g' | cut -c1-1500 || true
-             docker logs binance-pump-dashboard --since 2h 2>&1 | tail -n 5 || true
-             ls -la $HOME/money/logs | tail -n 8
-             grep -hE 'TOWNS|POPCAT|CLOSE failed|CLOSE_ALL|close-all|maxQty|ReduceOnly|-4005|-2022|-1013|-4164|Position patrol loop error|FUT CLOSE|CLOSE LONG' $HOME/money/logs/monitor.log 2>/dev/null | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 80 || true
-             grep -c . $HOME/money/logs/monitor.log || true"
+            "docker logs binance-pump-api --since 3h 2>&1 | grep -E 'close|CLOSE|502|503|504|Error|Traceback|proxy|4005' | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 40 || true
+             docker logs binance-pump-monitor --since 3h 2>&1 | grep -E 'close-all|CLOSE_ALL|close all|Monitor not running|Write proxy' | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 20 || true
+             docker inspect binance-pump-monitor --format '{{.State.Health.Status}}' | sed -E 's/2/2#/g' || true
+             ls -la $DEPLOY_DIR/logs | sed -E 's/2/2#/g' | tail -n 8 || true"
