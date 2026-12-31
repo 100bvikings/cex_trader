@@ -203,6 +203,9 @@ class ScanService:
             self._h.notify.push_dashboard_event(alert_payload)
             with self._h.db.session() as conn:
                 alert_id = self._h.alert_manager.log_alert(conn, signal, run_id="live")
+                # open_futures_intent 另开连接记账。告警写入若一直不提交，
+                # 成交后的持仓写入会等到 database is locked，交易所仓留下、本地却是空仓。
+                conn.commit()
                 await self._h.open_flow.emit_buy_from_alert(
                     conn,
                     symbol=symbol,

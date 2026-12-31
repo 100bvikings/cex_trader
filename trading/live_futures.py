@@ -114,6 +114,32 @@ class LiveFuturesExecutor:
         assert self._client is not None
         return self._client
 
+    def _exchange_held_qty(self, symbol: str, side: PositionSide) -> float | None:
+        """交易所该方向持仓数量。查询失败返回 None，避免本地空仓时继续加仓。"""
+        try:
+            rows = self.client.request(
+                "GET",
+                "/fapi/v2/positionRisk",
+                {"symbol": str(symbol).upper()},
+                signed=True,
+            )
+        except Exception as exc:
+            logger.warning("Fetch exchange position failed %s: %s", symbol, exc)
+            return None
+        held = 0.0
+        for row in rows if isinstance(rows, list) else []:
+            if str(row.get("symbol") or "").upper() != str(symbol).upper():
+                continue
+            amt = float(row.get("positionAmt") or 0)
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            if pos_side == "BOTH":
+                row_side = "LONG" if amt > 0 else "SHORT"
+            else:
+                row_side = pos_side
+            if row_side == side:
+                held += abs(amt)
+        return held
+
     def restore_from_db(self, conn: Any) -> None:
         if self.db is None:
             return
@@ -762,6 +788,20 @@ class LiveFuturesExecutor:
         self.restore_from_db(conn)
         if self._find_open(symbol, side):
             logger.info("Skip futures open %s %s: already open", symbol, side)
+            return None
+        held = self._exchange_held_qty(symbol, side)
+        if held is None:
+            logger.warning(
+                "Skip futures open %s %s: exchange position unknown", symbol, side
+            )
+            return None
+        if held > 0:
+            logger.warning(
+                "Skip futures open %s %s: exchange already holds qty=%s",
+                symbol,
+                side,
+                held,
+            )
             return None
         if not self._free_futures_slot_if_needed(
             conn, symbol=symbol, price=price, score=score, signal_time=signal_time
