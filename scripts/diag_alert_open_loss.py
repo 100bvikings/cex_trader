@@ -80,6 +80,33 @@ dump(
        GROUP BY 1 ORDER BY pnl""",
 )
 dump(
+    "pump opens by score 14d",
+    """SELECT CASE
+                WHEN score>=94 THEN '94+'
+                WHEN score>=92 THEN '92-94'
+                WHEN score>=90 THEN '90-92'
+                WHEN score>=88 THEN '88-90'
+                WHEN score>=80 THEN '80-88'
+                ELSE '<80'
+              END bucket,
+              COUNT(*) opens,
+              ROUND(AVG(score),1) avg_score,
+              MIN(signal_time) first_open,
+              MAX(signal_time) last_open
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-17'
+         AND alert_type='PUMP_USDT_M'
+       GROUP BY 1 ORDER BY 1""",
+)
+dump(
+    "pump opens score below 88 14d",
+    """SELECT symbol, ROUND(score,1) score, alert_level, signal_time
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-17'
+         AND alert_type='PUMP_USDT_M' AND COALESCE(score,0)<88
+       ORDER BY signal_time""",
+)
+dump(
     "pump entry score vs close pnl 14d",
     """SELECT CASE
                 WHEN o.score>=94 THEN '94+'

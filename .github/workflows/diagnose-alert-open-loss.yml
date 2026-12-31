@@ -44,6 +44,10 @@ jobs:
              docker ps --format 'table {{.Names}}\t{{.Status}}'
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
+             echo '=== futures open gates ==='
+             docker inspect binance-pump-monitor --format '{{json .Config.Cmd}}' | sed -E 's/2/2#/g' || true
+             grep -n 'Futures open gates' $DEPLOY_DIR/logs/monitor.log | tail -n 8 | sed -E 's/2/2#/g' | cut -c1-240 || true
+             grep -n 'MONITOR_ARGS' $DEPLOY_DIR/.env 2>/dev/null | sed -E 's/2/2#/g' || true
              echo '=== first POPCAT Upbit lines ==='
              LOG=$DEPLOY_DIR/logs/monitor.log
              if [ -f \$LOG ]; then
