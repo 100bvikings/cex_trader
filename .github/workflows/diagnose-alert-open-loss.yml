@@ -8,7 +8,7 @@ on:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Inspect TOWNS position and close failures
@@ -47,15 +47,13 @@ jobs:
              echo '=== persisted POPCAT timeline ==='
              LOG=$DEPLOY_DIR/logs/monitor.log
              if [ -f \$LOG ]; then
-               echo '--- POPCAT open miss ---'
-               grep -n 'POPCATUSDT' \$LOG | grep -E 'empty fill|OPEN failed|OPEN qty|undersize|avgPrice missing|Skip futures|already open|open_position|reconcile' | sed -E 's/2/2#/g' | cut -c1-320 || true
-               echo '--- POPCAT open miss counts ---'
-               grep -c 'OPEN empty fill POPCAT' \$LOG || true
-               grep -c 'OPEN failed POPCAT' \$LOG || true
-               grep -c 'avgPrice missing POPCAT' \$LOG || true
-               grep -c 'OPEN undersize fill POPCAT' \$LOG || true
-               grep -c 'MARKET POPCATUSDT BUY' \$LOG || true
-               ls -l \$DEPLOY_DIR/logs | sed -E 's/2/2#/g' || true
+               echo '--- booking errors 04:28-04:46 ---'
+               grep -nE '2026-12-31 04:(2[8-9]|3[0-9]|4[0-6])' \$LOG | grep -E 'locked|Traceback|OperationalError|ERROR|Exception|OPEN empty|database' | sed -E 's/2/2#/g' | cut -c1-320 || true
+               echo '--- locked count ---'
+               grep -c 'database is locked' \$LOG || true
+               echo '--- traceback count today ---'
+               grep -c 'Traceback' \$LOG || true
+               docker ps --format '{{.Names}}'
              else
                echo missing \$LOG
              fi

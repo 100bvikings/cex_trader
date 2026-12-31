@@ -59,6 +59,10 @@ dump(
     "SELECT side, COUNT(*) n FROM trade_records WHERE symbol='POPCATUSDT' GROUP BY side",
 )
 dump(
+    "opens 04:20-04:50Z",
+    "SELECT id,symbol,side,quantity,signal_time,exchange_order_id FROM trade_records WHERE side IN ('open_long','open_short') AND signal_time>='2026-12-31T04:20:00' AND signal_time<'2026-12-31T04:50:00' ORDER BY id",
+)
+dump(
     "today realized",
     "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
 )
