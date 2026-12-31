@@ -51,6 +51,14 @@ dump(
     "SELECT id,event_time,event_type,alert_type,price,pnl_pct,substr(reason,1,200) reason FROM strategy_events WHERE symbol='POPCATUSDT' AND event_time>='2026-12-31' ORDER BY id",
 )
 dump(
+    "POPCAT event types",
+    "SELECT event_type, COUNT(*) n FROM strategy_events WHERE symbol='POPCATUSDT' GROUP BY event_type",
+)
+dump(
+    "POPCAT trade sides",
+    "SELECT side, COUNT(*) n FROM trade_records WHERE symbol='POPCATUSDT' GROUP BY side",
+)
+dump(
     "today realized",
     "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
 )

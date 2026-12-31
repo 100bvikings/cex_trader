@@ -47,14 +47,15 @@ jobs:
              echo '=== persisted POPCAT timeline ==='
              LOG=$DEPLOY_DIR/logs/monitor.log
              if [ -f \$LOG ]; then
-               echo '--- first POPCAT open and close fail today ---'
-               grep -nE 'POPCATUSDT' \$LOG | grep -E '2026-12-31 0[3-5]:' | grep -E 'MARKET POPCAT|OPEN|already open|CLOSE failed|Skip futures|empty fill|reconcile' | head -n 40 | sed -E 's/2/2#/g' | cut -c1-320 || true
-               echo '--- first POPCAT close fail ---'
-               grep -nE 'CLOSE failed POPCAT|MARKET POPCATUSDT SELL' \$LOG | head -n 6 | sed -E 's/2/2#/g' | cut -c1-320 || true
-               echo '--- POPCAT open count today ---'
+               echo '--- POPCAT open miss ---'
+               grep -n 'POPCATUSDT' \$LOG | grep -E 'empty fill|OPEN failed|OPEN qty|undersize|avgPrice missing|Skip futures|already open|open_position|reconcile' | sed -E 's/2/2#/g' | cut -c1-320 || true
+               echo '--- POPCAT open miss counts ---'
+               grep -c 'OPEN empty fill POPCAT' \$LOG || true
+               grep -c 'OPEN failed POPCAT' \$LOG || true
+               grep -c 'avgPrice missing POPCAT' \$LOG || true
+               grep -c 'OPEN undersize fill POPCAT' \$LOG || true
                grep -c 'MARKET POPCATUSDT BUY' \$LOG || true
-               grep -c 'already open' \$LOG || true
-               grep -c 'CLOSE failed POPCAT' \$LOG || true
+               ls -l \$DEPLOY_DIR/logs | sed -E 's/2/2#/g' || true
              else
                echo missing \$LOG
              fi
