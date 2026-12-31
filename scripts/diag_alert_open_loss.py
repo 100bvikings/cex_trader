@@ -80,6 +80,47 @@ dump(
        GROUP BY 1 ORDER BY pnl""",
 )
 dump(
+    "pump entry score vs close pnl 14d",
+    """SELECT CASE
+                WHEN o.score>=94 THEN '94+'
+                WHEN o.score>=92 THEN '92-94'
+                WHEN o.score>=90 THEN '90-92'
+                WHEN o.score>=88 THEN '88-90'
+                ELSE '<88'
+              END bucket,
+              COUNT(*) close_rows,
+              ROUND(SUM(c.pnl_usdt),2) pnl,
+              ROUND(AVG(o.score),1) avg_score
+       FROM trade_records c
+       JOIN trade_records o
+         ON o.position_id=c.position_id AND o.side LIKE 'open_%'
+       WHERE c.market='usdt_m' AND c.side LIKE 'close_%' AND c.signal_time>='2026-12-17'
+         AND o.alert_type='PUMP_USDT_M'
+       GROUP BY 1 ORDER BY 1""",
+)
+dump(
+    "close pnl inside vs outside backtest universe 14d",
+    """SELECT CASE WHEN symbol IN (
+                'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT',
+                'LINKUSDT','LTCUSDT','DOTUSDT','TRXUSDT','SUIUSDT','NEARUSDT','APTUSDT','ARBUSDT',
+                'OPUSDT','FILUSDT','1000PEPEUSDT','WIFUSDT','BCHUSDT','ETCUSDT','UNIUSDT','AAVEUSDT',
+                'ATOMUSDT','INJUSDT','TIAUSDT','SEIUSDT','JUPUSDT','ENAUSDT','ONDOUSDT','WLDUSDT',
+                'TAOUSDT','RENDERUSDT','FETUSDT','1000BONKUSDT','1000SHIBUSDT','HBARUSDT','ICPUSDT',
+                'STXUSDT','LDOUSDT','CRVUSDT','TONUSDT','ORDIUSDT','PENDLEUSDT','GALAUSDT','SANDUSDT',
+                'AXSUSDT','APEUSDT','DYDXUSDT','PYTHUSDT','JTOUSDT','STRKUSDT','ZROUSDT','EIGENUSDT',
+                'TRUMPUSDT','PENGUUSDT','VIRTUALUSDT','HYPEUSDT','KAITOUSDT','FARTCOINUSDT','POPCATUSDT',
+                'MOODENGUSDT','GOATUSDT','NEIROUSDT','TURBOUSDT','1000FLOKIUSDT','BOMEUSDT'
+              ) THEN 'in_universe' ELSE 'outside_universe' END bucket,
+              COUNT(*) n,
+              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+              ROUND(SUM(pnl_usdt),2) pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
+       GROUP BY 1 ORDER BY 1""",
+)
+dump(
     "close pnl excluding POPCAT TOWNS 14d",
     """SELECT COUNT(*) n,
               SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
