@@ -62,6 +62,7 @@ jobs:
           python scripts/test_duplicate_futures_open.py
           python scripts/test_scan_analyze_emit.py
           python scripts/test_alert_open_lock.py
+          python scripts/test_focus_majors_allowlist.py
 
       - name: Backtest gate
         env:

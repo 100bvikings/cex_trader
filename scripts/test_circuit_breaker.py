@@ -133,7 +133,7 @@ def test_open_flow_blocks_when_tripped() -> None:
         eval_start_ms=t0,
         eval_end_ms=t0 + 20 * 300_000,
     )
-    rp = StrategyReplay(ds)
+    rp = StrategyReplay(ds, config={"filters": {"usdt_m": {"include_symbols": []}}})
     rp.config.setdefault("trading", {})["circuit_breaker"] = dict(CB)
     rp.host.config = rp.config
     rp.run_id = rp.fut.run_id

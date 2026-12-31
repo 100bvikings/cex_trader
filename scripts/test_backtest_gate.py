@@ -211,7 +211,7 @@ def test_funding_settles_open_position() -> None:
     cs = _candles(24)
     cs[6].close = 120  # 结算时尚不可见
     ft = T0 + 6 * BAR_MS + 1
-    rp = StrategyReplay(_dataset(cs, [(ft, 0.001)]))
+    rp = StrategyReplay(_dataset(cs, [(ft, 0.001)]), config={"filters": {"usdt_m": {"include_symbols": []}}})
     with rp.db.session() as conn:
         rp.wallets.init_if_needed(conn, spot_initial=0.0, futures_initial=rp.initial)
         rp.fut.open_position(conn, symbol="TESTUSDT", side="LONG", price=100.0, margin_usdt=100.0)
@@ -228,7 +228,7 @@ def test_funding_settles_open_position() -> None:
 
 def test_replay_runs_end_to_end() -> None:
     cs = _candles(600, step=0.01)
-    res = StrategyReplay(_dataset(cs)).run()
+    res = StrategyReplay(_dataset(cs), config={"filters": {"usdt_m": {"include_symbols": []}}}).run()
     m = res["metrics"]
     assert m["trades"] == 0 and m["final_equity_usdt"] == 2000.0
     assert res["engine_version"] >= 1 and len(res["trades_hash"]) == 16
@@ -305,6 +305,7 @@ def test_replay_alerts_uses_scoring_engine() -> None:
     ds.eval_start_ms = cs[pump0].open_time
     ds.eval_end_ms = cs[pump0 + 150].close_time + 1
     cfg = load_strategy_config()
+    cfg.setdefault("filters", {}).setdefault("usdt_m", {})["include_symbols"] = []
     cfg["trading"]["futures_paper"]["technical"].update(
         enabled=True, min_move_pct=2, cooldown_minutes=1, min_quote_volume_24h=1
     )

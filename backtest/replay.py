@@ -1,8 +1,8 @@
 """门禁回测：逐分钟回放历史行情，直接调用实盘的合约开仓与巡检代码。
 
 覆盖路径（与 monitor 共用同一份代码）：
-- 开仓：``OpenFlowService.maybe_open_futures_technical``（1h 结构 + 4h 趋势 + 急跌急拉 scalp）
-- 开仓：波动分钟上按实盘 ``ScoringEngine`` + 4h 泵阈值重建 ``PUMP_USDT_M``，再走
+- 开仓：``OpenFlowService.maybe_open_futures_technical``（配置的入场/趋势周期 + 急跌急拉 scalp）
+- 开仓：波动分钟上按实盘 ``ScoringEngine`` + 当前发现周期泵阈值重建 ``PUMP_USDT_M``，再走
   ``emit_futures_from_alert``（跟多）与 ``maybe_open_short_exhaustion``（打分跟空 / 衰竭空）
 - 平仓：``evaluate_futures_positions``（ROE 止损、保本、分批、脉冲、均线失效、移动止盈、超时）
 - 执行：``PaperFuturesExecutor``（名义区间、槽位替换、手续费、资金费）
@@ -38,6 +38,7 @@ from core.futures_signals import note_pump_for_short, short_pump_track_enabled, 
 from core.models import AlertLevel, Candle, Market
 from core.profit_management import effective_stop_loss_pct
 from core.pump_detector import compute_pump_metrics, has_pump_trigger
+from core.symbol_universe import ordinary_signal_symbol_allowed
 from core.scoring.engine import ScoringEngine
 from live.services.open_flow import OpenFlowService
 from trading.futures_fees import futures_fee_rate
@@ -296,7 +297,7 @@ class StrategyReplay:
         self.config = _prepare_config(config or load_strategy_config(), self.sim)
         if dataset.spec["dataset"].get("interval", "1m") != "1m":
             raise ValueError("回测引擎 v2 要求 1m 原始 K 线")
-        self.series = {s: SymbolSeries(d) for s, d in sorted(dataset.symbols.items()) if len(d.candles)}
+        self.series = self._series_for(dataset.symbols)
         self.rest = ReplayRest(self.series)
         self._tmp = tempfile.TemporaryDirectory(dir=work_dir)
         self.db = Database(Path(self._tmp.name) / "replay.db")
@@ -344,6 +345,14 @@ class StrategyReplay:
         self.alert_cooldown_min = float((self.config.get("alerts") or {}).get("cooldown_minutes", 30))
         self._alert_last: dict[str, datetime] = {}
         self.equity_points: list[tuple[int, float]] = []
+
+    def _series_for(self, symbols: dict[str, Any]) -> dict[str, SymbolSeries]:
+        """回放与实盘同一份普通信号名单；名单为空时仍评估数据集里的全部合约。"""
+        return {
+            s: SymbolSeries(d)
+            for s, d in sorted(symbols.items())
+            if len(d.candles) and ordinary_signal_symbol_allowed(self.config, s)
+        }
 
     # ---- 开仓 ----
     def _note_synthetic_pump(self, sym: str, price: float, chg5: float, now: datetime) -> None:
@@ -636,7 +645,7 @@ class StrategyReplay:
             for start, end, symbols in self.dataset.windows():
                 if self.dataset.archives:
                     self.series.clear()
-                    self.series.update((s, SymbolSeries(d)) for s, d in sorted(symbols.items()))
+                    self.series.update(self._series_for(symbols))
                 self._run_window(start, end)
             end = self.dataset.eval_end_ms
             self.rest.cursor_ms = end - BAR_MS

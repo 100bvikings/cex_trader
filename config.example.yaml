@@ -32,6 +32,11 @@ filters:
     volume_filter_enabled: false
     min_quote_volume_24h: 1000000
     exclude_symbols: []
+    include_symbols:
+    - BTCUSDT
+    - ETHUSDT
+    - SOLUSDT
+    - BNBUSDT
 pump:
   usdt_m:
     rolling_1m:
@@ -410,8 +415,8 @@ trading:
     max_victim_loss_pct: -1.5
   mtf:
     enabled: true
-    trend_interval: 4h
-    entry_interval: 1h
+    trend_interval: 5m
+    entry_interval: 5m
     require_htf_align: true
     # 结构单须 4h 明确同向（UP 才做多 / DOWN 才做空）；禁止 RANGE 凑开仓
     structure_require_htf_trend: true
@@ -505,8 +510,8 @@ trading:
         close_pct: 100
       chase_entry:
         enabled: true
-        rsi_interval: 15m
-        change_interval: 1h
+        rsi_interval: 5m
+        change_interval: 5m
         rsi_reduce: 70
         size_mult_hot: 0.35
         rsi_skip: 76
@@ -563,9 +568,12 @@ trading:
         - S
         min_score: 85
         entry:
-          chase_rsi_interval: 15m
-          chase_change_interval: 1h
-          htf_confirm_interval: 4h
+          chase_rsi_interval: 5m
+          chase_change_interval: 5m
+          structure_interval: 5m
+          htf_confirm_interval: 5m
+          require_htf_up: false
+          min_htf_bars_in_trend: 0
           htf_block_downtrend: true
           pullback:
             enabled: true
@@ -589,10 +597,9 @@ trading:
         exhaustion_require_min_score: true
     technical:
       enabled: true
-      interval: 1h
+      interval: 5m
       intervals:
-      - 1h
-      - 4h
+      - 5m
       kline_limit: 140
       cooldown_minutes: 90
       require_ma_and_pattern: true
@@ -613,8 +620,8 @@ trading:
         - 7
         - 25
         - 99
-        triple_cross_long: true
-        triple_cross_short: true
+        triple_cross_long: false
+        triple_cross_short: false
         triple_cross_min_break_pct: 0.6
         triple_cross_max_stack_pct: 0.8
         pullback_long: true
@@ -665,7 +672,7 @@ trading:
       hard_rules_override: true
       ma_invalidation:
         enabled: true
-        interval: 1h
+        interval: 5m
         period: 25
         kind: sma
         break_tol_pct: 0.3
@@ -712,10 +719,10 @@ runtime:
   log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  buy_alert_kline_interval: 4h
-  buy_alert_confirm_interval: 4h
-  sell_alert_kline_interval: 1h
-  position_patrol_kline_interval: 1h
+  buy_alert_kline_interval: 5m
+  buy_alert_confirm_interval: 5m
+  sell_alert_kline_interval: 5m
+  position_patrol_kline_interval: 5m
   market_quotes_refresh_seconds: 15
   market_stats_seconds: 600
   market_stats_top_symbols: 150

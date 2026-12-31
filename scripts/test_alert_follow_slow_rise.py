@@ -121,8 +121,10 @@ def test_aggressive_does_not_lower_live_long_min_score() -> None:
     )
     long_trig = live["trading"]["futures_paper"]["open_triggers"]["long"]
     assert float(long_trig["min_score"]) >= 88
-    assert long_trig["entry"]["require_htf_up"] is True
-    assert int(long_trig["entry"]["min_htf_bars_in_trend"]) >= 4
+    # 短线簿关闭 4h 慢涨确认；激进模式仍不得降低开仓分
+    assert long_trig["entry"]["require_htf_up"] is False
+    assert int(long_trig["entry"]["min_htf_bars_in_trend"]) == 0
+    assert str(cfg["runtime"]["buy_alert_kline_interval"]) == "5m"
     assert should_open_long_on_alert(
         live, alert_type="PUMP_USDT_M", alert_level="A", score=86.9
     ) is False

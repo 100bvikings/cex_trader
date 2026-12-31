@@ -9,6 +9,7 @@ import httpx
 
 from api.serializers import alert_signal_to_dict
 from core.alert_intervals import buy_alert_kline_interval, interval_minutes_for
+from core.symbol_universe import ordinary_signal_symbol_allowed
 from core.market_refresh import attach_market_caps, build_market_snapshot_rows
 from core.market_stats import fetch_ath_atl, lookup_market_cap, refresh_market_cap_cache
 from core.models import AlertLevel, AlertSignal, Candle, Market, ScoreBreakdown
@@ -45,6 +46,15 @@ class ScanService:
         if not sym.endswith("USDT"):
             return
         price = float(ticker.get("c", 0) or 0)
+        try:
+            qvol = float(ticker.get("q", 0) or 0)
+            if qvol > 0:
+                self._h.state.volume_cache[sym] = qvol
+        except (TypeError, ValueError):
+            qvol = 0.0
+        # 普通信号只扫名单内合约。已有持仓的巡检不走这条 ticker 路径。
+        if market == "usdt_m" and not ordinary_signal_symbol_allowed(self._h.config, sym):
+            return
         # 衰竭开空 / 告警回撤开多：即使未达泵阈值，也跟踪已记录标的价格
         if market == "usdt_m" and price > 0:
             if sym in self._h.state.futures_pump_store:
@@ -59,13 +69,6 @@ class ScanService:
         th_5m = pump_cfg.get("rolling_5m", {}).get("min_price_change_pct", 8)
         chg_1m = w.change_pct(60)
         chg_5m = w.change_pct(300)
-
-        try:
-            qvol = float(ticker.get("q", 0) or 0)
-            if qvol > 0:
-                self._h.state.volume_cache[sym] = qvol
-        except (TypeError, ValueError):
-            qvol = 0.0
 
         # 技术共振多空：有量 + 有波动时节流评估（不要求达到泵阈值）
         if market == "usdt_m" and price > 0:
@@ -93,6 +96,11 @@ class ScanService:
         source: str = "ws",
         ) -> None:
         try:
+            if market == Market.USDT_M and not ordinary_signal_symbol_allowed(
+                self._h.config, symbol
+            ):
+                logger.debug("Skip analyze %s (%s): not in ordinary signal allowlist", symbol, source)
+                return
             liq_reason = self._h._liquidity_skip_reason(symbol, quote_volume_24h)
             if liq_reason and market == Market.SPOT:
                 logger.debug("Skip analyze %s (%s): %s", symbol, source, liq_reason)
@@ -264,6 +272,10 @@ class ScanService:
                 continue
             # 合约侧偶发交割/非永续：仅跟永续常用命名（无下划线）
             if market == Market.USDT_M and "_" in sym:
+                continue
+            if market == Market.USDT_M and not ordinary_signal_symbol_allowed(
+                self._h.config, sym
+            ):
                 continue
             try:
                 chg = float(t.get("priceChangePercent") or 0)

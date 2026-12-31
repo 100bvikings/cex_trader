@@ -32,6 +32,13 @@ filters:
     volume_filter_enabled: false
     min_quote_volume_24h: 1000000
     exclude_symbols: []
+    # 普通币安信号只做这四个。Upbit / 币安上币、股票永续、手动开仓不受此限制。
+    # 已有持仓仍巡检平仓。名单为空则不限制。
+    include_symbols:
+    - BTCUSDT
+    - ETHUSDT
+    - SOLUSDT
+    - BNBUSDT
 pump:
   usdt_m:
     rolling_1m:
@@ -425,15 +432,16 @@ trading:
     max_victim_loss_pct: -1.5
   mtf:
     enabled: true
-    trend_interval: 4h
-    entry_interval: 1h
+    # 短线簿：结构与趋势都看 5m，不再等 4h
+    trend_interval: 5m
+    entry_interval: 5m
     require_htf_align: true
-    # 结构单须 4h 明确同向（UP 才做多 / DOWN 才做空）；禁止 RANGE 凑开仓
+    # 结构单须 5m 明确同向（UP 才做多 / DOWN 才做空）；禁止 RANGE 凑开仓
     structure_require_htf_trend: true
     block_top_long: true
     # v2 基线：技术共振空多数快速止损；底部结构空改为禁止
     block_bottom_short: true
-    # scalp 也不得逆 4h 大趋势
+    # scalp 也不得逆当前趋势周期
     scalp_allow_against_htf: false
     allow_htf_alone_entry: false
     # 默认：4h MA25 斜率；可切 htf_short_mode=ma99_side / 穿三均线（见 technical.ma）
@@ -533,8 +541,8 @@ trading:
       # 泵跟多追高过滤：RSI/涨幅必须来自真实短周期（见 open_triggers.long.entry）
       chase_entry:
         enabled: true
-        rsi_interval: 15m
-        change_interval: 1h
+        rsi_interval: 5m
+        change_interval: 5m
         rsi_reduce: 68
         size_mult_hot: 0.3
         rsi_skip: 72
@@ -591,19 +599,18 @@ trading:
         - S
         # 告警跟多：抬分减少追高假突破。实盘 --aggressive 不得再降到 80
         min_score: 88
-        # 发现仍用 4h（15m 发现样本外不过门禁）；追高 RSI/1h 涨幅必须来自真实短周期
-        # 过热则等回撤再开（回撤阈值按样本外放宽）
-        # 跟多只做已走出来的慢涨：4h 明确上行，且收盘连续站上均线
+        # 短线：发现、追高、结构、确认都用 5m。4h 慢涨确认关闭，避免再等更高周期。
+        # 5m 明确下跌仍禁止跟多；过热则等回撤再开。
         entry:
-          chase_rsi_interval: 15m
-          chase_change_interval: 1h
-          structure_interval: 1h
-          htf_confirm_interval: 4h
+          chase_rsi_interval: 5m
+          chase_change_interval: 5m
+          structure_interval: 5m
+          htf_confirm_interval: 5m
           htf_kline_limit: 140
           htf_block_downtrend: true
-          require_htf_up: true
+          require_htf_up: false
           require_mid_trend: false
-          min_htf_bars_in_trend: 4
+          min_htf_bars_in_trend: 0
           pullback:
             enabled: true
             min_pullback_pct: 2.0
@@ -628,10 +635,9 @@ trading:
         exhaustion_require_min_score: true
     technical:
       enabled: true
-      interval: 1h
+      interval: 5m
       intervals:
-      - 1h
-      - 4h
+      - 5m
       kline_limit: 140
       # 今日复盘：min_confluence=3 → mapped score≈74，假信号过多
       cooldown_minutes: 90
@@ -654,9 +660,9 @@ trading:
         - 7
         - 25
         - 99
-        # 1h：多=回撤/回踩为主，穿三均线向上作补充；空=严格穿三均线向下
-        triple_cross_long: true
-        triple_cross_short: true
+        # 短线簿关闭 1h 穿三均线门；5m 结构仍可用回撤、金叉和形态
+        triple_cross_long: false
+        triple_cross_short: false
         # 严格穿线：门禁样本上过松会净亏；仅高质量触发
         triple_cross_min_break_pct: 0.6
         triple_cross_max_stack_pct: 0.8
@@ -709,7 +715,7 @@ trading:
       hard_rules_override: true
       ma_invalidation:
         enabled: true
-        interval: 1h
+        interval: 5m
         period: 25
         kind: sma
         break_tol_pct: 0.3
@@ -756,11 +762,11 @@ runtime:
   log_dir: logs
   health_port: 8080
   position_patrol_seconds: 15
-  # 泵发现：4h（与门禁样本外一致）。追高过滤另取真实 15m/1h，见 long.entry
-  buy_alert_kline_interval: 4h
-  buy_alert_confirm_interval: 4h
-  sell_alert_kline_interval: 1h
-  position_patrol_kline_interval: 1h
+  # 短线簿：泵发现、确认、卖出判断和持仓巡检都用 5m。1m/5m 滚动涨幅仍可触发扫描。
+  buy_alert_kline_interval: 5m
+  buy_alert_confirm_interval: 5m
+  sell_alert_kline_interval: 5m
+  position_patrol_kline_interval: 5m
   market_quotes_refresh_seconds: 15
   market_stats_seconds: 600
   market_stats_top_symbols: 150

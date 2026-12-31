@@ -25,6 +25,7 @@ from core.futures_strategy import intents_from_technical
 from core.models import AlertLevel, Candle, Market, ScoreBreakdown
 from core.profit_management import chase_entry_adjustment, sector_of_symbol
 from core.strategy_log import log_strategy_event
+from core.symbol_universe import futures_open_allowed, ordinary_signal_symbol_allowed
 from core.tradfi_stocks import (
     count_open_stock_positions,
     is_stock_perp,
@@ -185,6 +186,9 @@ class OpenFlowService:
         """合约开仓：可选跟多；泵告警记入衰竭开空候选。open_on_all 时多所都试。"""
         if not self._h.futures_paper.enabled:
             return
+        if not ordinary_signal_symbol_allowed(self._h.config, symbol):
+            logger.debug("Skip futures alert open %s: not in ordinary signal allowlist", symbol)
+            return
         # 共振合并后 market 可能被改成 SPOT，仍用 alert_type 判断
         is_fut_alert = alert_type in ("PUMP_USDT_M", "RESONANCE") or market == Market.USDT_M
         if is_fut_alert:
@@ -339,7 +343,7 @@ class OpenFlowService:
     def _short_tf_chase_values(
         self, symbol: str, score: ScoreBreakdown | None = None
     ) -> tuple[float | None, float | None, dict[str, Any]]:
-        """优先用真实 15m RSI / 1h 涨幅做追高过滤；失败时回退到打分明细。"""
+        """优先用配置的短周期 RSI / 涨幅做追高过滤；失败时回退到打分明细。"""
         rsi_iv, chg_iv = chase_metric_intervals(self._h.config)
         candles_rsi = self._fetch_klines(symbol, rsi_iv, limit=80)
         candles_chg = (
@@ -372,7 +376,7 @@ class OpenFlowService:
         return rsi_v, chg_v, meta
 
     def _alert_follow_htf_ok(self, symbol: str) -> tuple[bool, str]:
-        """告警跟多：用做多 4h 口径，并要求慢涨已确认，避免泵后回撤抄在尖顶。"""
+        """告警跟多：用确认周期判断趋势。短线簿关闭慢涨确认，仍可禁止明确下跌。"""
         entry = alert_follow_entry_cfg(self._h.config)
         htf_iv = str(entry.get("htf_confirm_interval") or buy_alert_confirm_interval(self._h.config))
         limit = int(entry.get("htf_kline_limit") or 140)
@@ -392,6 +396,8 @@ class OpenFlowService:
     ) -> None:
         """高分追高跳过后：短周期回撤 + RSI 降温再开多。"""
         if not self._h.futures_paper.enabled or price <= 0:
+            return
+        if not ordinary_signal_symbol_allowed(self._h.config, symbol):
             return
         store = self._h.state.futures_long_pullback_store
         if symbol not in store:
@@ -658,6 +664,23 @@ class OpenFlowService:
         if self._circuit_breaker_blocks(
             symbol=symbol, side=side, alert_type=alert_type, score=score, price=price, now=now
         ):
+            return False
+
+        if not futures_open_allowed(self._h.config, symbol, alert_type):
+            reason_skip = f"普通信号名单外，跳过开仓({symbol})"
+            logger.info("Skip futures open %s %s: %s", side, symbol, reason_skip)
+            log_strategy_event(
+                self._h.db,
+                event_type="open_skip",
+                symbol=symbol,
+                side=side,
+                alert_type=alert_type,
+                score=float(score or 0),
+                price=float(price),
+                reason=reason_skip,
+                details={"allowlist": True, **(entry_details or {})},
+                event_time=now,
+            )
             return False
 
         # TradFi 股票永续：更严格门禁（路径/分数/成交额/仓位数）
@@ -935,7 +958,7 @@ class OpenFlowService:
     def short_follow_confirm_hints(self, symbol: str) -> tuple[float | None, bool]:
         """打分跟空确认：最近 K 线 RSI + 轻量看跌形态（失败则忽略，不影响主路径）。"""
         try:
-            raw = self._h.rest.get_klines(symbol, "15m", market="usdt_m", limit=40)
+            raw = self._h.rest.get_klines(symbol, "5m", market="usdt_m", limit=40)
             candles = [Candle.from_kline(k) for k in raw]
             if len(candles) < 20:
                 return None, False
@@ -965,6 +988,8 @@ class OpenFlowService:
         self, symbol: str, price: float, *, signal_time: datetime | None = None
     ) -> None:
         if not self._h.futures_paper.enabled or price <= 0:
+            return
+        if not ordinary_signal_symbol_allowed(self._h.config, symbol):
             return
         # 实盘用当前时间；回放传入历史时钟，与冷却 / 成交一致
         now = signal_time or datetime.now(timezone.utc)
@@ -1022,6 +1047,8 @@ class OpenFlowService:
     ) -> None:
         if not self._h.futures_paper.enabled or not technical_opens_enabled(self._h.config):
             return
+        if not ordinary_signal_symbol_allowed(self._h.config, symbol):
+            return
         tech = self._h.config.get("trading", {}).get("futures_paper", {}).get("technical", {}) or {}
         min_qvol = float(tech.get("min_quote_volume_24h", 5_000_000))
         min_move = float(tech.get("min_move_pct", 1.0))
@@ -1046,8 +1073,8 @@ class OpenFlowService:
         last = self._h.state.futures_tech_last.get(symbol)
         if last and (now - last).total_seconds() < cooldown * 60:
             return
-        # 1h 入场结构 + 4h 趋势确认（也可配置 intervals 逐个评估）
-        intervals = list(tech.get("intervals") or [tech.get("interval") or "1h", "4h"])
+        # 入场结构 + 趋势确认（也可配置 intervals 逐个评估）。短线簿默认只有 5m。
+        intervals = list(tech.get("intervals") or [tech.get("interval") or "5m"])
         entry_iv = str(intervals[0])
         trend_iv = str(intervals[1] if len(intervals) > 1 else intervals[0])
         limit = int(tech.get("kline_limit", 120))
