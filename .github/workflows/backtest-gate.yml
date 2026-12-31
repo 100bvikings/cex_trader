@@ -50,6 +50,7 @@ jobs:
           python scripts/test_config_lock.py
           python scripts/test_strategy_analysis.py
           python scripts/test_alert_entry_context.py
+          python scripts/test_alert_follow_slow_rise.py
           python scripts/compare_mtf_entry_gates.py
           python scripts/test_ma99_triple_cross.py
           python scripts/test_futures_open_fill_and_cap.py

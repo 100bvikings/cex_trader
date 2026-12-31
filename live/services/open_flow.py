@@ -30,7 +30,7 @@ from core.tradfi_stocks import (
     is_stock_perp,
     stock_open_gate,
 )
-from core.trend_context import allow_long, classify_htf_trend
+from core.trend_context import alert_follow_long_ok
 from exchanges.venue_exec import (
     extract_venue_buy_fill,
     place_venue_futures_market_open,
@@ -372,29 +372,20 @@ class OpenFlowService:
         return rsi_v, chg_v, meta
 
     def _alert_follow_htf_ok(self, symbol: str) -> tuple[bool, str]:
-        """告警跟多质量门：默认仅禁止 4h 明确下跌，不强制中段结构（泵单另走回撤）。"""
+        """告警跟多：用做多 4h 口径，并要求慢涨已确认，避免泵后回撤抄在尖顶。"""
         entry = alert_follow_entry_cfg(self._h.config)
-        if not entry.get("htf_block_downtrend", True):
-            return True, ""
         htf_iv = str(entry.get("htf_confirm_interval") or buy_alert_confirm_interval(self._h.config))
-        candles = self._fetch_klines(symbol, htf_iv, limit=80)
-        if len(candles) < 30:
-            return True, "htf_insufficient"
-        trend = classify_htf_trend(candles)
-        if trend == "DOWN":
-            return False, f"{htf_iv}下跌禁告警跟多({trend})"
-        # 可选：更严的中段确认（默认关，避免泵启动永远开不了）
+        limit = int(entry.get("htf_kline_limit") or 140)
+        candles = self._fetch_klines(symbol, htf_iv, limit=limit)
+        entry_bars: list[Candle] | None = None
         if entry.get("require_mid_trend", False):
-            entry_iv = str(entry.get("chase_rsi_interval") or "15m")
+            entry_iv = str(entry.get("structure_interval") or "1h")
             entry_bars = self._fetch_klines(symbol, entry_iv, limit=80)
-            ok, why = allow_long(
-                entry_candles=entry_bars or candles,
-                trend_candles=candles,
-                config=self._h.config,
-                style="structure",
-            )
-            return ok, why
-        return True, trend
+        return alert_follow_long_ok(
+            trend_candles=candles,
+            entry_candles=entry_bars,
+            config=self._h.config,
+        )
 
     async def maybe_open_long_pullback(
         self, symbol: str, price: float, *, signal_time: datetime | None = None
