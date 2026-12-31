@@ -65,4 +65,7 @@ jobs:
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
             "docker logs binance-pump-api --since 2h 2>&1 | grep -E 'close|CLOSE|502|503|504|Error|Traceback|proxy' | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 60 || true
              docker inspect binance-pump-monitor --format '{{.State.Health.Status}} {{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' | sed -E 's/2/2#/g' | cut -c1-1500 || true
-             docker logs binance-pump-dashboard --since 2h 2>&1 | tail -n 20 || true"
+             docker logs binance-pump-dashboard --since 2h 2>&1 | tail -n 5 || true
+             ls -la $HOME/money/logs | tail -n 8
+             grep -hE 'TOWNS|POPCAT|CLOSE failed|CLOSE_ALL|close-all|maxQty|ReduceOnly|-4005|-2022|-1013|-4164|Position patrol loop error|FUT CLOSE|CLOSE LONG' $HOME/money/logs/monitor.log 2>/dev/null | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 80 || true
+             grep -c . $HOME/money/logs/monitor.log || true"
