@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect recent alerts and futures opens
+      - name: Inspect TOWNS position and close failures
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           HOST: ${{ secrets.VPS_HOST }}
@@ -45,6 +45,24 @@ jobs:
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
              echo '=== monitor logs ==='
-             docker logs binance-pump-monitor --since 48h 2>&1 | grep -E 'FUT OPEN|undersize|set_leverage|低于硬性下限' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 60 || true
+             docker logs binance-pump-monitor --since 12h 2>&1 | grep -E 'TOWNS|close_all|CLOSE_ALL|CLOSE failed|close failed|close-all|patrol|巡检|止损|STOP|reconcile|Exchange reconcile|position_patrol|Error|ERROR|Traceback|database is locked|unhealthy' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 150 || true
              echo '=== done ==='
             "
+      - name: API and dashboard logs
+        if: always()
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          SSH_USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${PORT:-22}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -i ~/.ssh/deploy_key -p "$PORT" -o ConnectTimeout=15 "$SSH_USER@$HOST" \
+            "docker logs binance-pump-api --since 2h 2>&1 | grep -E 'close|CLOSE|502|503|504|Error|Traceback|proxy' | sed -E 's/2/2#/g' | cut -c1-300 | tail -n 60 || true
+             docker inspect binance-pump-monitor --format '{{.State.Health.Status}} {{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' | sed -E 's/2/2#/g' | cut -c1-1500 || true
+             docker logs binance-pump-dashboard --since 2h 2>&1 | tail -n 20 || true"
