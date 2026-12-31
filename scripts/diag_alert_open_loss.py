@@ -69,6 +69,28 @@ dump(
        GROUP BY 1 ORDER BY pnl LIMIT 15""",
 )
 dump(
+    "close pnl by entry alert 14d",
+    """SELECT COALESCE(o.alert_type,'') entry_type,
+              COUNT(*) close_rows,
+              ROUND(SUM(c.pnl_usdt),2) pnl
+       FROM trade_records c
+       JOIN trade_records o
+         ON o.position_id=c.position_id AND o.side LIKE 'open_%'
+       WHERE c.market='usdt_m' AND c.side LIKE 'close_%' AND c.signal_time>='2026-12-17'
+       GROUP BY 1 ORDER BY pnl""",
+)
+dump(
+    "close pnl excluding POPCAT TOWNS 14d",
+    """SELECT COUNT(*) n,
+              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
+              ROUND(SUM(pnl_usdt),2) pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
+              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
+       FROM trade_records
+       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
+         AND symbol NOT IN ('POPCATUSDT','TOWNSUSDT')""",
+)
+dump(
     "futures closes 14d totals",
     """SELECT COUNT(*) n,
               SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
