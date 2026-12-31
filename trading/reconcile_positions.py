@@ -13,6 +13,18 @@ logger = logging.getLogger(__name__)
 _MIN_SPOT_NOTIONAL = 1.0
 
 
+def spot_trading_enabled(config: dict[str, Any] | None) -> bool:
+    """现货开仓是否启用。未配置时按已关闭处理，避免合约模式下把尘仓写回本地。"""
+    cfg = config or {}
+    live = ((cfg.get("trading") or {}).get("live") or {})
+    if "spot_enabled" in live:
+        return bool(live.get("spot_enabled"))
+    spot = (cfg.get("markets") or {}).get("spot")
+    if isinstance(spot, dict):
+        return bool(spot.get("enabled", False))
+    return False
+
+
 def reconcile_local_positions_from_exchange(
     db: Any,
     config: dict[str, Any] | None,
@@ -60,7 +72,19 @@ def reconcile_local_positions_from_exchange(
             local_fut[f"{str(p['symbol']).upper()}:{side}"] = p
 
         # --- Spot ---
-        assets = fetch_spot_asset_balances(cfg, include_usdt=False)
+        # 现货开仓关闭后，账户里剩下的币不能再写成持仓，否则启动清掉的尘仓会对账回来。
+        spot_on = spot_trading_enabled(cfg)
+        if not spot_on:
+            for symbol, pos in list(local_spot.items()):
+                pid = int(pos["id"])
+                db.close_position(conn, pid, now)
+                closed_orphans.append(
+                    {"position_id": pid, "symbol": symbol, "market": "spot"}
+                )
+            local_spot.clear()
+            assets = None
+        else:
+            assets = fetch_spot_asset_balances(cfg, include_usdt=False)
         exch_spot: dict[str, float] = {}
         if assets is not None:
             symbols = [f"{str(a['asset']).upper()}USDT" for a in assets if a.get("asset")]
@@ -145,7 +169,7 @@ def reconcile_local_positions_from_exchange(
                             "quantity": qty,
                         }
                     )
-        else:
+        elif spot_on:
             logger.warning("Spot reconcile skipped: account fetch failed")
 
         # --- Futures ---

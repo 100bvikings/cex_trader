@@ -134,7 +134,11 @@ class PatrolService:
                     )
 
     async def run_position_patrol(self) -> None:
-        positions = self._h.paper.get_open_positions()
+        positions = (
+            self._h.paper.get_open_positions()
+            if getattr(self._h.paper, "enabled", False)
+            else []
+        )
         if positions:
             patrol_intervals = sell_patrol_kline_intervals(self._h.config)
             with self._h.db.session() as conn:

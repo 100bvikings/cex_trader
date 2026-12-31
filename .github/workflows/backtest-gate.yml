@@ -58,6 +58,7 @@ jobs:
           python scripts/test_upbit_x.py
           python scripts/test_upbit_emit.py
           python scripts/test_futures_close_lot_limit.py
+          python scripts/test_spot_dust_reconcile.py
 
       - name: Backtest gate
         env:

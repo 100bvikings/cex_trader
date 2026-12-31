@@ -677,6 +677,7 @@ trading:
     api_key: ''
     api_secret: ''
     usdt_m_enabled: true
+    spot_enabled: false
     require_env_confirm: LIVE_TRADING_CONFIRM=YES
 onchain:
   enabled: false

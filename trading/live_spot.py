@@ -69,7 +69,7 @@ class LiveSpotExecutor:
 
         if mode == "binance_demo":
             self.enabled = bool(trading.get("enabled", True)) and bool(
-                live.get("spot_enabled", True)
+                live.get("spot_enabled", False)
             )
         elif mode == "live":
             self.enabled = bool(live.get("enabled")) and bool(live.get("spot_enabled"))
