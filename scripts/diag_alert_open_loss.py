@@ -67,6 +67,10 @@ dump(
     "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
 )
 dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
+dump(
+    "upbit runtime",
+    "SELECT key, value_json, updated_at FROM runtime_state WHERE key LIKE 'upbit_%' AND (key LIKE '%POPCAT%' OR key LIKE '%USDGO%' OR key LIKE '%TURBO%' OR key LIKE 'upbit_open_last:%') ORDER BY key",
+)
 
 try:
     from trading.binance_signed import (
