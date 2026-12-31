@@ -4,8 +4,9 @@ import Link from "next/link";
 import { ReactNode } from "react";
 import { AlertItem } from "@/components/AlertCard";
 import SignalSourceBadge from "@/components/SignalSourceBadge";
+import TradePnl from "@/components/TradePnl";
 import { alertDirectionOf, directionClass } from "@/lib/alertDirection";
-import { displaySymbol, fmtPct, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
+import { displaySymbol, fmtShortTime, fmtUsd, levelClass } from "@/lib/format";
 
 const VISIBLE_ROWS = 10;
 /** 单行 2.25rem + gap 0.375rem，严格只露出 10 行 */
@@ -14,7 +15,7 @@ const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_R
 const alertRowGrid =
   "grid h-9 shrink-0 grid-cols-[2rem_1.75rem_minmax(0,1fr)_3.25rem_2.25rem_3.25rem] items-center gap-1 px-1.5 sm:grid-cols-[2.5rem_2rem_minmax(0,1fr)_4rem_2.5rem_4.5rem] sm:gap-2 sm:px-2";
 const tradeRowGrid =
-  "grid h-9 shrink-0 grid-cols-[1.75rem_1.75rem_minmax(0,1fr)_3rem_3rem] items-center gap-1.5 px-1.5 sm:grid-cols-[2rem_2rem_minmax(0,1fr)_3.5rem_3.5rem] sm:gap-2 sm:px-2";
+  "grid h-9 shrink-0 grid-cols-[1.5rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-1.5 px-1 sm:px-1.5 lg:grid-cols-[1.5rem_minmax(0,1fr)_3rem_3.75rem] lg:gap-1 lg:px-0 xl:grid-cols-[1.5rem_minmax(0,1fr)_3.5rem_4rem] xl:gap-1.5 xl:px-1.5";
 
 function PreviewHeader({ columns, className }: { columns: string[]; className: string }) {
   return (
@@ -22,7 +23,7 @@ function PreviewHeader({ columns, className }: { columns: string[]; className: s
       className={`${className} border-b border-bn-border/60 pb-1.5 text-xs text-bn-muted`}
     >
       {columns.map((col) => (
-        <span key={col} className={col === "币种" ? "truncate" : ""}>
+        <span key={col} className={col === "币种" ? "truncate" : col === "盈亏(U)" ? "text-right" : ""}>
           {col}
         </span>
       ))}
@@ -134,6 +135,7 @@ export type TradePreview = {
   symbol: string;
   side: string;
   cost_usdt: number;
+  pnl_usdt?: number | null;
   pnl_pct?: number | null;
   signal_time: string;
 };
@@ -165,10 +167,9 @@ export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
       <VerticalMarquee
         items={trades}
         emptyText="暂无交易"
-        header={<PreviewHeader className={tradeRowGrid} columns={["ID", "方向", "币种", "金额", "盈亏"]} />}
+        header={<PreviewHeader className={tradeRowGrid} columns={["方向", "币种", "金额", "盈亏(U)"]} />}
         renderItem={(t, key) => (
           <Link key={key} href={tradeHref(t)} className={`${rowLinkClass} ${tradeRowGrid}`}>
-            <span className="font-mono text-xs text-bn-muted">#{t.id}</span>
             <span
               className={`font-mono text-xs font-bold ${
                 t.side === "buy" ? "text-bn-green" : "text-bn-red"
@@ -176,16 +177,17 @@ export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
             >
               {t.side === "buy" ? "买" : "卖"}
             </span>
-            <span className="truncate font-mono font-medium">{displaySymbol(t.symbol)}</span>
-            <span className="font-mono text-xs">{fmtUsd(t.cost_usdt)}</span>
-            {t.pnl_pct != null ? (
-              <span
-                className={`text-right font-mono text-xs ${t.pnl_pct >= 0 ? "text-bn-green" : "text-bn-red"}`}
-              >
-                {fmtPct(t.pnl_pct)}
+            <span className="min-w-0 font-mono leading-tight">
+              <span className="block truncate font-medium lg:text-xs xl:text-sm" title={displaySymbol(t.symbol)}>
+                {displaySymbol(t.symbol)}
               </span>
+              <span className="block truncate text-[10px] text-bn-muted">#{t.id}</span>
+            </span>
+            <span className="whitespace-nowrap font-mono text-[11px] lg:text-[10px] xl:text-[11px]">{fmtUsd(t.cost_usdt)}</span>
+            {t.pnl_usdt != null || t.pnl_pct != null ? (
+              <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} variant="compact" />
             ) : (
-              <span className="text-right font-mono text-xs text-bn-muted">
+              <span className="text-right font-mono text-[11px] leading-tight text-bn-muted">
                 {fmtShortTime(t.signal_time)}
               </span>
             )}
