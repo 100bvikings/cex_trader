@@ -15,7 +15,7 @@ const VIEWPORT_HEIGHT = `calc(2.25rem * ${VISIBLE_ROWS} + 0.375rem * ${VISIBLE_R
 const alertRowGrid =
   "grid h-9 shrink-0 grid-cols-[2rem_1.75rem_minmax(0,1fr)_3.25rem_2.25rem_3.25rem] items-center gap-1 px-1.5 sm:grid-cols-[2.5rem_2rem_minmax(0,1fr)_4rem_2.5rem_4.5rem] sm:gap-2 sm:px-2";
 const tradeRowGrid =
-  "grid h-9 shrink-0 grid-cols-[1.5rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-1 px-1 sm:px-1.5";
+  "grid h-9 shrink-0 grid-cols-[1.5rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-1.5 px-1 sm:px-1.5 lg:grid-cols-[1.5rem_minmax(0,1fr)_3rem_3.75rem] lg:gap-1 lg:px-0 xl:grid-cols-[1.5rem_minmax(0,1fr)_3.5rem_4rem] xl:gap-1.5 xl:px-1.5";
 
 function PreviewHeader({ columns, className }: { columns: string[]; className: string }) {
   return (
@@ -23,7 +23,7 @@ function PreviewHeader({ columns, className }: { columns: string[]; className: s
       className={`${className} border-b border-bn-border/60 pb-1.5 text-xs text-bn-muted`}
     >
       {columns.map((col) => (
-        <span key={col} className={col.startsWith("币种") ? "truncate" : col === "盈亏(U)" ? "text-right" : ""}>
+        <span key={col} className={col === "币种" ? "truncate" : col === "盈亏(U)" ? "text-right" : ""}>
           {col}
         </span>
       ))}
@@ -167,7 +167,7 @@ export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
       <VerticalMarquee
         items={trades}
         emptyText="暂无交易"
-        header={<PreviewHeader className={tradeRowGrid} columns={["方向", "币种 / ID", "金额", "盈亏(U)"]} />}
+        header={<PreviewHeader className={tradeRowGrid} columns={["方向", "币种", "金额", "盈亏(U)"]} />}
         renderItem={(t, key) => (
           <Link key={key} href={tradeHref(t)} className={`${rowLinkClass} ${tradeRowGrid}`}>
             <span
@@ -178,12 +178,12 @@ export function TradePreviewCard({ trades }: { trades: TradePreview[] }) {
               {t.side === "buy" ? "买" : "卖"}
             </span>
             <span className="min-w-0 font-mono leading-tight">
-              <span className="block truncate font-medium" title={displaySymbol(t.symbol)}>
+              <span className="block truncate font-medium lg:text-xs xl:text-sm" title={displaySymbol(t.symbol)}>
                 {displaySymbol(t.symbol)}
               </span>
               <span className="block truncate text-[10px] text-bn-muted">#{t.id}</span>
             </span>
-            <span className="whitespace-nowrap font-mono text-[11px]">{fmtUsd(t.cost_usdt)}</span>
+            <span className="whitespace-nowrap font-mono text-[11px] lg:text-[10px] xl:text-[11px]">{fmtUsd(t.cost_usdt)}</span>
             {t.pnl_usdt != null || t.pnl_pct != null ? (
               <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} variant="compact" />
             ) : (

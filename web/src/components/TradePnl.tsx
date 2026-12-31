@@ -11,7 +11,7 @@ const STYLES = {
   mobile: { box: "whitespace-nowrap text-xs", amount: "", pct: "" },
   compact: {
     box: "whitespace-nowrap text-right leading-tight",
-    amount: "text-[11px]",
+    amount: "text-[11px] lg:text-[10px] xl:text-[11px]",
     pct: "text-[10px]",
   },
 };

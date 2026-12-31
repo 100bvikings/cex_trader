@@ -33,9 +33,6 @@ type Trade = {
   signal_time: string;
 };
 
-// 表格较宽时把盈亏列固定在右侧，无需横向滚动即可看到。
-const PINNED_CELL = "sticky right-0 bg-bn-panel shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.8)]";
-
 function sideLabel(side: string) {
   const map: Record<string, string> = {
     buy: "买入",
@@ -264,8 +261,7 @@ export default function TradesPage() {
             <thead>
               <tr className="border-b border-bn-border text-left text-bn-muted">
                 <th className="px-3 py-3 font-medium">时间</th>
-                <th className="px-3 py-3 font-medium">告警单号</th>
-                <th className="px-3 py-3 font-medium">流水单号</th>
+                <th className="px-3 py-3 font-medium">流水 / 告警单号</th>
                 <th className="px-3 py-3 font-medium">币种</th>
                 <th className="px-3 py-3 font-medium">交易所</th>
                 <th className="px-3 py-3 font-medium">市场</th>
@@ -274,7 +270,7 @@ export default function TradesPage() {
                 <th className="px-3 py-3 font-medium">价格</th>
                 <th className="px-3 py-3 font-medium">金额</th>
                 <th className="px-3 py-3 font-medium">手续费</th>
-                <th className={`${PINNED_CELL} px-3 py-3 font-medium`}>PnL</th>
+                <th className="px-3 py-3 font-medium">PnL</th>
               </tr>
             </thead>
             <tbody>
@@ -284,23 +280,21 @@ export default function TradesPage() {
                   id={t.order_no ? orderAnchor(t.order_no) : undefined}
                   className="border-b border-bn-border/50 hover:bg-bn-bg/50"
                 >
-                  <td className="px-3 py-3 font-mono text-xs text-bn-muted whitespace-nowrap">
+                  <td className="px-3 py-3 font-mono text-xs text-bn-muted">
                     {fmtTime(t.signal_time)}
                   </td>
-                  <td className="px-3 py-3 font-mono text-xs whitespace-nowrap">
-                    {t.alert_no ? (
+                  <td className="px-3 py-3 font-mono text-xs">
+                    <div className="text-bn-yellow">{t.order_no ?? "—"}</div>
+                    {t.alert_no && (
                       <Link
                         href={`/alerts#${alertAnchor(t.alert_no)}`}
-                        className="text-bn-yellow hover:underline"
+                        className="block text-[11px] text-bn-muted hover:text-bn-yellow hover:underline"
                         title={t.alert_no}
                       >
                         {t.alert_no}
                       </Link>
-                    ) : (
-                      "—"
                     )}
                   </td>
-                  <td className="px-3 py-3 font-mono text-xs text-bn-yellow">{t.order_no ?? "—"}</td>
                   <td className="px-3 py-3">
                     <Link href={`/symbol/${t.symbol}`} className="font-mono hover:text-bn-yellow">
                       {displaySymbol(t.symbol)}
@@ -319,7 +313,7 @@ export default function TradesPage() {
                   <td className="px-3 py-3 font-mono text-bn-muted">
                     {t.fee_usdt != null && t.fee_usdt > 0 ? fmtUsd(t.fee_usdt) : "—"}
                   </td>
-                  <td className={`${PINNED_CELL} px-3 py-3 font-mono`}>
+                  <td className="px-3 py-3 font-mono">
                     {t.pnl_usdt != null || t.pnl_pct != null ? (
                       <TradePnl amount={t.pnl_usdt} pct={t.pnl_pct} />
                     ) : (
