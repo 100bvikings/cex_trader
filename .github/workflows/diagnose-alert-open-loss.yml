@@ -44,6 +44,8 @@ jobs:
              docker ps --format 'table {{.Names}}\t{{.Status}}'
              docker cp /tmp/diag_alert_open_loss.py binance-pump-api:/tmp/diag_alert_open_loss.py
              docker exec binance-pump-api python /tmp/diag_alert_open_loss.py
+             echo '=== deploy history ==='
+             git log -12 --format='%h %ci %s' | sed -E 's/2/2#/g'
              echo '=== futures open gates ==='
              docker inspect binance-pump-monitor --format '{{json .Config.Cmd}}' | sed -E 's/2/2#/g' || true
              grep -n 'Futures open gates' $DEPLOY_DIR/logs/monitor.log | tail -n 8 | sed -E 's/2/2#/g' | cut -c1-240 || true

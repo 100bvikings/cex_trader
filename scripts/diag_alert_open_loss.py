@@ -132,6 +132,24 @@ dump(
        ORDER BY event_time LIMIT 40""",
 )
 dump(
+    "pump open mode vs close pnl 14d",
+    """SELECT CASE
+                WHEN e.reason LIKE '告警回撤开多%' THEN 'pullback'
+                WHEN e.reason LIKE '告警跟多%' THEN 'follow'
+                ELSE COALESCE(e.reason, 'no_event')
+              END mode,
+              COUNT(DISTINCT o.id) opens,
+              ROUND(SUM(c.pnl_usdt),2) close_pnl
+       FROM trade_records o
+       LEFT JOIN strategy_events e
+         ON e.symbol=o.symbol AND e.event_type='open' AND e.event_time=o.signal_time
+       LEFT JOIN trade_records c
+         ON c.position_id=o.position_id AND c.side LIKE 'close_%'
+       WHERE o.market='usdt_m' AND o.side LIKE 'open_%' AND o.signal_time>='2026-12-17'
+         AND o.alert_type='PUMP_USDT_M'
+       GROUP BY 1 ORDER BY close_pnl""",
+)
+dump(
     "pump entry score vs close pnl 14d",
     """SELECT CASE
                 WHEN o.score>=94 THEN '94+'
