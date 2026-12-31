@@ -59,6 +59,8 @@ jobs:
           python scripts/test_upbit_emit.py
           python scripts/test_futures_close_lot_limit.py
           python scripts/test_spot_dust_reconcile.py
+          python scripts/test_duplicate_futures_open.py
+          python scripts/test_scan_analyze_emit.py
 
       - name: Backtest gate
         env:

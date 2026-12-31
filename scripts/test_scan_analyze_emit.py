@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -81,6 +82,15 @@ class _OpenFlow:
 
     async def emit_futures_from_alert(self, conn, **kwargs) -> None:
         self.calls.append("futures")
+        other = sqlite3.connect(self.db_path, timeout=0.2)
+        try:
+            other.execute(
+                "INSERT INTO runtime_state(key, value_json, updated_at) VALUES (?, ?, ?)",
+                ("scan_lock_probe", "1", "2026-12-31T00:00:00+00:00"),
+            )
+            other.commit()
+        finally:
+            other.close()
 
 
 def main() -> None:
@@ -92,6 +102,7 @@ def main() -> None:
             persist_cooldown=False,
         )
         alerts._debug_path = Path(tmp) / "c_signals.log"
+        db_path = Path(tmp) / "trades.db"
         host = SimpleNamespace(
             config={
                 "runtime": {"gainer_scan": {"min_change_24h_pct": 5.0}},
@@ -112,6 +123,7 @@ def main() -> None:
             notify=_Notify(),
             open_flow=_OpenFlow(),
         )
+        host.open_flow.db_path = db_path
         host._liquidity_skip_reason = lambda symbol, quote_volume_24h=None: None
 
         scan = ScanService(host)
@@ -133,6 +145,8 @@ def main() -> None:
                 "SELECT symbol, alert_level, score FROM alert_log ORDER BY id DESC LIMIT 1"
             ).fetchone()
             saved = db.get_runtime_state(conn, "resonance_pending")
+            probe = db.get_runtime_state(conn, "scan_lock_probe")
+        assert probe == 1 or probe == "1", probe
         assert row is not None, "alert_log stayed empty"
         assert row["symbol"] == "FRAXUSDT"
         assert row["alert_level"] == "B"

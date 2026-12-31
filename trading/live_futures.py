@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -44,6 +46,7 @@ class LiveFuturesExecutor:
         self.wallets = wallets  # demo 模式下不用于扣款，仅兼容接口
         self.run_id = run_id
         self._positions: dict[int, dict[str, Any]] = {}
+        self._opening: set[tuple[str, str]] = set()
         self._client: BinanceSignedClient | None = None
         self._hedge_ensured = False
         self.reload_config(config)
@@ -113,6 +116,112 @@ class LiveFuturesExecutor:
     def client(self) -> BinanceSignedClient:
         assert self._client is not None
         return self._client
+
+    def _exchange_position(self, symbol: str, side: PositionSide) -> dict[str, Any] | None:
+        """交易所该方向持仓。查询失败返回 None，调用方不得再开仓。"""
+        try:
+            rows = self.client.request(
+                "GET",
+                "/fapi/v2/positionRisk",
+                {"symbol": str(symbol).upper()},
+                signed=True,
+            )
+        except Exception as exc:
+            logger.warning("Fetch exchange position failed %s: %s", symbol, exc)
+            return None
+        held_qty = 0.0
+        entry = 0.0
+        mark = 0.0
+        leverage = None
+        margin = 0.0
+        liq = None
+        margin_type = None
+        for row in rows if isinstance(rows, list) else []:
+            if str(row.get("symbol") or "").upper() != str(symbol).upper():
+                continue
+            amt = float(row.get("positionAmt") or 0)
+            pos_side = str(row.get("positionSide") or "BOTH").upper()
+            if pos_side == "BOTH":
+                row_side = "LONG" if amt > 0 else "SHORT"
+            else:
+                row_side = pos_side
+            if row_side != side or abs(amt) <= 0:
+                continue
+            held_qty += abs(amt)
+            entry = float(row.get("entryPrice") or 0) or entry
+            mark = float(row.get("markPrice") or 0) or mark
+            leverage = int(float(row.get("leverage") or 0) or 0) or leverage
+            margin = float(row.get("isolatedMargin") or row.get("initialMargin") or 0) or margin
+            liq = float(row.get("liquidationPrice") or 0) or liq
+            margin_type = str(row.get("marginType") or "").upper() or margin_type
+        return {
+            "quantity": held_qty,
+            "entry_price": entry,
+            "mark_price": mark,
+            "leverage": leverage,
+            "margin_usdt": margin,
+            "liquidation_price": liq,
+            "margin_type": margin_type,
+        }
+
+    def exchange_holds(self, symbol: str, side: PositionSide = "LONG") -> bool:
+        """交易所已有该方向仓，或持仓查询失败时，禁止再开新仓。"""
+        pos = self._exchange_position(symbol, side)
+        return pos is None or float(pos.get("quantity") or 0) > 0
+
+    def _adopt_exchange_position(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        side: PositionSide,
+        exchange_pos: dict[str, Any],
+    ) -> None:
+        """本地没有记录、交易所已有仓时，先写入镜像，避免下一次信号继续加仓。"""
+        qty = float(exchange_pos.get("quantity") or 0)
+        entry = float(exchange_pos.get("entry_price") or exchange_pos.get("mark_price") or 0)
+        if qty <= 0 or entry <= 0 or self.db is None:
+            return
+        lev = int(exchange_pos.get("leverage") or self.default_leverage or 1)
+        margin = float(exchange_pos.get("margin_usdt") or 0) or (qty * entry) / max(1, lev)
+        now = datetime.now(timezone.utc).isoformat()
+        pos_id = self.db.insert_position(
+            conn,
+            {
+                "symbol": str(symbol).upper(),
+                "market": self.market,
+                "entry_price": entry,
+                "entry_cost_usdt": margin,
+                "quantity": qty,
+                "peak_price": float(exchange_pos.get("mark_price") or entry),
+                "trough_price": float(exchange_pos.get("mark_price") or entry),
+                "status": "open",
+                "entry_time": now,
+                "run_id": self.run_id,
+                "position_side": side,
+                "leverage": lev,
+                "margin_type": exchange_pos.get("margin_type") or self.margin_type,
+                "margin_usdt": margin,
+                "liquidation_price": exchange_pos.get("liquidation_price"),
+                "exchange": "binance",
+            },
+        )
+        self._positions[pos_id] = {
+            "id": pos_id,
+            "symbol": str(symbol).upper(),
+            "market": self.market,
+            "entry_price": entry,
+            "quantity": qty,
+            "status": "open",
+            "position_side": side,
+            "run_id": self.run_id,
+        }
+        logger.warning(
+            "Adopted exchange position %s %s qty=%s without a new order",
+            symbol,
+            side,
+            qty,
+        )
 
     def restore_from_db(self, conn: Any) -> None:
         if self.db is None:
@@ -763,6 +872,62 @@ class LiveFuturesExecutor:
         if self._find_open(symbol, side):
             logger.info("Skip futures open %s %s: already open", symbol, side)
             return None
+        opening = getattr(self, "_opening", None)
+        if opening is None:
+            opening = set()
+            self._opening = opening
+        open_key = (str(symbol).upper(), str(side).upper())
+        if open_key in opening:
+            logger.warning("Skip futures open %s %s: open already in flight", symbol, side)
+            return None
+        opening.add(open_key)
+        try:
+            return self._open_position_locked(
+                conn,
+                symbol=symbol,
+                side=side,
+                price=price,
+                margin_usdt=margin_usdt,
+                leverage=leverage,
+                signal_time=signal_time,
+                alert_type=alert_type,
+                alert_level=alert_level,
+                score=score,
+            )
+        finally:
+            opening.discard(open_key)
+
+    def _open_position_locked(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        side: PositionSide,
+        price: float,
+        margin_usdt: float | None,
+        leverage: int | None,
+        signal_time: datetime | None,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+    ) -> TradeRecord | None:
+        exchange_pos = self._exchange_position(symbol, side)
+        if exchange_pos is None:
+            logger.warning(
+                "Skip futures open %s %s: exchange position unknown", symbol, side
+            )
+            return None
+        if float(exchange_pos.get("quantity") or 0) > 0:
+            logger.warning(
+                "Skip futures open %s %s: exchange already holds qty=%s",
+                symbol,
+                side,
+                exchange_pos.get("quantity"),
+            )
+            self._adopt_exchange_position(
+                conn, symbol=symbol, side=side, exchange_pos=exchange_pos
+            )
+            return None
         if not self._free_futures_slot_if_needed(
             conn, symbol=symbol, price=price, score=score, signal_time=signal_time
         ):
@@ -892,6 +1057,73 @@ class LiveFuturesExecutor:
         liq = estimate_liquidation_price(
             side=side, entry_price=avg, leverage=lev, mmr=self.mmr
         )
+        # 成交已经发生。记账失败必须重试，不能让本地空仓后再被下一笔信号加仓。
+        last_lock: Exception | None = None
+        for attempt in range(5):
+            try:
+                return self._book_open_fill(
+                    conn,
+                    symbol=symbol,
+                    side=side,
+                    avg=avg,
+                    filled=filled,
+                    fee=fee,
+                    lev=lev,
+                    actual_margin=actual_margin,
+                    now=now,
+                    liq=liq,
+                    exch_oid=exch_oid,
+                    client_oid=client_oid,
+                    alert_type=alert_type,
+                    alert_level=alert_level,
+                    score=score,
+                )
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                last_lock = exc
+                logger.warning(
+                    "Live futures OPEN book locked %s %s attempt=%s: %s",
+                    symbol,
+                    side,
+                    attempt + 1,
+                    exc,
+                )
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                time.sleep(0.25 * (attempt + 1))
+        logger.error(
+            "Live futures OPEN filled but not booked %s %s order=%s: %s",
+            symbol,
+            side,
+            exch_oid,
+            last_lock,
+        )
+        raise sqlite3.OperationalError(
+            f"filled open not booked {symbol} {side} order={exch_oid}"
+        )
+
+    def _book_open_fill(
+        self,
+        conn: Any,
+        *,
+        symbol: str,
+        side: PositionSide,
+        avg: float,
+        filled: float,
+        fee: float,
+        lev: int,
+        actual_margin: float,
+        now: datetime,
+        liq: float,
+        exch_oid: Any,
+        client_oid: Any,
+        alert_type: str,
+        alert_level: str,
+        score: float,
+    ) -> TradeRecord:
         pos_id = self.db.insert_position(
             conn,
             {
@@ -974,7 +1206,7 @@ class LiveFuturesExecutor:
             price=avg,
             quantity=filled,
             cost_usdt=actual_margin,
-            balance_after=self.get_wallet_balance(),
+            balance_after=0.0,
             position_id=pos_id,
             order_no=order_no,
             fee_usdt=fee,
