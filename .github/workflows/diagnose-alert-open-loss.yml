@@ -47,23 +47,24 @@ jobs:
              echo '=== monitor logs ==='
              docker logs binance-pump-monitor --since 30m 2>&1 | grep -E 'TOWNS|POPCAT|CLOSE failed|close failed|CLOSE_ALL|close-all|patrol close failed|-4005' | sed -E 's/2/2#/g' | cut -c1-400 | tail -n 40 || true
              echo '=== persisted close failures ==='
-             LOG="$DEPLOY_DIR/logs/monitor.log"
-             ls -la "$DEPLOY_DIR/logs" | sed -E 's/2/2#/g' | tail -n 12 || true
-             if [ -f "\$LOG" ]; then
-               echo "log_lines \$(wc -l < "\$LOG")"
+             LOG=$DEPLOY_DIR/logs/monitor.log
+             ls -la $DEPLOY_DIR/logs | sed -E 's/2/2#/g' | tail -n 12 || true
+             if [ -f \$LOG ]; then
+               wc -l \$LOG
                echo '--- first TOWNS close fail ---'
-               grep -nE 'TOWNSUSDT|CLOSE failed TOWNS' "\$LOG" | grep -E 'CLOSE failed|qty=|-4005|MARKET TOWNS' | head -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               grep -nE 'CLOSE failed TOWNS|MARKET TOWNSUSDT' \$LOG | head -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
                echo '--- last TOWNS close fail ---'
-               grep -nE 'CLOSE failed TOWNS|MARKET TOWNSUSDT|patrol close failed' "\$LOG" | tail -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               grep -nE 'CLOSE failed TOWNS|MARKET TOWNSUSDT' \$LOG | tail -n 8 | sed -E 's/2/2#/g' | cut -c1-300 || true
                echo '--- close fail counts ---'
-               echo "towns_close_failed \$(grep -c 'CLOSE failed TOWNS' "\$LOG" || true)"
-               echo "popcat_close_failed \$(grep -c 'CLOSE failed POPCAT' "\$LOG" || true)"
-               echo "code_4005 \$(grep -c -- '-4005' "\$LOG" || true)"
+               grep -c 'CLOSE failed TOWNS' \$LOG || true
+               grep -c 'CLOSE failed POPCAT' \$LOG || true
+               grep -c -- '-4005' \$LOG || true
                echo '--- first and last 4005 ---'
-               grep -n -- '-4005' "\$LOG" | head -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
-               grep -n -- '-4005' "\$LOG" | tail -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               grep -n -- '-4005' \$LOG | head -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
+               grep -n -- '-4005' \$LOG | tail -n 3 | sed -E 's/2/2#/g' | cut -c1-300 || true
              else
-               echo "missing \$LOG"
+               echo missing \$LOG
+               ls -la \$HOME/money/logs | tail -n 8 || true
              fi
              echo '=== done ==='
             "
