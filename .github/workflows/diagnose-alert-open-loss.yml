@@ -53,6 +53,10 @@ jobs:
                grep -c 'database is locked' \$LOG || true
                echo '--- traceback count today ---'
                grep -c 'Traceback' \$LOG || true
+               echo '--- analyze failed popcat ---'
+               grep -n 'Analyze POPCATUSDT failed' \$LOG | sed -E 's/2/2#/g' | cut -c1-240 || true
+               echo '--- analyze failed count ---'
+               grep -c 'Analyze POPCATUSDT failed' \$LOG || true
                docker ps --format '{{.Names}}'
              else
                echo missing \$LOG
