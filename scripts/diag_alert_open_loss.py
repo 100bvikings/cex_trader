@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only check that oversized futures positions can close after deploy."""
+"""Read-only check of why the POPCAT close lost about 80%."""
 import builtins
 import json
 import sqlite3
@@ -29,7 +29,7 @@ def dump(title, sql, args=()):
                 k: (
                     round(r[k], 6)
                     if isinstance(r[k], float)
-                    else (str(r[k])[:300] if isinstance(r[k], str) else r[k])
+                    else (str(r[k])[:360] if isinstance(r[k], str) else r[k])
                 )
                 for k in r.keys()
             }
@@ -39,13 +39,22 @@ def dump(title, sql, args=()):
 
 
 dump(
-    "open positions",
-    "SELECT id,symbol,market,position_side,quantity,entry_price,status,entry_time FROM positions WHERE status='open'",
+    "POPCAT positions",
+    "SELECT id,status,quantity,entry_price,entry_cost_usdt,margin_usdt,leverage,entry_time,exit_time,peak_price,trough_price,exchange_order_id FROM positions WHERE symbol='POPCATUSDT' ORDER BY id",
 )
 dump(
-    "recent TOWNS POPCAT trades",
-    "SELECT id,symbol,side,price,quantity,pnl_usdt,alert_type,signal_time,exchange_order_id FROM trade_records WHERE symbol IN ('TOWNSUSDT','POPCATUSDT') ORDER BY id DESC LIMIT 20",
+    "POPCAT trades",
+    "SELECT id,side,price,quantity,cost_usdt,fee_usdt,pnl_usdt,pnl_pct,alert_type,signal_time,position_id,exchange_order_id FROM trade_records WHERE symbol='POPCATUSDT' AND signal_time>='2026-12-31' ORDER BY id",
 )
+dump(
+    "POPCAT events",
+    "SELECT id,event_time,event_type,alert_type,price,pnl_pct,substr(reason,1,200) reason FROM strategy_events WHERE symbol='POPCATUSDT' AND event_time>='2026-12-31' ORDER BY id",
+)
+dump(
+    "today realized",
+    "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
+)
+dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
 
 try:
     from trading.binance_signed import (
@@ -58,41 +67,38 @@ try:
     client = BinanceSignedClient(
         api_key=key, api_secret=secret, base_url=demo_futures_base_url()
     )
-    print("=== exchange positions", datetime.now(timezone.utc).isoformat())
-    rows = client.request("GET", "/fapi/v2/positionRisk", signed=True)
-    open_rows = [r for r in rows if float(r.get("positionAmt") or 0)]
-    print("  open", len(open_rows))
-    for row in open_rows:
+    start = int(datetime(2026, 12, 31, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    end = int(datetime(2026, 12, 31, 6, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    trades = client.request(
+        "GET",
+        "/fapi/v1/userTrades",
+        {"symbol": "POPCATUSDT", "startTime": start, "endTime": end, "limit": 1000},
+        signed=True,
+    )
+    print("=== POPCAT fills 04:00-06:00Z", len(trades or []))
+    buy = sell = 0.0
+    realized = 0.0
+    for trade in trades or []:
+        qty = float(trade.get("qty") or 0)
+        if str(trade.get("side")).upper() == "BUY":
+            buy += qty
+        else:
+            sell += qty
+            realized += float(trade.get("realizedPnl") or 0)
         print(
-            " ",
-            row.get("symbol"),
-            row.get("positionSide"),
-            row.get("positionAmt"),
-            "entry",
-            row.get("entryPrice"),
-            "mark",
-            row.get("markPrice"),
-            "upnl",
-            row.get("unRealizedProfit"),
+            "  fill",
+            datetime.fromtimestamp(trade["time"] / 1000, timezone.utc).isoformat(),
+            trade.get("side"),
+            trade.get("qty"),
+            trade.get("price"),
+            trade.get("realizedPnl"),
+            trade.get("orderId"),
         )
-    for sym in ("TOWNSUSDT", "POPCATUSDT"):
-        trades = client.request(
-            "GET",
-            "/fapi/v1/userTrades",
-            {"symbol": sym, "limit": 20},
-            signed=True,
-        )
-        print("=== recent fills", sym, "count", len(trades or []))
-        for trade in trades or []:
-            print(
-                "  fill",
-                datetime.fromtimestamp(trade["time"] / 1000, timezone.utc).isoformat(),
-                trade.get("side"),
-                trade.get("positionSide"),
-                trade.get("qty"),
-                trade.get("price"),
-                trade.get("realizedPnl"),
-                trade.get("orderId"),
-            )
+    print("  buy", buy, "sell", sell, "realized", round(realized, 4))
+    rows = client.request("GET", "/fapi/v2/positionRisk", {"symbol": "POPCATUSDT"}, signed=True)
+    for row in rows:
+        if float(row.get("positionAmt") or 0):
+            print("  still open", row.get("positionAmt"), row.get("unRealizedProfit"))
+    print("=== exchange POPCAT flat" if not any(float(r.get("positionAmt") or 0) for r in rows) else "")
 except Exception as exc:
     print("exchange failed", str(exc)[:400])
