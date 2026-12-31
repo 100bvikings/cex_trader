@@ -69,8 +69,9 @@ dump(
 dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
 dump(
     "upbit runtime",
-    "SELECT key, value_json, updated_at FROM runtime_state WHERE key LIKE 'upbit_%' AND (key LIKE '%POPCAT%' OR key LIKE '%USDGO%' OR key LIKE '%TURBO%' OR key LIKE 'upbit_open_last:%') ORDER BY key",
+    "SELECT key, value_json, updated_at FROM runtime_state WHERE key LIKE 'upbit_%' ORDER BY key",
 )
+dump("runtime count", "SELECT COUNT(*) n FROM runtime_state")
 
 try:
     from trading.binance_signed import (

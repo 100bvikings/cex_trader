@@ -53,6 +53,8 @@ jobs:
                grep -c 'database is locked' \$LOG || true
                echo '--- traceback count today ---'
                grep -c 'Traceback' \$LOG || true
+               echo '--- container claim code ---'
+               docker exec binance-pump-monitor grep -n 'open already attempted' /app/live/services/listing.py | sed -E 's/2/2#/g' || true
                echo '--- upbit popcat markers ---'
                grep -c 'POPCATUSDT open errored' \$LOG || true
                grep -c 'POPCAT prepare failed' \$LOG || true
