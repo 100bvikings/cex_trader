@@ -11,7 +11,7 @@ const STYLES = {
   mobile: { box: "whitespace-nowrap text-xs", amount: "", pct: "" },
   compact: {
     box: "whitespace-nowrap text-right leading-tight",
-    amount: "text-xs",
+    amount: "text-[11px]",
     pct: "text-[10px]",
   },
 };
@@ -26,7 +26,10 @@ export default function TradePnl({ amount, pct, variant = "table" }: Props) {
   return (
     <span className={`block font-mono ${s.box}`}>
       {amount != null && (
-        <span className={`block ${s.amount} ${color(amount)}`}>{fmtSignedUsd(amount)} U</span>
+        <span className={`block ${s.amount} ${color(amount)}`}>
+          {fmtSignedUsd(amount)}
+          {variant !== "compact" && " U"}
+        </span>
       )}
       {pct != null && <span className={`block ${s.pct} ${color(pct)}`}>{fmtPct(pct)}</span>}
     </span>
