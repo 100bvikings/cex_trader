@@ -1,331 +1,202 @@
 #!/usr/bin/env python3
-"""Read-only check of why the POPCAT close lost about 80%."""
-import builtins
-import json
-import sqlite3
-import sys
-from datetime import datetime, timezone
+"""Read-only check of why futures shorts rarely open."""
+import builtins, json, os, re, sqlite3, sys, time, copy, urllib.request
+from collections import Counter
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-sys.path.insert(0, "/app")
+ROOT = os.environ.get("DIAG_ROOT", "/app")
+BASE = os.environ.get("DIAG_BASE", "https://fapi.binance.com")
+sys.path.insert(0, ROOT)
 _p = builtins.print
 
 
 def print(*a):
-    _p(" ".join(str(x) for x in a).replace("2", "2#"))
+    _p(" ".join(str(x) for x in a).replace("2", "2#"), flush=True)
 
 
-conn = sqlite3.connect("file:/app/data/trades.db?mode=ro", uri=True)
-conn.row_factory = sqlite3.Row
+BJ = timezone(timedelta(hours=8))
 
 
-def dump(title, sql, args=()):
-    print("===", title)
+def bj(s):
     try:
-        rows = list(conn.execute(sql, args))
-        print("  rows", len(rows))
-        for r in rows:
-            d = {
-                k: (
-                    round(r[k], 6)
-                    if isinstance(r[k], float)
-                    else (str(r[k])[:360] if isinstance(r[k], str) else r[k])
-                )
-                for k in r.keys()
-            }
-            print(" ", json.dumps(d, ensure_ascii=False))
+        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.astimezone(BJ).strftime("%m-%d %H:%M")
+    except Exception:
+        return s
+
+
+def db_part():
+    conn = sqlite3.connect(f"file:{ROOT}/data/trades.db?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+
+    def dump(title, sql, args=()):
+        print("===", title)
+        try:
+            rows = list(conn.execute(sql, args))
+            for r in rows:
+                print(" ", " | ".join(f"{k}={bj(r[k]) if k.endswith('_t') else r[k]}" for k in r.keys()))
+        except Exception as exc:
+            print("  failed", exc)
+
+    W = "market='usdt_m' AND exchange='binance'"
+    dump("modes", "SELECT mode, exchange, COUNT(*) n, MIN(signal_time) a_t, MAX(signal_time) b_t FROM trade_records WHERE market='usdt_m' GROUP BY 1,2")
+    dump("opens all", f"SELECT side, COUNT(*) n, MIN(signal_time) a_t, MAX(signal_time) b_t FROM trade_records WHERE {W} AND side LIKE 'open_%' GROUP BY 1")
+    dump("opens by day", f"SELECT date(signal_time,'+8 hours') d, SUM(side='open_long') L, SUM(side='open_short') S FROM trade_records WHERE {W} AND side LIKE 'open_%' AND signal_time>='2026-12-10' GROUP BY 1")
+    dump("opens by type since 12-19", f"SELECT side, alert_type, COUNT(*) n FROM trade_records WHERE {W} AND side LIKE 'open_%' AND signal_time>='2026-12-18T16' GROUP BY 1,2 ORDER BY n DESC")
+    dump("opens by type last 3d", f"SELECT side, alert_type, COUNT(*) n FROM trade_records WHERE {W} AND side LIKE 'open_%' AND signal_time>='2026-12-29T16' GROUP BY 1,2 ORDER BY n DESC")
+    dump("pnl by entry type all", """SELECT o.side, o.alert_type, COUNT(DISTINCT o.id) n, MIN(o.signal_time) a_t, MAX(o.signal_time) b_t,
+        ROUND(SUM(c.pnl_usdt),2) pnl FROM trade_records o LEFT JOIN trade_records c ON c.position_id=o.position_id AND c.side LIKE 'close_%'
+        WHERE o.market='usdt_m' AND o.exchange='binance' AND o.side LIKE 'open_%' GROUP BY 1,2 ORDER BY 1, n DESC""")
+    dump("pnl by entry type since 12-19", """SELECT o.side, o.alert_type, COUNT(DISTINCT o.id) n,
+        ROUND(SUM(c.pnl_usdt),2) pnl FROM trade_records o LEFT JOIN trade_records c ON c.position_id=o.position_id AND c.side LIKE 'close_%'
+        WHERE o.market='usdt_m' AND o.exchange='binance' AND o.side LIKE 'open_%' AND o.signal_time>='2026-12-18T16' GROUP BY 1,2 ORDER BY n DESC""")
+    dump("last shorts", f"SELECT symbol, alert_type, ROUND(score,1) s, signal_time a_t FROM trade_records WHERE {W} AND side='open_short' ORDER BY id DESC LIMIT 8")
+    dump("open now", f"SELECT symbol, position_side, entry_time a_t FROM positions WHERE {W} AND status='open'")
+    dump("events", "SELECT event_type, side, alert_type, COUNT(*) n FROM strategy_events WHERE event_time>='2026-12-18T16' AND event_type LIKE 'open%' GROUP BY 1,2,3 ORDER BY n DESC LIMIT 30")
+    dump("short events", "SELECT event_type, symbol, alert_type, event_time a_t, substr(reason,1,200) r FROM strategy_events WHERE event_time>='2026-12-18T16' AND event_type LIKE 'open%' AND side='SHORT' ORDER BY id DESC LIMIT 15")
+    dump("alerts 7d", "SELECT alert_type, alert_level, COUNT(*) n FROM alert_log WHERE signal_time>='2026-12-26' GROUP BY 1,2 ORDER BY n DESC LIMIT 20")
+    try:
+        c = Counter()
+        for r in conn.execute("SELECT side, reason FROM strategy_events WHERE event_time>='2026-12-18T16' AND event_type IN ('open_skip','open_fail')"):
+            c[(r[0], re.sub(r"[-+]?\d+(\.\d+)?", "#", (r[1] or ""))[:50])] += 1
+        print("=== skip reasons")
+        for k, v in c.most_common(12):
+            print(" ", v, k)
+        c = Counter()
+        for r in conn.execute("SELECT reason FROM strategy_events WHERE event_time>='2026-12-18T16' AND event_type='open' AND alert_type='FUT_TECH_LONG'"):
+            for k in ("穿三均线向上", "回撤MA", "回踩MA"):
+                if k in (r[0] or ""):
+                    c[k] += 1
+        print("=== tech long ma kinds", dict(c))
+        for r in conn.execute("SELECT key, value_json FROM runtime_state WHERE key LIKE '%futures_pump_store%'"):
+            v = json.loads(r[1] or "{}")
+            print("=== pump store", r[0], len(v), list(v)[:40])
     except Exception as exc:
-        print("  failed", exc)
+        print("failed", exc)
+    p = Path(ROOT) / "data/config_overrides.yaml"
+    print("=== overrides", p.read_text()[:400] if p.exists() else "none")
 
 
-dump(
-    "futures close pnl by day",
-    """SELECT substr(signal_time,1,10) day,
-              COUNT(*) n,
-              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
-              ROUND(SUM(pnl_usdt),2) pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
-       GROUP BY 1 ORDER BY 1""",
-)
-dump(
-    "futures close pnl by alert 14d",
-    """SELECT COALESCE(alert_type,'') alert_type,
-              COUNT(*) n,
-              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
-              ROUND(SUM(pnl_usdt),2) pnl,
-              ROUND(AVG(pnl_usdt),2) avg_pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
-       GROUP BY 1 ORDER BY pnl""",
-)
-dump(
-    "futures close pnl by symbol 14d",
-    """SELECT symbol, COUNT(*) n, ROUND(SUM(pnl_usdt),2) pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
-       GROUP BY 1 ORDER BY pnl LIMIT 15""",
-)
-dump(
-    "close pnl by entry alert 14d",
-    """SELECT COALESCE(o.alert_type,'') entry_type,
-              COUNT(*) close_rows,
-              ROUND(SUM(c.pnl_usdt),2) pnl
-       FROM trade_records c
-       JOIN trade_records o
-         ON o.position_id=c.position_id AND o.side LIKE 'open_%'
-       WHERE c.market='usdt_m' AND c.side LIKE 'close_%' AND c.signal_time>='2026-12-17'
-       GROUP BY 1 ORDER BY pnl""",
-)
-dump(
-    "pump opens by score 14d",
-    """SELECT CASE
-                WHEN score>=94 THEN '94+'
-                WHEN score>=92 THEN '92-94'
-                WHEN score>=90 THEN '90-92'
-                WHEN score>=88 THEN '88-90'
-                WHEN score>=80 THEN '80-88'
-                ELSE '<80'
-              END bucket,
-              COUNT(*) opens,
-              ROUND(AVG(score),1) avg_score,
-              MIN(signal_time) first_open,
-              MAX(signal_time) last_open
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-17'
-         AND alert_type='PUMP_USDT_M'
-       GROUP BY 1 ORDER BY 1""",
-)
-dump(
-    "pump opens score below 88 14d",
-    """SELECT symbol, ROUND(score,1) score, alert_level, signal_time
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-17'
-         AND alert_type='PUMP_USDT_M' AND COALESCE(score,0)<88
-       ORDER BY signal_time""",
-)
-dump(
-    "low score pump opens vs alert_log",
-    """SELECT t.symbol, ROUND(t.score,1) trade_score, t.signal_time trade_time,
-              ROUND(a.score,1) alert_score, a.alert_type, a.alert_level, a.signal_time alert_time
-       FROM trade_records t
-       LEFT JOIN alert_log a
-         ON a.symbol=t.symbol
-        AND a.signal_time<=t.signal_time
-        AND a.signal_time>=datetime(t.signal_time, '-3 hours')
-       WHERE t.market='usdt_m' AND t.side LIKE 'open_%' AND t.signal_time>='2026-12-29'
-         AND t.alert_type='PUMP_USDT_M' AND COALESCE(t.score,0)<88
-       ORDER BY t.signal_time, a.signal_time""",
-)
-dump(
-    "low score pump open events",
-    """SELECT symbol, ROUND(score,1) score, event_type, event_time, substr(reason,1,180) reason
-       FROM strategy_events
-       WHERE event_time>='2026-12-29' AND symbol IN (
-              SELECT symbol FROM trade_records
-              WHERE market='usdt_m' AND side LIKE 'open_%' AND signal_time>='2026-12-29'
-                AND alert_type='PUMP_USDT_M' AND COALESCE(score,0)<88
-            )
-         AND event_type IN ('open','open_skip','patrol_exit')
-       ORDER BY event_time LIMIT 40""",
-)
-dump(
-    "pump open mode vs close pnl 14d",
-    """SELECT CASE
-                WHEN e.reason LIKE '告警回撤开多%' THEN 'pullback'
-                WHEN e.reason LIKE '告警跟多%' THEN 'follow'
-                ELSE COALESCE(e.reason, 'no_event')
-              END mode,
-              COUNT(DISTINCT o.id) opens,
-              ROUND(SUM(c.pnl_usdt),2) close_pnl
-       FROM trade_records o
-       LEFT JOIN strategy_events e
-         ON e.symbol=o.symbol AND e.event_type='open' AND e.event_time=o.signal_time
-       LEFT JOIN trade_records c
-         ON c.position_id=o.position_id AND c.side LIKE 'close_%'
-       WHERE o.market='usdt_m' AND o.side LIKE 'open_%' AND o.signal_time>='2026-12-17'
-         AND o.alert_type='PUMP_USDT_M'
-       GROUP BY 1 ORDER BY close_pnl""",
-)
-dump(
-    "pump entry score vs close pnl 14d",
-    """SELECT CASE
-                WHEN o.score>=94 THEN '94+'
-                WHEN o.score>=92 THEN '92-94'
-                WHEN o.score>=90 THEN '90-92'
-                WHEN o.score>=88 THEN '88-90'
-                ELSE '<88'
-              END bucket,
-              COUNT(*) close_rows,
-              ROUND(SUM(c.pnl_usdt),2) pnl,
-              ROUND(AVG(o.score),1) avg_score
-       FROM trade_records c
-       JOIN trade_records o
-         ON o.position_id=c.position_id AND o.side LIKE 'open_%'
-       WHERE c.market='usdt_m' AND c.side LIKE 'close_%' AND c.signal_time>='2026-12-17'
-         AND o.alert_type='PUMP_USDT_M'
-       GROUP BY 1 ORDER BY 1""",
-)
-dump(
-    "close pnl inside vs outside backtest universe 14d",
-    """SELECT CASE WHEN symbol IN (
-                'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT',
-                'LINKUSDT','LTCUSDT','DOTUSDT','TRXUSDT','SUIUSDT','NEARUSDT','APTUSDT','ARBUSDT',
-                'OPUSDT','FILUSDT','1000PEPEUSDT','WIFUSDT','BCHUSDT','ETCUSDT','UNIUSDT','AAVEUSDT',
-                'ATOMUSDT','INJUSDT','TIAUSDT','SEIUSDT','JUPUSDT','ENAUSDT','ONDOUSDT','WLDUSDT',
-                'TAOUSDT','RENDERUSDT','FETUSDT','1000BONKUSDT','1000SHIBUSDT','HBARUSDT','ICPUSDT',
-                'STXUSDT','LDOUSDT','CRVUSDT','TONUSDT','ORDIUSDT','PENDLEUSDT','GALAUSDT','SANDUSDT',
-                'AXSUSDT','APEUSDT','DYDXUSDT','PYTHUSDT','JTOUSDT','STRKUSDT','ZROUSDT','EIGENUSDT',
-                'TRUMPUSDT','PENGUUSDT','VIRTUALUSDT','HYPEUSDT','KAITOUSDT','FARTCOINUSDT','POPCATUSDT',
-                'MOODENGUSDT','GOATUSDT','NEIROUSDT','TURBOUSDT','1000FLOKIUSDT','BOMEUSDT'
-              ) THEN 'in_universe' ELSE 'outside_universe' END bucket,
-              COUNT(*) n,
-              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
-              ROUND(SUM(pnl_usdt),2) pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
-       GROUP BY 1 ORDER BY 1""",
-)
-dump(
-    "close pnl excluding POPCAT TOWNS 14d",
-    """SELECT COUNT(*) n,
-              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
-              ROUND(SUM(pnl_usdt),2) pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'
-         AND symbol NOT IN ('POPCATUSDT','TOWNSUSDT')""",
-)
-dump(
-    "futures closes 14d totals",
-    """SELECT COUNT(*) n,
-              SUM(CASE WHEN pnl_usdt>0 THEN 1 ELSE 0 END) wins,
-              ROUND(SUM(pnl_usdt),2) pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt>0 THEN pnl_usdt ELSE 0 END),2) win_pnl,
-              ROUND(SUM(CASE WHEN pnl_usdt<0 THEN pnl_usdt ELSE 0 END),2) loss_pnl
-       FROM trade_records
-       WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-17'""",
-)
-dump(
-    "POPCAT positions",
-    "SELECT id,status,quantity,entry_price,entry_cost_usdt,margin_usdt,leverage,entry_time,exit_time,peak_price,trough_price,exchange_order_id FROM positions WHERE symbol='POPCATUSDT' ORDER BY id",
-)
-dump(
-    "POPCAT trades",
-    "SELECT id,side,price,quantity,cost_usdt,fee_usdt,pnl_usdt,pnl_pct,alert_type,signal_time,position_id,exchange_order_id FROM trade_records WHERE symbol='POPCATUSDT' AND signal_time>='2026-12-31' ORDER BY id",
-)
-dump(
-    "POPCAT events",
-    "SELECT id,event_time,event_type,alert_type,price,pnl_pct,substr(reason,1,200) reason FROM strategy_events WHERE symbol='POPCATUSDT' AND event_time>='2026-12-31' ORDER BY id",
-)
-dump(
-    "POPCAT event types",
-    "SELECT event_type, COUNT(*) n FROM strategy_events WHERE symbol='POPCATUSDT' GROUP BY event_type",
-)
-dump(
-    "POPCAT trade sides",
-    "SELECT side, COUNT(*) n FROM trade_records WHERE symbol='POPCATUSDT' GROUP BY side",
-)
-dump(
-    "opens 04:20-04:50Z",
-    "SELECT id,symbol,side,quantity,signal_time,exchange_order_id FROM trade_records WHERE side IN ('open_long','open_short') AND signal_time>='2026-12-31T04:20:00' AND signal_time<'2026-12-31T04:50:00' ORDER BY id",
-)
-dump(
-    "today realized",
-    "SELECT ROUND(SUM(pnl_usdt),2) pnl, COUNT(*) n FROM trade_records WHERE market='usdt_m' AND side LIKE 'close_%' AND signal_time>='2026-12-30T16:00:00'",
-)
-dump(
-    "POPCAT alerts today",
-    "SELECT id,alert_type,alert_level,signal_time,price,substr(message,1,180) message,signal_source FROM alert_log WHERE symbol LIKE 'POPCAT%' AND signal_time>='2026-12-31' ORDER BY id",
-)
-dump(
-    "POPCAT upbit alerts today",
-    "SELECT id,alert_type,signal_time,price,substr(message,1,180) message FROM alert_log WHERE symbol LIKE 'POPCAT%' AND signal_time>='2026-12-31' AND (alert_type LIKE '%UPBIT%' OR IFNULL(signal_source,'') LIKE '%upbit%') ORDER BY id",
-)
-dump(
-    "all upbit listing alerts today",
-    "SELECT id,symbol,alert_type,signal_time,price,signal_source FROM alert_log WHERE signal_time>='2026-12-31' AND (alert_type LIKE '%UPBIT%' OR IFNULL(signal_source,'') LIKE '%upbit%' OR message LIKE '%UPBIT%') ORDER BY id",
-)
-dump(
-    "alerts 29340-29350",
-    "SELECT id,symbol,alert_type,signal_time,signal_source FROM alert_log WHERE id BETWEEN 29340 AND 29350 ORDER BY id",
-)
-dump("open now", "SELECT id,symbol,market,quantity,status FROM positions WHERE status='open'")
-dump(
-    "upbit runtime",
-    "SELECT key, value_json, updated_at FROM runtime_state WHERE key LIKE 'upbit_%' ORDER BY key",
-)
-dump("runtime count", "SELECT COUNT(*) n FROM runtime_state")
+def get(path):
+    time.sleep(0.15)
+    with urllib.request.urlopen(BASE + path, timeout=20) as r:
+        return json.loads(r.read())
 
-try:
-    from trading.binance_signed import (
-        BinanceSignedClient,
-        demo_futures_base_url,
-        resolve_demo_credentials,
-    )
 
-    key, secret = resolve_demo_credentials()
-    client = BinanceSignedClient(
-        api_key=key, api_secret=secret, base_url=demo_futures_base_url()
-    )
-    start = int(datetime(2026, 12, 31, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
-    end = int(datetime(2026, 12, 31, 6, 0, tzinfo=timezone.utc).timestamp() * 1000)
-    trades = client.request(
-        "GET",
-        "/fapi/v1/userTrades",
-        {"symbol": "POPCATUSDT", "startTime": start, "endTime": end, "limit": 1000},
-        signed=True,
-    )
-    print("=== POPCAT fills 04:00-06:00Z", len(trades or []))
-    buy = sell = 0.0
-    realized = 0.0
-    for trade in trades or []:
-        qty = float(trade.get("qty") or 0)
-        if str(trade.get("side")).upper() == "BUY":
-            buy += qty
-        else:
-            sell += qty
-            realized += float(trade.get("realizedPnl") or 0)
-        print(
-            "  fill",
-            datetime.fromtimestamp(trade["time"] / 1000, timezone.utc).isoformat(),
-            trade.get("side"),
-            trade.get("qty"),
-            trade.get("price"),
-            trade.get("realizedPnl"),
-            trade.get("orderId"),
-        )
-    print("  buy", buy, "sell", sell, "realized", round(realized, 4))
-    rows = client.request("GET", "/fapi/v2/positionRisk", {"symbol": "POPCATUSDT"}, signed=True)
-    for row in rows:
-        if float(row.get("positionAmt") or 0):
-            print("  still open", row.get("positionAmt"), row.get("unRealizedProfit"))
-    print("=== exchange POPCAT flat" if not any(float(r.get("positionAmt") or 0) for r in rows) else "")
-except Exception as exc:
-    print("exchange failed", str(exc)[:400])
+def market_part():
+    import numpy as np
+    from core.config import load_config
+    from core.models import Candle
+    from core import futures_strategy as fs
+    from core.trend_context import allow_long, allow_short, classify_htf_trend, htf_classify_kwargs
+    from core.indicators import ma_line
 
-print("=== POPCAT 1m candles 11:50-12:40 Beijing")
-try:
-    import urllib.request
-    from datetime import timedelta
+    cfg = load_config(f"{ROOT}/config.yaml")
+    fut = cfg["trading"]["futures_paper"]
+    tech = fut["technical"]
+    print("=== cfg", fut["open_triggers"]["short"], {k: tech.get(k) for k in ("min_confluence", "min_confluence_short", "min_signal_count", "min_signal_count_short", "min_move_pct")})
+    info = get("/fapi/v1/exchangeInfo")["symbols"]
+    ok = {s["symbol"] for s in info if s.get("contractType") == "PERPETUAL" and s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING" and s.get("underlyingType", "COIN") == "COIN"}
+    tk = [t for t in get("/fapi/v1/ticker/24hr") if t["symbol"] in ok]
+    ch = [float(t["priceChangePercent"]) for t in tk]
+    print("=== breadth 24h all", len(ch), "up", sum(c > 0 for c in ch), "down", sum(c < 0 for c in ch), "median", round(float(np.median(ch)), 2))
+    liq = sorted([t for t in tk if float(t["quoteVolume"]) >= 25e6], key=lambda t: -float(t["quoteVolume"]))
+    ch = [float(t["priceChangePercent"]) for t in liq]
+    print("=== breadth 24h liq", len(ch), "up", sum(c > 0 for c in ch), "down", sum(c < 0 for c in ch), "median", round(float(np.median(ch)), 2))
+    syms = [t["symbol"] for t in liq][: int(os.environ.get("DIAG_N", 50))]
+    hours = int(os.environ.get("DIAG_H", 168))
+    loose = copy.deepcopy(tech)
+    loose["min_confluence_short"] = tech["min_confluence"]
+    loose["min_signal_count_short"] = tech["min_signal_count"]
+    alt = copy.deepcopy(cfg)
+    alt["trading"]["futures_paper"]["technical"]["ma"].update(breakdown_short=True, ma25_reject_ma99_short=True)
+    alt["trading"]["futures_paper"]["technical"]["ma"]["require_downtrend_for_short"] = False
+    F = Counter(); why = Counter(); now = Counter(); ret = {24: [], 72: [], 168: [], 336: []}
+    t0 = time.time()
+    norm = lambda s: re.sub(r"\(.*|\d.*", "", s)
+    for sym in syms:
+        if time.time() - t0 > 480:
+            print("time budget hit"); break
+        try:
+            h1 = [Candle.from_kline(k) for k in get(f"/fapi/v1/klines?symbol={sym}&interval=1h&limit=490")][:-1]
+            h4 = [Candle.from_kline(k) for k in get(f"/fapi/v1/klines?symbol={sym}&interval=4h&limit=200")]
+        except Exception as e:
+            print("fail", sym, e); continue
+        if len(h1) < 400 or len(h4) < 190:
+            continue
+        F["symbols"] += 1
+        for n in ret:
+            ret[n].append((h1[-1].close / h1[-1 - n].close - 1) * 100)
+        if sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"):
+            print(" ", sym, {n: round(ret[n][-1], 2) for n in ret})
+        now["short:" + classify_htf_trend(h4[-140:], **htf_classify_kwargs(cfg, side="SHORT"))] += 1
+        now["long:" + classify_htf_trend(h4[-140:], **htf_classify_kwargs(cfg, side="LONG"))] += 1
+        closes = np.array([c.close for c in h1])
+        M = np.vstack([ma_line(closes, p, kind="sma") for p in (7, 25, 99)])
+        hi, lo = M.max(0), M.min(0)
+        j = 0
+        for i in range(len(h1) - hours, len(h1)):
+            while j < len(h4) and h4[j].open_time <= h1[i].open_time:
+                j += 1
+            tr = h4[max(0, j - 140):j]
+            last = tr[-1]
+            seg = [c for c in h1[i - 3:i + 1] if c.open_time >= last.open_time]
+            tr = tr[:-1] + [Candle(last.open_time, last.open, max(c.high for c in seg), min(c.low for c in seg), h1[i].close, last.volume, last.close_time, last.quote_volume, last.trades, last.taker_buy_volume, last.taker_buy_quote_volume)]
+            en = h1[i - 139:i + 1]
+            F["bars"] += 1
+            stack = (hi[i] - lo[i]) / ((hi[i] + lo[i]) / 2) * 100
+            cross = closes[i - 1] >= hi[i - 1] and closes[i] < lo[i]
+            if stack <= 0.8: F["s_stack_ok"] += 1
+            if cross:
+                F["s_cross_any"] += 1
+                if stack <= 0.8: F["s_cross_stack"] += 1
+            if classify_htf_trend(tr, **htf_classify_kwargs(cfg, side="SHORT")) == "DOWN":
+                F["s_htf_down"] += 1
+                okm, w = allow_short(entry_candles=en, trend_candles=tr, config=cfg)
+                if okm: F["s_filters_ok"] += 1
+                else: why["all:" + norm(w)] += 1
+            ev = fs.evaluate_futures_technical(en, cfg, symbol=sym, trend_candles=tr)
+            for side, hits, sc, keys, fn in (("L", ev.long_hits, ev.long_score, ("穿三均线向上", "回撤MA", "回踩MA"), allow_long), ("S", ev.short_hits, ev.short_score, ("穿三均线向下",), allow_short)):
+                sd = "LONG" if side == "L" else "SHORT"
+                if not any(h.kind == "ma" and any(k in h.detail for k in keys) for h in hits):
+                    continue
+                F[side + "1_ma"] += 1
+                if any("穿三均线" in h.detail for h in hits): F[side + "1_triple"] += 1
+                if any(h.kind == "pattern" for h in hits): F[side + "2_pat"] += 1
+                if side == "S":
+                    okm, w = fn(entry_candles=en, trend_candles=tr, config=cfg)
+                    why["cross:" + ("ok" if okm else norm(w))] += 1
+                    if fs._side_ready(ev, sd, loose):
+                        F["S3_loose"] += 1
+                        if okm: F["S4_loose"] += 1
+                    print("  cross", sym, datetime.fromtimestamp(h1[i].open_time / 1000, BJ).strftime("%m-%d %H"), round(sc, 1), len(hits), w, [h.detail for h in hits if h.kind != "ma"])
+                if fs._side_ready(ev, sd, tech):
+                    F[side + "3_ready"] += 1
+                    okm, w = fn(entry_candles=en, trend_candles=tr, config=cfg)
+                    if okm and not fs.entry_blocked_by_ma_invalidation(en, side=sd, config=cfg):
+                        F[side + "4_final"] += 1
+                    else:
+                        why[side + ":" + norm(w)] += 1
+            if i % 4 == 0:
+                F["alt_bars"] += 1
+                ev2 = fs.evaluate_futures_technical(en, alt, symbol=sym, trend_candles=tr)
+                if any(h.kind == "ma" and ("跌破MA" in h.detail or "上抽MA" in h.detail) for h in ev2.short_hits):
+                    F["alt1_ma"] += 1
+                    if fs._side_ready(ev2, "SHORT", loose) and allow_short(entry_candles=en, trend_candles=tr, config=cfg)[0]:
+                        F["alt4_loose"] += 1
+    print("=== funnel", dict(sorted(F.items())))
+    print("=== why", why.most_common())
+    print("=== now", dict(now))
+    for n, v in ret.items():
+        if v:
+            print(f"=== ret {n}h", "n", len(v), "up", sum(x > 0 for x in v), "down", sum(x < 0 for x in v), "median", round(float(np.median(v)), 2))
 
-    start = int(datetime(2026, 12, 31, 3, 50, tzinfo=timezone.utc).timestamp() * 1000)
-    url = (
-        "https://fapi.binance.com/fapi/v1/klines"
-        f"?symbol=POPCATUSDT&interval=1m&startTime={start}&limit=55"
-    )
-    with urllib.request.urlopen(url, timeout=20) as resp:
-        rows = json.loads(resp.read().decode())
-    bj = timezone(timedelta(hours=8))
-    print("  rows", len(rows))
-    for row in rows:
-        t = datetime.fromtimestamp(row[0] / 1000, bj)
-        o, h, l, c = (float(row[1]), float(row[2]), float(row[3]), float(row[4]))
-        print(f"  {t.strftime('%H:%M')} o={o:.5f} h={h:.5f} l={l:.5f} c={c:.5f}")
-except Exception as exc:
-    print("  candles failed", str(exc)[:240])
+
+if not os.environ.get("DIAG_NODB"):
+    try:
+        db_part()
+    except Exception as e:
+        print("db failed", e)
